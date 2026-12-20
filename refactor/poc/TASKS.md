@@ -138,7 +138,7 @@ Complete **exactly ONE unchecked task per fresh-context iteration**, strictly in
   * **Self-Verification Gate:**
     * `cargo fmt --all -- --check && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace`
 
-- [ ] **T16: Final Ultra-Wide Check & Clean Build**
+- [x] **T16: Final Ultra-Wide Check & Clean Build**
   * Run full build + tests and verify both `dashboard_standard.png` (`1440×900`) and `dashboard_ultrawide.png` (`2400×600`) pass strict monochrome enforcement (zero `#699CC2`/`#9E69C2`/`#C269B9` pixels) and layout invariants.
   * **Visual Self-Check:** Open `refactor/poc/reference/v1_reference_full.png`, `refactor/poc/artifacts/dashboard_standard.png`, AND `refactor/poc/artifacts/dashboard_ultrawide.png` with `view_file`. Verify both layouts (especially ultra-wide proportions, dot-lattice visibility, and borderless composition) match v1 cleanly with zero overlaps/clipping. Fix any remaining defects before checking off.
   * **Self-Verification Gate:**

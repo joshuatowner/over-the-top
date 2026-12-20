@@ -3239,6 +3239,7 @@ name = "ott-core"
 version = "0.1.0"
 dependencies = [
  "directories",
+ "libc",
  "nvml-wrapper",
  "reqwest",
  "serde",

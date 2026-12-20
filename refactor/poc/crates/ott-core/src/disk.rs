@@ -11,8 +11,12 @@ pub struct RawPartition {
     pub fs_type: String,
     /// Total capacity in bytes.
     pub capacity: u64,
-    /// Free/available space in bytes.
+    /// Free/available space in bytes (statvfs `f_bavail`).
     pub available: u64,
+    /// Free space in bytes *including* reserved blocks (statvfs `f_bfree`),
+    /// what `df` subtracts for its `Used` column; `None` when unreadable,
+    /// in which case [`build_partitions`] falls back to `available`.
+    pub free: Option<u64>,
 }
 
 /// One display-ready partition row (v1 `src/ts/data/disk.ts` `PartitionInfo`).
@@ -24,7 +28,8 @@ pub struct PartitionInfo {
     pub fs_type: String,
     /// Total capacity in bytes (v1 `capacity`).
     pub capacity: u64,
-    /// Used bytes, `capacity - available` (v1 `usage`).
+    /// Used bytes, `capacity - free` (v1 `usage` = df's `Used`, reserved
+    /// blocks excluded; falls back to `capacity - available`).
     pub usage: u64,
     /// Used percent 0..=100 (v1 `usagePercent`).
     pub usage_percent: f32,
@@ -37,9 +42,14 @@ pub fn build_partitions(raw: Vec<RawPartition>) -> Vec<PartitionInfo> {
     let mut rows: Vec<PartitionInfo> = raw
         .into_iter()
         .map(|r| {
-            let usage = r.capacity.saturating_sub(r.available);
-            let usage_percent = if r.capacity > 0 {
-                (usage as f32 / r.capacity as f32) * 100.0
+            // v1/df `Used` = capacity − free (reserved blocks excluded);
+            // without a free reading fall back to capacity − available.
+            let free = r.free.unwrap_or(r.available);
+            let usage = r.capacity.saturating_sub(free);
+            // v1 `usagePercent` = 100 · used / (used + available).
+            let usable = usage.saturating_add(r.available);
+            let usage_percent = if usable > 0 {
+                (usage as f32 / usable as f32) * 100.0
             } else {
                 0.0
             };
@@ -69,6 +79,21 @@ mod tests {
             fs_type: fs_type.to_owned(),
             capacity,
             available,
+            free: None,
+        }
+    }
+
+    /// Same as [`raw`] but with a statvfs `f_bfree` reading.
+    fn raw_with_free(
+        name: &str,
+        fs_type: &str,
+        capacity: u64,
+        available: u64,
+        free: u64,
+    ) -> RawPartition {
+        RawPartition {
+            free: Some(free),
+            ..raw(name, fs_type, capacity, available)
         }
     }
 
@@ -124,5 +149,17 @@ mod tests {
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].usage_percent, 0.0);
         assert_eq!(rows[0].usage, 0);
+    }
+
+    /// T38: with a statvfs `f_bfree` reading, usage is df's `Used`
+    /// (capacity − free, reserved excluded) and the percent is v1's
+    /// `used / (used + available)` — not `usage / capacity`.
+    #[test]
+    fn reserved_blocks_follow_df_used_and_v1_percent() {
+        // 1000 GB fs, 400 GB user-available, 500 GB truly free (100 reserved).
+        let rows = build_partitions(vec![raw_with_free("/dev/res", "ext4", 1000, 400, 500)]);
+        assert_eq!(rows[0].usage, 500, "capacity - free, reserved excluded");
+        // v1: 100 · 500 / (500 + 400) ≈ 55.56, not 500/1000 = 50.
+        assert!((rows[0].usage_percent - 55.5556).abs() < 1e-3);
     }
 }

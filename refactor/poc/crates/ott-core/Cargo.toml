@@ -22,3 +22,7 @@ surge-ping = { workspace = true }
 reqwest = { workspace = true }
 tokio = { workspace = true }
 nvml-wrapper = { workspace = true, optional = true }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+# T38: statvfs `f_bfree` (df's `Used` excludes reserved blocks; sysinfo drops it).
+libc = { workspace = true }

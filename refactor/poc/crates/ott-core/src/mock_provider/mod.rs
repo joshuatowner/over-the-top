@@ -310,18 +310,21 @@ pub fn mock_disk_partitions() -> Vec<crate::PartitionInfo> {
             fs_type: "ext4".to_string(),
             capacity: 800_581_903_974,
             available: 287_408_903_527,
+            free: None,
         },
         crate::RawPartition {
             name: "/dev/sdb2".to_string(),
             fs_type: "fuseblk".to_string(),
             capacity: 2_000_000_000_000,
             available: 122_000_000_000,
+            free: None,
         },
         crate::RawPartition {
             name: "/dev/sr0".to_string(),
             fs_type: String::new(),
             capacity: 0,
             available: 0,
+            free: None,
         },
     ])
 }

@@ -106,10 +106,16 @@ impl SysinfoProvider {
             let avg_mhz = positive.iter().sum::<u64>() as f64 / positive.len() as f64;
             Some((avg_mhz / 1000.0) as f32)
         };
-        let max_freq_ghz = positive
-            .iter()
-            .max()
-            .map(|&mhz| (mhz as f64 / 1000.0) as f32);
+        // v1 renders the rated max (`lscpu` CPU max MHz); sysfs carries it in
+        // `cpuinfo_max_freq`. Fall back to the current max without cpufreq.
+        let max_freq_ghz = read_rated_max_freq_khz()
+            .map(|khz| (khz as f64 / 1_000_000.0) as f32)
+            .or_else(|| {
+                positive
+                    .iter()
+                    .max()
+                    .map(|&mhz| (mhz as f64 / 1000.0) as f32)
+            });
 
         SystemSnapshot {
             cpu: CpuSnapshot {
@@ -211,11 +217,18 @@ impl SysinfoProvider {
         disks.refresh(true);
         let raw: Vec<RawPartition> = disks
             .iter()
-            .map(|d| RawPartition {
-                name: d.name().to_string_lossy().into_owned(),
-                fs_type: d.file_system().to_string_lossy().into_owned(),
-                capacity: d.total_space(),
-                available: d.available_space(),
+            .map(|d| {
+                #[cfg(target_os = "linux")]
+                let free = statvfs_free_bytes(d.mount_point());
+                #[cfg(not(target_os = "linux"))]
+                let free = None;
+                RawPartition {
+                    name: d.name().to_string_lossy().into_owned(),
+                    fs_type: d.file_system().to_string_lossy().into_owned(),
+                    capacity: d.total_space(),
+                    available: d.available_space(),
+                    free,
+                }
             })
             .collect();
         build_partitions(raw)
@@ -347,6 +360,58 @@ fn read_temp_celsius(path: &std::path::Path) -> Option<f32> {
 #[cfg(not(target_os = "linux"))]
 fn read_cpu_temp() -> TempReading {
     TempReading::Unavailable
+}
+
+/// Rated max CPU frequency in kHz from sysfs `cpuinfo_max_freq` (max across
+/// CPUs) — v1's speed-arc denominator (`lscpu` "CPU max MHz").
+#[cfg(target_os = "linux")]
+fn read_rated_max_freq_khz() -> Option<u64> {
+    let entries = fs::read_dir("/sys/devices/system/cpu").ok()?;
+    let mut max_khz = 0;
+    for entry in entries.flatten() {
+        let path = entry.path().join("cpufreq").join("cpuinfo_max_freq");
+        if let Ok(text) = fs::read_to_string(&path) {
+            if let Ok(khz) = text.trim().parse::<u64>() {
+                max_khz = max_khz.max(khz);
+            }
+        }
+    }
+    (max_khz > 0).then_some(max_khz)
+}
+
+/// Non-Linux platforms: no sysfs cpufreq; callers use current frequencies.
+#[cfg(not(target_os = "linux"))]
+fn read_rated_max_freq_khz() -> Option<u64> {
+    None
+}
+
+/// Free space in bytes including reserved blocks (statvfs `f_bfree` ×
+/// `f_frsize`) — what `df` subtracts for its `Used` column. sysinfo's `Disk`
+/// drops `f_bfree`, hence this direct syscall (no subprocess).
+#[cfg(target_os = "linux")]
+fn statvfs_free_bytes(mount: &std::path::Path) -> Option<u64> {
+    use std::mem::MaybeUninit;
+
+    use std::os::unix::ffi::OsStrExt;
+
+    let path = std::ffi::CString::new(mount.as_os_str().as_bytes()).ok()?;
+    let mut stat = MaybeUninit::<libc::statvfs>::uninit();
+    // SAFETY: `path` is NUL-terminated and `stat` a valid out param; libc
+    // fills the struct completely before returning.
+    let rc = unsafe { libc::statvfs(path.as_ptr(), stat.as_mut_ptr()) };
+    if rc != 0 {
+        return None;
+    }
+    // SAFETY: rc == 0 means the out param is fully initialized.
+    let stat = unsafe { stat.assume_init() };
+    // u128 intermediate: the statvfs block fields are `c_ulong` (32 or 64
+    // bit), and the product must not saturate below u64 on either.
+    Some(
+        u128::from(stat.f_frsize)
+            .saturating_mul(u128::from(stat.f_bfree))
+            .try_into()
+            .unwrap_or(u64::MAX),
+    )
 }
 
 /// Fill `active` and `buffcache` from `/proc/meminfo` on Linux.

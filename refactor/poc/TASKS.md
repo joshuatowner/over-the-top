@@ -296,7 +296,7 @@ Complete **exactly ONE unchecked task per fresh-context iteration**, strictly in
   * **Self-Verification Gate:**
     * `./scripts/check_file_len.sh && cargo fmt --all -- --check && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace`
 
-- [ ] **T38: Verify All Live Metrics Against Authoritative OS Sources**
+- [x] **T38: Verify All Live Metrics Against Authoritative OS Sources**
   * Write a quick verification report (saved to `refactor/poc/METRICS_AUDIT.md`) comparing live `SysinfoProvider` readings (and rendered UI labels in a fresh live capture) against authoritative Linux tools on this machine:
     * **CPU** overall %, per-core %, avg GHz, and package temp vs. `/proc/stat`, `/proc/cpuinfo` (or `lscpu`), and `sensors` / `/sys/class/hwmon`.
     * **Memory & Swap** total, active, used, available, swap vs. `free -b` and `/proc/meminfo`.

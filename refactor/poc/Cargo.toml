@@ -31,3 +31,5 @@ tokio = { version = "1", features = ["rt", "time", "net"] }
 # T34: real NVIDIA GPU telemetry behind ott-core's optional `nvml` feature
 # (dlopenes libnvidia-ml.so.1 at runtime — never a subprocess).
 nvml-wrapper = "0.13"
+# T38: statvfs `f_bfree` for df-consistent disk usage (Linux-only dependency).
+libc = "0.2"

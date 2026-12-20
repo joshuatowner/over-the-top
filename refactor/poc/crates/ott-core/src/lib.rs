@@ -1,0 +1,37 @@
+//! Over-the-Top telemetry core.
+//!
+//! This crate is UI-agnostic by contract: it MUST NOT depend on `egui`,
+//! `eframe`, or any other UI crate.
+
+pub mod config;
+pub mod mock_provider;
+pub mod sysinfo_provider;
+pub mod telemetry;
+
+pub use config::Config;
+pub use mock_provider::MockTelemetryProvider;
+pub use sysinfo_provider::SysinfoProvider;
+pub use telemetry::{
+    CpuSnapshot, MemorySnapshot, RingBuffer, SystemSnapshot, TempReading, DEFAULT_RING_CAPACITY,
+};
+
+/// Source of [`SystemSnapshot`] telemetry.
+///
+/// Implementations must be cheap enough to call on a polling loop; blocking
+/// work belongs on the caller's thread (e.g. a background poll thread).
+pub trait TelemetryProvider: Send {
+    /// Take a fresh system snapshot.
+    fn sample(&mut self) -> SystemSnapshot;
+}
+
+impl TelemetryProvider for SysinfoProvider {
+    fn sample(&mut self) -> SystemSnapshot {
+        sysinfo_provider::SysinfoProvider::sample(self)
+    }
+}
+
+impl TelemetryProvider for MockTelemetryProvider {
+    fn sample(&mut self) -> SystemSnapshot {
+        mock_provider::MockTelemetryProvider::next_snapshot(self)
+    }
+}

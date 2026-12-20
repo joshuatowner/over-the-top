@@ -1,0 +1,100 @@
+//! Typed configuration with sensible defaults and an optional TOML loader.
+//!
+//! Config is intentionally tiny for the Phase 1 scaffold; it grows in later
+//! tasks (poll interval, widget toggles, etc.).
+
+use std::path::Path;
+
+use serde::{Deserialize, Serialize};
+
+/// Milliseconds between telemetry polls.
+const DEFAULT_POLL_INTERVAL_MS: u64 = 1_000;
+
+/// Samples retained in each rolling history ring buffer.
+const DEFAULT_HISTORY_SAMPLES: usize = 60;
+
+/// Top-level Over-the-Top configuration.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Config {
+    /// Telemetry poll interval in milliseconds.
+    pub poll_interval_ms: u64,
+    /// Number of samples kept per rolling history ring.
+    pub history_samples: usize,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Self {
+            poll_interval_ms: DEFAULT_POLL_INTERVAL_MS,
+            history_samples: DEFAULT_HISTORY_SAMPLES,
+        }
+    }
+}
+
+impl Config {
+    /// Platform config path for Over-the-Top, e.g. `~/.config/over-the-top/config.toml`.
+    ///
+    /// Returns `None` when the platform cannot determine a home directory.
+    pub fn default_config_path() -> Option<std::path::PathBuf> {
+        let dirs = directories::ProjectDirs::from("", "", "over-the-top")?;
+        Some(dirs.config_dir().join("config.toml"))
+    }
+
+    /// Load a config from a TOML file, falling back to defaults when the
+    /// file is missing or malformed.
+    pub fn load(path: &Path) -> Self {
+        std::fs::read_to_string(path)
+            .ok()
+            .and_then(|text| toml::from_str::<Config>(&text).ok())
+            .unwrap_or_default()
+    }
+
+    /// Load from the platform default config path, or defaults if absent.
+    pub fn load_default() -> Self {
+        Self::default_config_path()
+            .map(|p| Self::load(&p))
+            .unwrap_or_default()
+    }
+
+    /// Serialize this config to a TOML string.
+    pub fn to_toml(&self) -> Result<String, toml::ser::Error> {
+        toml::to_string_pretty(self)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn defaults_are_applied() {
+        let cfg = Config::default();
+        assert_eq!(cfg.poll_interval_ms, 1_000);
+        assert_eq!(cfg.history_samples, 60);
+    }
+
+    #[test]
+    fn partial_toml_fills_in_defaults() {
+        let cfg: Config = toml::from_str("poll_interval_ms = 500").unwrap();
+        assert_eq!(cfg.poll_interval_ms, 500);
+        assert_eq!(cfg.history_samples, DEFAULT_HISTORY_SAMPLES);
+    }
+
+    #[test]
+    fn round_trips_through_toml() {
+        let cfg = Config {
+            poll_interval_ms: 250,
+            history_samples: 120,
+        };
+        let text = cfg.to_toml().unwrap();
+        let parsed: Config = toml::from_str(&text).unwrap();
+        assert_eq!(parsed, cfg);
+    }
+
+    #[test]
+    fn load_missing_file_returns_defaults() {
+        let cfg = Config::load(Path::new("/nonexistent/ott/config.toml"));
+        assert_eq!(cfg, Config::default());
+    }
+}

@@ -1,0 +1,302 @@
+//! Headless `egui_kittest` snapshot harness.
+//!
+//! Renders [`OverTheTopApp`] with the SPEC §6.2 pre-seeded
+//! [`MockTelemetryProvider`](ott_core::MockTelemetryProvider) at standard and
+//! ultra-wide sizes via the wgpu (software) renderer and writes PNGs to
+//! `refactor/poc/artifacts/`, then verifies exact dimensions, the `#242424`
+//! background, the `#444444` dot lattice, and — per T7 — strict monochrome
+//! enforcement: zero pixels of the retired pastel accents.
+//!
+//! Per T8, every snapshot run steps the app until both rolling history rings
+//! hold the full [`PRESEED_SAMPLES`]-sample pre-seed run (never near-empty).
+
+use std::sync::{Arc, Mutex};
+
+use egui_kittest::Harness;
+use image::buffer::ConvertBuffer;
+use ott_core::mock_provider::PRESEED_SAMPLES;
+use ott_core::TelemetryProvider as _;
+use ott_ui::app::{OverTheTopApp, ProviderHandle};
+
+/// The SPEC §6.2 pre-seeded deterministic mock provider (60 realistic
+/// samples: 20–70% load band with spikes, non-uniform cores, mid-range GHz,
+/// mixed white/hot temp orbit, ≈9.3 GiB active + ≈2 GiB buff/cache RAM).
+fn provider() -> ProviderHandle {
+    Arc::new(Mutex::new(Box::new(
+        ott_core::MockTelemetryProvider::preseeded_60(),
+    )))
+}
+
+/// Serializes GPU-bound snapshot work across tests.
+///
+/// Headless rendering creates one wgpu device per harness; on a single-GPU
+/// box with no software rasterizer installed, parallel device creation
+/// intermittently fails with `Device(OutOfMemory)` while VRAM is contended
+/// by other local processes. One device at a time keeps renders reliable.
+/// Poison is ignored (mirrors the provider-mutex pattern in `app.rs`): a
+/// panicking test must not wedge the rest of the suite.
+static GPU_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+fn gpu_lock() -> std::sync::MutexGuard<'static, ()> {
+    GPU_LOCK.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Path of a rendered artifact under `refactor/poc/artifacts/`.
+fn artifact_path(name: &str) -> std::path::PathBuf {
+    std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../artifacts")
+        .join(name)
+}
+
+/// Verify a PNG: exists, exact dimensions, contains the `#242424` background
+/// and the `#444444` dot lattice, and has more than 2 distinct RGB colors
+/// (non-blank render).
+fn verify_artifact(path: &std::path::Path, width: u32, height: u32) {
+    assert!(path.exists(), "artifact missing: {}", path.display());
+
+    let img = image::open(path).expect("open PNG").to_rgb8();
+    assert_eq!(
+        (img.width(), img.height()),
+        (width, height),
+        "PNG dimensions must be exactly {width}x{height}"
+    );
+
+    let bg = image::Rgb([0x24, 0x24, 0x24]);
+    let dots = image::Rgb([0x44, 0x44, 0x44]);
+    let mut has_bg = false;
+    let mut dot_hits = 0usize;
+    let mut colors = std::collections::HashSet::new();
+    for pixel in img.pixels() {
+        if *pixel == bg {
+            has_bg = true;
+        }
+        if (0..3).all(|c| pixel.0[c].abs_diff(dots.0[c]) <= 8) {
+            dot_hits += 1;
+        }
+        colors.insert(*pixel);
+    }
+
+    assert!(
+        has_bg,
+        "expected #242424 background pixels in {}",
+        path.display()
+    );
+    assert!(
+        dot_hits > 200,
+        "expected #444444 dot-lattice pixels in {}, got {dot_hits}",
+        path.display()
+    );
+    assert!(
+        colors.len() > 2,
+        "render must be non-blank (>2 distinct colors), got {} in {}",
+        colors.len(),
+        path.display()
+    );
+}
+
+/// Build + run a headless harness at `size` with the pre-seeded mock
+/// provider, fill both history rings with [`PRESEED_SAMPLES`] frames, render
+/// the final frame, and save it to `artifacts/<name>` when `name` is `Some`
+/// (in-memory renders keep stray per-test PNGs out of `artifacts/`).
+fn render_frame(name: Option<&str>, size: [u32; 2]) -> image::RgbImage {
+    let _gpu = gpu_lock();
+    let mut harness = Harness::builder()
+        .wgpu()
+        .with_size(egui::Vec2::new(size[0] as f32, size[1] as f32))
+        .with_pixels_per_point(1.0)
+        .build_eframe(|cc| OverTheTopApp::with_direct_provider(cc, provider()));
+
+    // Direct mode samples the provider once per frame — and the harness
+    // itself runs one frame when built. Step until the ring holds the full
+    // 60-sample pre-seed run so the rendered frame shows pre-seed sample 59
+    // on fully populated rings (SPEC §6.2: never render a near-empty ring).
+    while harness.state().cpu_history_len() < PRESEED_SAMPLES {
+        harness.step();
+    }
+    let rendered = harness.render().expect("wgpu render failed");
+    let img: image::RgbImage = rendered.convert();
+
+    if let Some(name) = name {
+        let artifacts = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../artifacts");
+        std::fs::create_dir_all(&artifacts).expect("create artifacts dir");
+        image::save_buffer(
+            artifacts.join(name),
+            img.as_raw(),
+            img.width(),
+            img.height(),
+            image::ColorType::Rgb8,
+        )
+        .expect("save PNG");
+    }
+    img
+}
+
+/// Count pixels close to `target` within per-channel tolerance `tol`.
+fn count_near(img: &image::RgbImage, target: image::Rgb<u8>, tol: u8) -> usize {
+    img.pixels()
+        .filter(|p| (0..3).all(|c| p.0[c].abs_diff(target.0[c]) <= tol))
+        .count()
+}
+
+/// Number of pixels that differ between two same-size images.
+fn pixel_diff(a: &image::RgbImage, b: &image::RgbImage) -> usize {
+    assert_eq!((a.width(), a.height()), (b.width(), b.height()));
+    a.pixels().zip(b.pixels()).filter(|(x, y)| x != y).count()
+}
+
+#[test]
+fn dashboard_standard_snapshot() {
+    render_frame(Some("dashboard_standard.png"), [1440, 900]);
+    verify_artifact(&artifact_path("dashboard_standard.png"), 1440, 900);
+}
+
+#[test]
+fn dashboard_ultrawide_snapshot() {
+    render_frame(Some("dashboard_ultrawide.png"), [2400, 600]);
+    verify_artifact(&artifact_path("dashboard_ultrawide.png"), 2400, 600);
+}
+
+/// The CPU widget must paint its `%` / `GHz` / `°C` readout via egui text,
+/// which shows up in the widget tree for semantic assertions.
+#[test]
+fn cpu_readout_semantic_text_present() {
+    use egui_kittest::kittest::NodeT as _;
+
+    // No `.wgpu()`: these tests only inspect the accesskit tree and never
+    // call `render()`, so the lazy renderer never creates a GPU device.
+    let mut harness = Harness::builder()
+        .with_size(egui::Vec2::new(1440.0, 900.0))
+        .with_pixels_per_point(1.0)
+        .build_eframe(|cc| OverTheTopApp::with_direct_provider(cc, provider()));
+    harness.run();
+
+    fn texts(node: &egui_kittest::Node<'_>, out: &mut Vec<String>) {
+        let ak = node.accesskit_node();
+        for text in [ak.label().as_deref(), ak.value().as_deref()]
+            .into_iter()
+            .flatten()
+        {
+            out.push(text.to_owned());
+        }
+        for child in node.children() {
+            texts(&child, out);
+        }
+    }
+
+    let mut found = Vec::new();
+    texts(&harness.root(), &mut found);
+    let joined = found.join("|");
+    assert!(joined.contains("CPU"), "missing CPU title, got: {joined}");
+    assert!(joined.contains('%'), "missing % readout, got: {joined}");
+    assert!(joined.contains("GHz"), "missing GHz readout, got: {joined}");
+    assert!(
+        joined.contains("°C") || joined.contains('—'),
+        "missing °C/— readout, got: {joined}"
+    );
+}
+
+/// Stepping the mock provider must change the rendered frame (non-zero diff).
+/// Both frames render in memory — no stray per-test PNGs in `artifacts/`.
+#[test]
+fn stepping_mock_changes_frame() {
+    let first = render_frame(None, [800, 600]);
+    // Re-render with a provider that has already advanced 5 frames.
+    let _gpu = gpu_lock();
+    let mut harness = Harness::builder()
+        .wgpu()
+        .with_size(egui::Vec2::new(800.0, 600.0))
+        .with_pixels_per_point(1.0)
+        .build_eframe(|cc| {
+            let mut mock = ott_core::MockTelemetryProvider::preseeded_60();
+            for _ in 0..5 {
+                mock.sample();
+            }
+            let handle: ProviderHandle = Arc::new(Mutex::new(Box::new(mock)));
+            OverTheTopApp::with_direct_provider(cc, handle)
+        });
+    // Same fill-to-60 stepping as `render_frame`: the second provider starts
+    // 5 samples in, so its rings end with a different (shorter, shifted)
+    // history than the first render even though both end on the same newest
+    // pre-seed sample.
+    while harness.state().cpu_history_len() < PRESEED_SAMPLES {
+        harness.step();
+    }
+    let rendered = harness.render().expect("render");
+    let second: image::RgbImage = rendered.convert();
+
+    let diff = pixel_diff(&first, &second);
+    assert!(diff > 0, "stepping the mock provider must change the frame");
+}
+
+/// Collect all accessibility labels/values in the widget tree.
+fn collect_texts(node: &egui_kittest::Node<'_>, out: &mut Vec<String>) {
+    use egui_kittest::kittest::NodeT as _;
+    let ak = node.accesskit_node();
+    for text in [ak.label().as_deref(), ak.value().as_deref()]
+        .into_iter()
+        .flatten()
+    {
+        out.push(text.to_owned());
+    }
+    for child in node.children() {
+        collect_texts(&child, out);
+    }
+}
+
+/// The Memory widget must expose `MEMORY` and `GiB` readouts semantically.
+#[test]
+fn memory_readout_semantic_text_present() {
+    // No `.wgpu()`: these tests only inspect the accesskit tree and never
+    // call `render()`, so the lazy renderer never creates a GPU device.
+    let mut harness = Harness::builder()
+        .with_size(egui::Vec2::new(1440.0, 900.0))
+        .with_pixels_per_point(1.0)
+        .build_eframe(|cc| OverTheTopApp::with_direct_provider(cc, provider()));
+    harness.run();
+
+    let mut found = Vec::new();
+    collect_texts(&harness.root(), &mut found);
+    let joined = found.join("|");
+    assert!(
+        joined.contains("MEMORY"),
+        "missing MEMORY title, got: {joined}"
+    );
+    assert!(joined.contains("GiB"), "missing GiB readout, got: {joined}");
+    assert!(joined.contains('%'), "missing % readout, got: {joined}");
+}
+
+/// T7 monochrome enforcement: neither dashboard may contain a single pixel of
+/// the retired pastel accents (`#699CC2` / `#9E69C2` / `#C269B9`), while the
+/// pure-white `PRIMARY` foreground must be visibly painted.
+#[test]
+fn dashboards_are_monochrome_no_pastel_accents() {
+    let pastels = [
+        image::Rgb([0x69, 0x9C, 0xC2]), // retired CPU accent
+        image::Rgb([0x9E, 0x69, 0xC2]), // retired RAM accent
+        image::Rgb([0xC2, 0x69, 0xB9]), // retired swap accent
+    ];
+    let cases = [
+        ("dashboard_standard.png", [1440u32, 900]),
+        ("dashboard_ultrawide.png", [2400, 600]),
+    ];
+    for (name, size) in cases {
+        render_frame(Some(name), size);
+        verify_artifact(&artifact_path(name), size[0], size[1]);
+        let img = image::open(artifact_path(name))
+            .expect("open PNG")
+            .to_rgb8();
+
+        for pastel in pastels {
+            let hits = count_near(&img, pastel, 8);
+            assert_eq!(
+                hits, 0,
+                "{name}: forbidden pastel {pastel:?} painted ({hits}px)"
+            );
+        }
+        let white = count_near(&img, image::Rgb([0xFF, 0xFF, 0xFF]), 4);
+        assert!(
+            white > 100,
+            "{name}: expected PRIMARY #FFFFFF foreground pixels, got {white}"
+        );
+    }
+}

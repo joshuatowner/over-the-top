@@ -487,6 +487,88 @@ fn processes_tint_and_legend_rule_pixels() {
     );
 }
 
+/// T27: the network legend (`NETWORK` title, mock interface, UP/DN rate
+/// badges) must appear as `accesskit` label nodes (painter text never reaches
+/// the tree on its own — T4 API note).
+#[test]
+fn network_semantic_text_present() {
+    // No `.wgpu()`: this test only inspects the accesskit tree and never
+    // calls `render()`, so the lazy renderer never creates a GPU device.
+    let mut harness = Harness::builder()
+        .with_size(egui::Vec2::new(1440.0, 900.0))
+        .with_pixels_per_point(1.0)
+        .build_eframe(|cc| OverTheTopApp::with_direct_provider(cc, provider()));
+
+    while harness.state().cpu_history_len() < PRESEED_SAMPLES {
+        harness.step();
+    }
+
+    let mut found = Vec::new();
+    collect_texts(&harness.root(), &mut found);
+    for expected in ["NETWORK", "eth0"] {
+        assert!(
+            found.iter().any(|t| t == expected),
+            "missing network label {expected:?}, got: {found:?}"
+        );
+    }
+    for prefix in ["UP ", "DN "] {
+        assert!(
+            found.iter().any(|t| t.starts_with(prefix)),
+            "missing {prefix:?} rate badge, got: {found:?}"
+        );
+    }
+}
+
+/// T27 pixel probes: inside the standard-layout network lanes the widget must
+/// paint pure-white throughput dots and `#2B2B2B` guide dashes (v1
+/// `.network-usage-dot` / `.guide-tertiary`), sampled away from the 10px
+/// legend-tick bands so the probe only sees lane content.
+#[test]
+fn network_dots_and_guides_pixels() {
+    let img = render_frame(None, [1440, 900]);
+
+    let layout = ott_ui::layout::Layout::compute(egui::Vec2::new(1440.0, 900.0));
+    let rect = layout
+        .rect(ott_ui::layout::Panel::Network)
+        .expect("network rect at 1440x900");
+    let content = ott_ui::widgets::network::content_rect(rect);
+    let geo = ott_ui::widgets::network::lane_geometry(content);
+
+    let near =
+        |p: &image::Rgb<u8>, t: [u8; 3], tol: u8| (0..3).all(|c| p.0[c].abs_diff(t[c]) <= tol);
+    let mut white = 0usize;
+    let mut guides = 0usize;
+    for (x, y, pixel) in img.enumerate_pixels() {
+        let px = x as f32;
+        let py = y as f32;
+        let in_up = px >= geo.up.min.x
+            && px < geo.up.max.x
+            && py >= geo.up.min.y + 10.0
+            && py < geo.up.max.y - 1.0;
+        let in_down = px >= geo.down.min.x
+            && px < geo.down.max.x
+            && py >= geo.down.min.y + 1.0
+            && py < geo.down.max.y - 10.0;
+        if !(in_up || in_down) {
+            continue;
+        }
+        if near(pixel, [0xFF, 0xFF, 0xFF], 4) {
+            white += 1;
+        }
+        if near(pixel, [0x2B, 0x2B, 0x2B], 2) {
+            guides += 1;
+        }
+    }
+    assert!(
+        white > 200,
+        "expected white dotflow dots in the network lanes, got {white}px"
+    );
+    assert!(
+        guides > 100,
+        "expected #2B2B2B guide dashes in the network lanes, got {guides}px"
+    );
+}
+
 /// SPEC §6.3 pixel gate (T12): the pre-seeded mock's trailing temps sit in
 /// the 80–95°C band, so the `0.3r` temp-orbit band must contain at least one
 /// `#FFFFFF→#FF0000` hot-range pixel (red-dominant). The monochrome palette

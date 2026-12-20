@@ -32,6 +32,39 @@ pub fn format_binary_bytes(bytes: u64) -> String {
     format!("{value:.places$} {}", UNITS[unit])
 }
 
+/// Format a byte rate with v1 `formatBytes` decimal units (`B`/`kB`/`MB`/`GB`,
+/// 1000-based, `parseFloat(toPrecision(3))` strips trailing zeros): e.g.
+/// `6.45 kB`, `105 kB`, `1.5 MB`. Callers append `/s` for rates.
+pub fn format_rate(bytes_per_sec: f64) -> String {
+    let bits = bytes_per_sec * 8.0;
+    let (value, unit) = if bits < 8.0e3 {
+        (bits / 8.0, "B")
+    } else if bits < 8.0e6 {
+        (bits / 8.0e3, "kB")
+    } else if bits < 8.0e9 {
+        (bits / 8.0e6, "MB")
+    } else {
+        (bits / 8.0e9, "GB")
+    };
+    format!("{} {unit}", trim_three_sig(value))
+}
+
+/// v1 `formatNumber`: round to 3 significant digits, drop trailing zeros
+/// (`parseFloat(value.toPrecision(3))`).
+fn trim_three_sig(value: f64) -> String {
+    let magnitude = if value == 0.0 {
+        0.0
+    } else {
+        value.abs().log10().floor()
+    };
+    let places = (2.0 - magnitude).max(0.0) as usize;
+    let s = format!("{value:.places$}");
+    if !s.contains('.') {
+        return s;
+    }
+    s.trim_end_matches('0').trim_end_matches('.').to_owned()
+}
+
 /// Format a 0.0..=1.0 usage fraction as a whole-percent string, e.g. `42%`.
 pub fn format_percent(fraction: f32) -> String {
     format!("{:.0}%", (fraction * 100.0).clamp(0.0, 100.0))
@@ -96,6 +129,17 @@ mod tests {
             "1.50 TiB"
         );
         assert_eq!(format_binary_bytes(5 * 1024u64.pow(5)), "5120.0 TiB");
+    }
+
+    #[test]
+    fn rate_formatting_strips_trailing_zeros_like_v1() {
+        // v1 formatBytes: decimal units, 3 significant digits, zeros stripped.
+        assert_eq!(format_rate(0.0), "0 B");
+        assert_eq!(format_rate(6450.0), "6.45 kB");
+        assert_eq!(format_rate(104_857.0), "105 kB");
+        assert_eq!(format_rate(1.5e6), "1.5 MB");
+        assert_eq!(format_rate(6.4e6), "6.4 MB");
+        assert_eq!(format_rate(2e9), "2 GB");
     }
 
     #[test]

@@ -179,6 +179,10 @@ pub struct OverTheTopApp {
     process_groups: Vec<ott_core::ProcessGroup>,
     /// T25: processes-list sort attribute (v1 default: CPU descending).
     process_sort: ott_core::ProcessSort,
+    /// T27: network dotflow state (per-lane interpolators + column ring).
+    network: widgets::network::NetworkState,
+    /// T27: live-mode network sampling cadence (v1 2s `bandwidthUpdateInterval`).
+    network_cadence: UpdateCadence,
     /// Monotonic reference for the cadence clocks (elapsed since assembly).
     started: Instant,
     /// `Some(interval)` in `--demo` mode: each frame re-arms a timed repaint
@@ -244,6 +248,10 @@ impl OverTheTopApp {
             memory_permutations: widgets::memory::PermutationCache::default(),
             process_groups: Vec::new(),
             process_sort: ott_core::ProcessSort::default(),
+            network: widgets::network::NetworkState::new(),
+            network_cadence: UpdateCadence::new(Duration::from_millis(
+                widgets::network::POLL_INTERVAL_MS,
+            )),
             started: Instant::now(),
             config,
             provider,
@@ -285,6 +293,18 @@ impl OverTheTopApp {
             if let Ok(mut provider) = self.provider.try_lock() {
                 self.process_groups = provider.sample_processes();
             }
+            // T27: sample the network at the calm v1 cadence (same
+            // never-block contract as the process list).
+            if self
+                .network_cadence
+                .due(self.started.elapsed().as_millis() as u64)
+            {
+                if let Ok(mut provider) = self.provider.try_lock() {
+                    if let Some(net) = provider.sample_network() {
+                        self.network.push(&net, self.anim_now_ms());
+                    }
+                }
+            }
             snapshot
         } else {
             // Direct mode: synchronous sample; each frame is a new snapshot.
@@ -293,6 +313,9 @@ impl OverTheTopApp {
                 let mut provider = self.provider.lock().unwrap_or_else(|e| e.into_inner());
                 let snapshot = provider.sample();
                 self.process_groups = provider.sample_processes();
+                if let Some(net) = provider.sample_network() {
+                    self.network.push(&net, self.anim_now_ms());
+                }
                 snapshot
             };
             self.push_history(&snapshot);
@@ -442,12 +465,14 @@ impl eframe::App for OverTheTopApp {
                         &mut self.process_sort,
                     );
                 }
+                layout::Panel::Network => {
+                    // T27: dotflow lanes + legend row (painter-only, no
+                    // interactivity — same never-block fetch as processes).
+                    widgets::network::paint(ui.ctx(), &painter, *rect, &mut self.network);
+                }
                 // T21 reserves these lattice rects; their widgets land in
                 // later phases and must not paint placeholder content yet.
-                layout::Panel::Network
-                | layout::Panel::PingWeb
-                | layout::Panel::Disk
-                | layout::Panel::Gpu => {}
+                layout::Panel::PingWeb | layout::Panel::Disk | layout::Panel::Gpu => {}
             }
         }
     }

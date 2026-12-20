@@ -224,7 +224,7 @@ Complete **exactly ONE unchecked task per fresh-context iteration**, strictly in
   * **Self-Verification Gate:**
     * `cargo fmt --all -- --check && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace`
 
-- [ ] **T27: Network Dotflow V2 Widget (`widgets/network.rs`)**
+- [x] **T27: Network Dotflow V2 Widget (`widgets/network.rs`)**
   * Implement up/down dotflow lanes using `LinearInterpolator` (T20), guides (`#2B2B2B`), legend, `floor(w/6)` columns, `round(v·15)` dots, and `normalizePower`.
   * Add column/dot/guide unit tests + pixel probe for `#FFFFFF` dots and `#2B2B2B` guides.
   * **Visual Self-Check:** Run `cargo test` and inspect `refactor/poc/reference/network_dotflow.png` AND `refactor/poc/artifacts/dashboard_standard.png` with `view_file`.

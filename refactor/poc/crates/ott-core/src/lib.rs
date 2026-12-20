@@ -5,11 +5,13 @@
 
 pub mod config;
 pub mod mock_provider;
+pub mod process;
 pub mod sysinfo_provider;
 pub mod telemetry;
 
 pub use config::Config;
-pub use mock_provider::MockTelemetryProvider;
+pub use mock_provider::{mock_process_rows, MockTelemetryProvider};
+pub use process::{reduce_by_name, sort_groups, ProcessGroup, ProcessInstance, ProcessSort};
 pub use sysinfo_provider::SysinfoProvider;
 pub use telemetry::{
     CpuSnapshot, MemorySnapshot, RingBuffer, SystemSnapshot, TempReading, DEFAULT_RING_CAPACITY,

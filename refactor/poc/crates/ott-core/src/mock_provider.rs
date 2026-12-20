@@ -5,6 +5,7 @@
 //! advances an internal frame counter and produces a distinct but plausible
 //! snapshot, so consecutive samples look like a live history.
 
+use crate::process::ProcessInstance;
 use crate::telemetry::{CpuSnapshot, MemorySnapshot, SystemSnapshot, TempReading};
 
 /// 16 GiB of fake RAM, 4 GiB of fake swap.
@@ -20,6 +21,7 @@ pub const PRESEED_SAMPLES: usize = 60;
 const PRESEED_SEED: u64 = 0x0DEAD;
 
 const GIB: u64 = 1024 * 1024 * 1024;
+const MIB: u64 = 1024 * 1024;
 
 /// Deterministic pseudo-random wave in `0.0..=1.0` driven purely by inputs.
 fn wave(a: u64, b: u64) -> f32 {
@@ -228,6 +230,33 @@ impl Default for MockTelemetryProvider {
     }
 }
 
+/// T22: deterministic mock process rows (fixed table — byte-stable output).
+///
+/// Includes a `System Idle Process` row so [`reduce_by_name`](crate::reduce_by_name)'s
+/// idle filter is exercised end-to-end, plus multi-instance groups (`chrome`,
+/// `node`) whose summed CPU/mem the grouping tests assert.
+pub fn mock_process_rows() -> Vec<ProcessInstance> {
+    let row = |pid: u32, name: &str, command: &str, cpu: f32, mem_mib: u64| ProcessInstance {
+        pid,
+        name: name.to_string(),
+        command: command.to_string(),
+        cpu,
+        mem: mem_mib * MIB,
+    };
+    vec![
+        row(0, "System Idle Process", "System Idle Process", 0.0, 0),
+        row(1001, "chrome", "chrome --type=renderer", 2.5, 220),
+        row(1002, "chrome", "chrome --type=gpu-process", 18.25, 410),
+        row(1003, "chrome", "chrome --type=utility", 0.0, 96),
+        row(1004, "chrome", "chrome --type=renderer", 7.75, 305),
+        row(2001, "node", "node /usr/lib/ott/dev-server.js", 12.0, 180),
+        row(2002, "node", "node /usr/lib/ott/watcher.js", 3.5, 95),
+        row(3001, "cargo", "cargo build --workspace", 88.0, 320),
+        row(3002, "rust-analyzer", "rust-analyzer", 24.5, 512),
+        row(4001, "ott-ui", "ott-ui --demo", 31.25, 148),
+    ]
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -376,5 +405,39 @@ mod tests {
         for _ in 0..10 {
             assert_eq!(a.sample(), b.sample());
         }
+    }
+
+    /// T22: the mock process table groups deterministically — idle row
+    /// filtered, multi-instance sums exact, name-sorted output.
+    #[test]
+    fn mock_process_rows_group_deterministically() {
+        let rows = mock_process_rows();
+        assert_eq!(rows.len(), 10);
+
+        let groups = crate::reduce_by_name(&rows);
+        let names: Vec<&str> = groups.iter().map(|g| g.name.as_str()).collect();
+        assert_eq!(
+            names,
+            ["cargo", "chrome", "node", "ott-ui", "rust-analyzer"]
+        );
+
+        let chrome = groups.iter().find(|g| g.name == "chrome").unwrap();
+        assert!(
+            (chrome.cpu - 28.5).abs() < 1e-6,
+            "chrome cpu: {}",
+            chrome.cpu
+        );
+        assert_eq!(chrome.mem, 1031 * MIB);
+        assert_eq!(chrome.processes.len(), 4);
+
+        let node = groups.iter().find(|g| g.name == "node").unwrap();
+        assert!((node.cpu - 15.5).abs() < 1e-6);
+        assert_eq!(node.mem, 275 * MIB);
+
+        // The System Idle Process row must never survive grouping.
+        assert!(!groups.iter().any(|g| g.name == "System Idle Process"));
+
+        // Byte-stable: repeated calls produce identical tables.
+        assert_eq!(mock_process_rows(), rows);
     }
 }

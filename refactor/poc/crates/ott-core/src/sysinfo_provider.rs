@@ -6,16 +6,29 @@
 //! platforms it is reported as [`TempReading::Unavailable`].
 
 use std::fs;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
-use sysinfo::{CpuRefreshKind, MemoryRefreshKind, RefreshKind, System};
+use sysinfo::{
+    CpuRefreshKind, MemoryRefreshKind, ProcessRefreshKind, ProcessesToUpdate, RefreshKind, System,
+    UpdateKind,
+};
 
+use crate::process::{reduce_by_name, ProcessGroup, ProcessInstance};
 use crate::telemetry::{CpuSnapshot, MemorySnapshot, SystemSnapshot, TempReading};
+
+/// T22: process-list refresh cadence — v1 `process.timing.updateInterval`
+/// (`src/ts/backend/config/default.ts`: 3000 ms).
+const PROCESS_REFRESH_INTERVAL: Duration = Duration::from_millis(3_000);
 
 /// Telemetry provider backed by `sysinfo` + direct procfs/sysfs reads.
 pub struct SysinfoProvider {
     system: Result<System, sysinfo::Error>,
     last_cpu_sample: Instant,
+    /// T22: cadence state for [`sample_processes`](Self::sample_processes)
+    /// (`None` until the first call, which always refreshes).
+    last_process_sample: Option<Instant>,
+    /// T22: grouped process list from the last refresh (cached between fires).
+    process_groups: Vec<ProcessGroup>,
 }
 
 impl SysinfoProvider {
@@ -36,6 +49,8 @@ impl SysinfoProvider {
         Self {
             system,
             last_cpu_sample: Instant::now(),
+            last_process_sample: None,
+            process_groups: Vec::new(),
         }
     }
 
@@ -102,6 +117,62 @@ impl SysinfoProvider {
                 mem
             },
         }
+    }
+
+    /// T22: grouped, read-only process list, refreshed at most once per 3s
+    /// (v1's process `updateInterval`); the cached list is returned between
+    /// refreshes. CPU percentages need two refreshes to be accurate (sysinfo
+    /// diff semantics), so the very first call may report 0% usage.
+    pub fn sample_processes(&mut self) -> Vec<ProcessGroup> {
+        let now = Instant::now();
+        if !process_refresh_due(self.last_process_sample, now) {
+            return self.process_groups.clone();
+        }
+        self.last_process_sample = Some(now);
+
+        let Ok(system) = self.system.as_mut() else {
+            return Vec::new();
+        };
+        // Only cpu + memory + cmd: tasks/exe/disk-IO would be wasted work for
+        // the read-only list (and `nothing()` still pulls tasks on Linux).
+        system.refresh_processes_specifics(
+            ProcessesToUpdate::All,
+            true,
+            ProcessRefreshKind::nothing()
+                .with_cpu()
+                .with_memory()
+                .with_cmd(UpdateKind::OnlyIfNotSet)
+                .without_tasks(),
+        );
+
+        let instances: Vec<ProcessInstance> = system
+            .processes()
+            .iter()
+            .map(|(pid, p)| ProcessInstance {
+                pid: pid.as_u32(),
+                name: p.name().to_string_lossy().into_owned(),
+                command: p
+                    .cmd()
+                    .iter()
+                    .map(|arg| arg.to_string_lossy())
+                    .collect::<Vec<_>>()
+                    .join(" "),
+                cpu: p.cpu_usage(),
+                mem: p.memory(),
+            })
+            .collect();
+        self.process_groups = reduce_by_name(&instances);
+        self.process_groups.clone()
+    }
+}
+
+/// T22 cadence gate: fires when never sampled or ≥
+/// [`PROCESS_REFRESH_INTERVAL`] has elapsed. Pure over injected `Instant`s so
+/// tests need no sleeping.
+fn process_refresh_due(last: Option<Instant>, now: Instant) -> bool {
+    match last {
+        None => true,
+        Some(t) => now.saturating_duration_since(t) >= PROCESS_REFRESH_INTERVAL,
     }
 }
 
@@ -270,6 +341,60 @@ mod tests {
         if let TempReading::Celsius(t) = snap.cpu.temp {
             assert!(t > 0.0 && t < 150.0, "implausible CPU temp: {t}");
         }
+    }
+
+    /// T22: the 3s cadence gate fires on the first call, stays cached inside
+    /// the interval, and refreshes again once the interval elapses.
+    #[test]
+    fn process_refresh_gate_fires_first_then_on_interval() {
+        let now = Instant::now();
+        assert!(process_refresh_due(None, now), "first call must fire");
+
+        let recent = now
+            .checked_sub(Duration::from_millis(500))
+            .expect("instant arithmetic");
+        assert!(!process_refresh_due(Some(recent), now), "inside 3s: cached");
+
+        let elapsed = now
+            .checked_sub(PROCESS_REFRESH_INTERVAL)
+            .expect("instant arithmetic");
+        assert!(
+            process_refresh_due(Some(elapsed), now),
+            "exactly at the interval: refresh"
+        );
+    }
+
+    /// T22 real smoke: the process engine enumerates, groups, and caches
+    /// without panicking; group sums match their members; an immediate second
+    /// call returns the cached list (no refresh inside the 3s window).
+    #[test]
+    fn sysinfo_process_smoke() {
+        let mut provider = SysinfoProvider::new();
+        let groups = provider.sample_processes();
+        assert!(!groups.is_empty(), "the test host runs processes");
+
+        for g in &groups {
+            assert!(!g.name.is_empty());
+            assert_ne!(g.name, "System Idle Process", "idle rows are filtered");
+            assert!(!g.processes.is_empty());
+            assert_eq!(
+                g.processes.iter().map(|p| p.mem).sum::<u64>(),
+                g.mem,
+                "group {} mem sum",
+                g.name
+            );
+            let cpu: f32 = g.processes.iter().map(|p| p.cpu).sum();
+            assert!(
+                (cpu - g.cpu).abs() < 1e-3,
+                "group {} cpu sum: {} vs {}",
+                g.name,
+                cpu,
+                g.cpu
+            );
+        }
+
+        // Immediate second call: inside the 3s window → cached, not refreshed.
+        assert_eq!(provider.sample_processes(), groups);
     }
 }
 

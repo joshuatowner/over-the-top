@@ -211,7 +211,7 @@ Complete **exactly ONE unchecked task per fresh-context iteration**, strictly in
   * **Self-Verification Gate:**
     * `./scripts/check_file_len.sh && cargo fmt --all -- --check && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace`
 
-- [ ] **T25: Processes List Widget (`widgets/processes.rs`)**
+- [x] **T25: Processes List Widget (`widgets/processes.rs`)**
   * Render v1 `PROCESS / CPU / MEM` legend row with sort toggles (default CPU desc), per-row subtle background tints (`cpu/100` & `mem/capacity`), right-aligned 85px value columns, hover highlight, and `egui::ScrollArea`.
   * Add sort-order unit tests + kittest semantic assertions (`PROCESS`, `CPU`, `MEM`, mock row names) + tint pixel probe.
   * **Visual Self-Check:** Run `cargo test` and inspect `refactor/poc/reference/processes_list.png` AND `refactor/poc/artifacts/dashboard_standard.png` with `view_file`.

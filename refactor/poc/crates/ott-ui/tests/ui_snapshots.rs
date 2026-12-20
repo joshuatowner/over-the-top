@@ -398,6 +398,95 @@ fn dashboards_are_monochrome_no_pastel_accents() {
     }
 }
 
+/// T25: the processes legend (`PROCESS` / `CPU` / `MEM`) and the mock row
+/// names must appear as `accesskit` label nodes (painter text never reaches
+/// the tree on its own — T4 API note).
+#[test]
+fn processes_semantic_text_present() {
+    // No `.wgpu()`: this test only inspects the accesskit tree and never
+    // calls `render()`, so the lazy renderer never creates a GPU device.
+    let mut harness = Harness::builder()
+        .with_size(egui::Vec2::new(1440.0, 900.0))
+        .with_pixels_per_point(1.0)
+        .build_eframe(|cc| OverTheTopApp::with_direct_provider(cc, provider()));
+
+    while harness.state().cpu_history_len() < PRESEED_SAMPLES {
+        harness.step();
+    }
+
+    let mut found = Vec::new();
+    collect_texts(&harness.root(), &mut found);
+    for expected in [
+        "PROCESS",
+        "CPU",
+        "MEM",
+        "cargo",
+        "chrome",
+        "node",
+        "ott-ui",
+        "rust-analyzer",
+    ] {
+        assert!(
+            found.iter().any(|t| t == expected),
+            "missing processes label {expected:?}, got: {found:?}"
+        );
+    }
+}
+
+/// T25 pixel probes: the v1 value-cell usage tint
+/// (`rgba(255,255,255, pct·12/255)` over `#242424`) must be painted on the
+/// top row's CPU cell — `cargo` at 88% under the default CPU-desc sort — and
+/// the `#AAA` legend rule must separate the header from the rows.
+#[test]
+fn processes_tint_and_legend_rule_pixels() {
+    let img = render_frame(None, [1440, 900]);
+
+    let layout = ott_ui::layout::Layout::compute(egui::Vec2::new(1440.0, 900.0));
+    let rect = layout
+        .rect(ott_ui::layout::Panel::Processes)
+        .expect("processes rect at 1440x900");
+    let geo = ott_ui::widgets::processes::geometry(rect);
+    let near =
+        |p: &image::Rgb<u8>, t: [u8; 3], tol: u8| (0..3).all(|c| p.0[c].abs_diff(t[c]) <= tol);
+
+    // Row 0 CPU cell: sample the empty left part (value text is right-aligned).
+    let expected = ott_ui::widgets::processes::cell_tint(0.88, false);
+    let cell = ott_ui::widgets::processes::value_cell(&geo, 0, false);
+    let exp = [expected.r(), expected.g(), expected.b()];
+    let tint_hits = img
+        .enumerate_pixels()
+        .filter(|(x, y, p)| {
+            let px = *x as f32;
+            let py = *y as f32;
+            px >= cell.min.x + 3.0
+                && px <= cell.min.x + 30.0
+                && py >= cell.min.y + 12.0
+                && py <= cell.min.y + 24.0
+                && near(p, exp, 1)
+        })
+        .count();
+    assert!(
+        tint_hits > 50,
+        "expected the 88% cargo tint {exp:?} in the row-0 CPU cell, got {tint_hits}px"
+    );
+
+    // The `#AAA` legend rule: one exact row of gray between header and rows.
+    let rule_y = (rect.min.y + ott_ui::widgets::processes::LEGEND_HEIGHT - 1.0) as u32;
+    let rule_hits = img
+        .enumerate_pixels()
+        .filter(|(x, y, p)| {
+            *y == rule_y
+                && *x as f32 >= rect.min.x + 12.0
+                && *x as f32 <= rect.max.x - 12.0
+                && near(p, [170, 170, 170], 2)
+        })
+        .count();
+    assert!(
+        rule_hits > 100,
+        "expected the #AAA legend rule at y={rule_y}, got {rule_hits}px"
+    );
+}
+
 /// SPEC §6.3 pixel gate (T12): the pre-seeded mock's trailing temps sit in
 /// the 80–95°C band, so the `0.3r` temp-orbit band must contain at least one
 /// `#FFFFFF→#FF0000` hot-range pixel (red-dominant). The monochrome palette

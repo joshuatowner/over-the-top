@@ -174,6 +174,11 @@ pub struct OverTheTopApp {
     /// T19: shuffled fill-order permutation, cached per grid size and
     /// regenerated only on resize.
     memory_permutations: widgets::memory::PermutationCache,
+    /// T25: grouped read-only process list for the processes widget
+    /// (providers cache internally at the 3s cadence).
+    process_groups: Vec<ott_core::ProcessGroup>,
+    /// T25: processes-list sort attribute (v1 default: CPU descending).
+    process_sort: ott_core::ProcessSort,
     /// Monotonic reference for the cadence clocks (elapsed since assembly).
     started: Instant,
     /// `Some(interval)` in `--demo` mode: each frame re-arms a timed repaint
@@ -237,6 +242,8 @@ impl OverTheTopApp {
             memory_cadence: UpdateCadence::new(memory_poll_interval(&config)),
             memory_snapshot: None,
             memory_permutations: widgets::memory::PermutationCache::default(),
+            process_groups: Vec::new(),
+            process_sort: ott_core::ProcessSort::default(),
             started: Instant::now(),
             config,
             provider,
@@ -260,26 +267,33 @@ impl OverTheTopApp {
     fn take_frame_snapshot(&mut self) -> ott_core::SystemSnapshot {
         let snapshot = if self.poller.is_some() {
             let arrived = self.poller.as_mut().and_then(|poller| poller.poll_new());
-            match arrived {
+            let snapshot = match arrived {
                 Some(snapshot) => {
                     self.current = Some(snapshot.clone());
                     self.push_history(&snapshot);
                     snapshot
                 }
                 // No new telemetry: redraw the last snapshot (or a zeroed one
-                // before the first poll lands) WITHOUT touching history or the
-                // provider mutex.
+                // before the first poll lands) WITHOUT touching history.
                 None => self
                     .current
                     .clone()
                     .unwrap_or_else(ott_core::SystemSnapshot::zeroed),
+            };
+            // T25: refresh the process list with a NON-BLOCKING lock — the
+            // poller thread may hold it; a busy UI thread must never wait.
+            if let Ok(mut provider) = self.provider.try_lock() {
+                self.process_groups = provider.sample_processes();
             }
+            snapshot
         } else {
             // Direct mode: synchronous sample; each frame is a new snapshot.
             // Poison-safe: telemetry snapshots are plain data.
             let snapshot = {
                 let mut provider = self.provider.lock().unwrap_or_else(|e| e.into_inner());
-                provider.sample()
+                let snapshot = provider.sample();
+                self.process_groups = provider.sample_processes();
+                snapshot
             };
             self.push_history(&snapshot);
             snapshot
@@ -409,11 +423,29 @@ impl eframe::App for OverTheTopApp {
                         &mut self.memory_permutations,
                     );
                 }
-                // T21 reserves these lattice rects; their widgets land in T23+
-                // and must not paint placeholder content in the meantime.
+                layout::Panel::Processes => {
+                    // T25: interactive list — needs a real child ui (scroll
+                    // area, hover, sort buttons), not a painter-at.
+                    let max_mem = self
+                        .memory_snapshot
+                        .as_ref()
+                        .map_or(snapshot.memory.total, |m| m.total);
+                    let mut child = egui::Ui::new(
+                        ui.ctx().clone(),
+                        egui::Id::unique("processes_panel"),
+                        egui::UiBuilder::new().max_rect(*rect),
+                    );
+                    widgets::processes::paint(
+                        &mut child,
+                        &self.process_groups,
+                        max_mem,
+                        &mut self.process_sort,
+                    );
+                }
+                // T21 reserves these lattice rects; their widgets land in
+                // later phases and must not paint placeholder content yet.
                 layout::Panel::Network
                 | layout::Panel::PingWeb
-                | layout::Panel::Processes
                 | layout::Panel::Disk
                 | layout::Panel::Gpu => {}
             }

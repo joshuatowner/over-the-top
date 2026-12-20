@@ -57,7 +57,7 @@ pub enum Panel {
     Network,
     /// Ping / web-request status badges (widget lands in T26).
     PingWeb,
-    /// Processes list (widget lands in T23).
+    /// Processes list (widget lands in T25).
     Processes,
     /// Disk usage blobs (widget lands in T31).
     Disk,

@@ -24,16 +24,30 @@ pub use telemetry::{
 pub trait TelemetryProvider: Send {
     /// Take a fresh system snapshot.
     fn sample(&mut self) -> SystemSnapshot;
+
+    /// T25: grouped, read-only process list; implementations cache between
+    /// refreshes. Default: no process telemetry.
+    fn sample_processes(&mut self) -> Vec<ProcessGroup> {
+        Vec::new()
+    }
 }
 
 impl TelemetryProvider for SysinfoProvider {
     fn sample(&mut self) -> SystemSnapshot {
         sysinfo_provider::SysinfoProvider::sample(self)
     }
+
+    fn sample_processes(&mut self) -> Vec<ProcessGroup> {
+        SysinfoProvider::sample_processes(self)
+    }
 }
 
 impl TelemetryProvider for MockTelemetryProvider {
     fn sample(&mut self) -> SystemSnapshot {
         mock_provider::MockTelemetryProvider::next_snapshot(self)
+    }
+
+    fn sample_processes(&mut self) -> Vec<ProcessGroup> {
+        reduce_by_name(&mock_process_rows())
     }
 }

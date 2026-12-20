@@ -101,7 +101,7 @@ Complete **exactly ONE unchecked task per fresh-context iteration**, strictly in
   * **Self-Verification Gate:**
     * `cargo fmt --all -- --check && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace`
 
-- [ ] **T11: CPU Dial — Per-Core Annulus (`0.4r→0.6r`)**
+- [x] **T11: CPU Dial — Per-Core Annulus (`0.4r→0.6r`)**
   * In `crates/ott-ui/src/widgets/cpu.rs`, implement the N per-core scaled pie wedges (`#FFFFFF`) separated by 4px `#242424` negative-space strokes + inner/outer guide circles per `SPEC.md` §5.1.
   * Add a unit test verifying wedge count equals `per_core.len()`, angles partition `2π`, and radii lie within `0.4r→0.6r`.
   * **Visual Self-Check:** Run `cargo test` and open `refactor/poc/reference/cpu_dial.png` AND `refactor/poc/artifacts/dashboard_standard.png` with `view_file`. Confirm per-core wedges have crisp negative-space separators and never touch the speed arc.

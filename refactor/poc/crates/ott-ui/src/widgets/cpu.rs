@@ -4,9 +4,12 @@
 //! `0.8r → r` band over a 72-tick compass backdrop with concentric guide
 //! circles. T10 lands the 270° speed arc: 76 radial tick lines on the
 //! `0.65r → 0.75r` band, white up to the avg/max frequency fraction and
-//! gray beyond. The inner rings (per-core annulus, temp orbit, center
-//! readout) remain placeholders pending T11–T14, drawn at their final SPEC
-//! band fractions so nothing overlaps the landed bands.
+//! gray beyond. T11 lands the per-core annulus: N usage-scaled white pie
+//! wedges on the `0.4r → 0.6r` band (v1 `CpuCoreUsageGraph`), separated by
+//! 4px background-colored frame strokes plus mid-radius and boundary guide
+//! circles. The temp orbit and center readout remain placeholders pending
+//! T12–T14, drawn at their final SPEC band fractions so nothing overlaps
+//! the landed bands.
 //!
 //! Monochrome only (T7): foregrounds are `PRIMARY` white or gray guide
 //! tiers on the `#242424` canvas.
@@ -40,6 +43,16 @@ pub const SPEED_TICKS: usize = SPEED_SEGMENTS + 1;
 /// remaining 90° gap sits at 6 o'clock, where the curved GHz label lands (T14).
 pub const SPEED_START_ANGLE: f32 = 0.75 * std::f32::consts::PI;
 pub const SPEED_END_ANGLE: f32 = 2.25 * std::f32::consts::PI;
+/// Per-core annulus band as fractions of the dial radius (`0.4r → 0.6r`, §5.1).
+pub const CORE_INNER_FRACTION: f32 = 0.4;
+pub const CORE_OUTER_FRACTION: f32 = 0.6;
+/// v1 insets the per-core bars ±2 viewBox units from the band edges
+/// (`cores/index.tsx` `innerRadius + 2` / `outerRadius - 2`); scaled with the
+/// dial so the inset stays proportional at any widget size.
+const CORE_BAR_INSET_VIEWBOX: f32 = 2.0;
+/// v1 `.cpu-cores-frame-segment`: 4px **background**-colored strokes are the
+/// negative-space separators between per-core wedges (not borders, §3.3).
+pub const CORE_FRAME_STROKE: f32 = 4.0;
 /// Placeholder temperature-arc mapping floor/ceiling (°C).
 const TEMP_MIN_C: f32 = 30.0;
 const TEMP_MAX_C: f32 = 100.0;
@@ -55,11 +68,13 @@ const VIEWBOX_RADIUS: f32 = 145.0;
 /// v1 `Widget.getContentSize` inset (§4.2): the content box is the pixel
 /// rect minus 20px width / 24px height; the dial draws inside it, centered.
 const CONTENT_INSET: Vec2 = Vec2::new(20.0, 24.0);
-/// Placeholder inner-ring radii as fractions of `r` — the final SPEC §5.1
-/// band midpoints (contents land in T11–T14; fractions keep the placeholders
-/// clear of the landed T9/T10 bands).
-const CORE_RING_FRACTION: f32 = 0.5;
+/// Placeholder temp-ring radius as a fraction of `r` — the final SPEC §5.1
+/// orbit radius (contents land in T12–T14; the fraction keeps the placeholder
+/// clear of the landed T9–T11 bands).
 const TEMP_RING_FRACTION: f32 = 0.3;
+/// Angular step for wedge arc sampling: keeps the chord sagitta of the
+/// annulus-sector sub-quads sub-pixel at instrument scale (cf. T9 bars).
+const WEDGE_ARC_STEP: f32 = 0.05;
 
 /// Rolling CPU usage + temperature history for the dial widget.
 ///
@@ -128,14 +143,10 @@ pub fn paint(
     // T10: speed arc — 76 radial ticks on the 0.65r → 0.75r band over the
     // 270° sweep, white up to avg/max frequency.
     paint_speed_arc(painter, center, radius, snapshot);
-    // Placeholder inner rings at their final §5.1 band midpoints (T11–T14
-    // refine the contents).
-    paint_core_arcs(
-        painter,
-        center,
-        radius * CORE_RING_FRACTION,
-        &snapshot.per_core,
-    );
+    // T11: per-core annulus — N usage-scaled white wedges on the 0.4r → 0.6r
+    // band, cut apart by 4px background-colored frame strokes.
+    paint_core_annulus(painter, center, radius, &snapshot.per_core);
+    // Placeholder temp ring at its final §5.1 orbit radius (T12 refines it).
     paint_temp_ring(painter, center, radius * TEMP_RING_FRACTION, snapshot.temp);
     paint_readout(ctx, painter, center, snapshot);
 }
@@ -327,6 +338,125 @@ fn radial(center: Pos2, angle: f32, radius: f32) -> Pos2 {
     center + Vec2::new(angle.cos(), angle.sin()) * radius
 }
 
+// ---------------------------------------------------------------------------
+// Per-core annulus geometry (pure, unit-testable — SPEC §5.1 / v1
+// `CpuCoreUsageGraph` + `CpuCoreUsageGraphBar`)
+// ---------------------------------------------------------------------------
+
+/// One per-core annulus wedge: an angular slot on the `0.4r → 0.6r` band
+/// whose white fill grows radially with the core's usage (v1 scales a filled
+/// pie slice by `(inner + (outer-inner)·usage) / outer` about the center,
+/// which is exactly an annulus-sector bar from the inset inner edge outward).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct CoreWedge {
+    /// Slot angles (radians; v1 `getStartAngle`/`getEndAngle`: no rotation,
+    /// wedge `i` spans `[2π·i/N, 2π·(i+1)/N]`, 0 = 3 o'clock clockwise).
+    pub start: f32,
+    pub end: f32,
+    /// Inset band inner radius (`0.4r + inset`); the fill never starts inside.
+    pub inner: f32,
+    /// Usage-scaled fill outer radius (≤ `0.6r - inset`).
+    pub fill_outer: f32,
+    /// Sanitized core usage (0.0..=1.0).
+    pub usage: f32,
+}
+
+/// The ±2 viewBox-unit bar inset (SPEC §5.1: "bars inset ±2px"), scaled with
+/// the dial radius so proportions hold at any widget size.
+fn core_bar_inset(r: f32) -> f32 {
+    CORE_BAR_INSET_VIEWBOX * r / VIEWBOX_RADIUS
+}
+
+/// Clamp a raw per-core usage into 0.0..=1.0; non-finite samples read as 0
+/// (an idle core) instead of poisoning the fill geometry.
+fn clamp_usage(v: f32) -> f32 {
+    if v.is_finite() {
+        v.clamp(0.0, 1.0)
+    } else {
+        0.0
+    }
+}
+
+/// The N per-core wedges for `per_core`, one wedge per core.
+///
+/// Wedge `i` owns the angular slot `[2π·i/N, 2π·(i+1)/N]` (v1
+/// `getStartAngle`/`getEndAngle`, no rotation) and its white fill grows from
+/// the inset inner edge (`0.4r + inset`) outward to `0.4r + inset +
+/// band·usage`, never past the inset outer edge (`0.6r - inset`) — the v1
+/// "radial bar per core" effect, strictly inside the `0.4r → 0.6r` band.
+pub fn core_wedges(r: f32, per_core: &[f32]) -> Vec<CoreWedge> {
+    let inset = core_bar_inset(r);
+    let inner = CORE_INNER_FRACTION * r + inset;
+    let outer = CORE_OUTER_FRACTION * r - inset;
+    let n = per_core.len().max(1) as f32;
+    let seg = std::f32::consts::TAU / n;
+    per_core
+        .iter()
+        .enumerate()
+        .map(|(i, &core)| {
+            let usage = clamp_usage(core);
+            CoreWedge {
+                start: seg * i as f32,
+                end: seg * (i as f32 + 1.0),
+                inner,
+                fill_outer: inner + (outer - inner) * usage,
+                usage,
+            }
+        })
+        .collect()
+}
+
+/// Convex sub-sector quads of one wedge.
+///
+/// epaint fills convex polygons exactly but fans concave ones incorrectly, so
+/// a wide wedge (few cores → wide slots) is decomposed into sub-sectors of at
+/// most [`WEDGE_ARC_STEP`] radians: at instrument scale each quad's chord
+/// sagitta stays sub-pixel, keeping the fan fill visually exact.
+fn wedge_points(center: Pos2, wedge: &CoreWedge) -> Vec<Vec<Pos2>> {
+    let span = wedge.end - wedge.start;
+    let steps = ((span / WEDGE_ARC_STEP).ceil() as usize).clamp(1, 256);
+    (0..steps)
+        .map(|k| {
+            let a0 = wedge.start + span * (k as f32 / steps as f32);
+            let a1 = wedge.start + span * ((k + 1) as f32 / steps as f32);
+            vec![
+                radial(center, a0, wedge.inner),
+                radial(center, a1, wedge.inner),
+                radial(center, a1, wedge.fill_outer),
+                radial(center, a0, wedge.fill_outer),
+            ]
+        })
+        .collect()
+}
+
+/// Closed outline of one wedge's **full-band** annulus segment (v1
+/// `CpuCoreUsageGraphFrame`): inner arc `0.4r`, radial edge, outer arc
+/// `0.6r`, radial edge back to the start. Stroked with the 4px background
+/// color it becomes the negative-space separator between wedges.
+fn frame_outline_points(center: Pos2, radius: f32, wedge: &CoreWedge) -> Vec<Pos2> {
+    let inner = CORE_INNER_FRACTION * radius;
+    let outer = CORE_OUTER_FRACTION * radius;
+    let span = wedge.end - wedge.start;
+    let steps = ((span / WEDGE_ARC_STEP).ceil() as usize).clamp(1, 256);
+    let mut points = Vec::with_capacity(2 * (steps + 1) + 1);
+    for k in 0..=steps {
+        points.push(radial(
+            center,
+            wedge.start + span * (k as f32 / steps as f32),
+            inner,
+        ));
+    }
+    for k in (0..=steps).rev() {
+        points.push(radial(
+            center,
+            wedge.start + span * (k as f32 / steps as f32),
+            outer,
+        ));
+    }
+    points.push(points[0]); // Close the leading radial edge.
+    points
+}
+
 /// Sample color: the v1 monochrome HUD paints every usage stroke in
 /// `PRIMARY` white (pastel accents removed in T7).
 fn usage_color(_fraction: f32) -> Color32 {
@@ -423,26 +553,62 @@ fn paint_speed_arc(
     }
 }
 
-/// Inner per-core radial arcs: one segment per core around a ring.
-fn paint_core_arcs(painter: &egui::Painter, center: Pos2, radius: f32, per_core: &[f32]) {
-    if per_core.is_empty() {
+/// Per-core annulus (SPEC §5.1 / v1 `CpuCoreUsageGraph`, draw order
+/// background → bars → frame):
+/// 1. the mid-radius guide circle (v1 `cpu-cores-background-guide`,
+///    `GUIDE_SECONDARY`) behind the wedges;
+/// 2. the N usage-scaled `PRIMARY` white wedges;
+/// 3. the 4px `BG`-colored frame strokes that cut the negative-space
+///    separators between wedges, then the inner/outer boundary circles
+///    (`GUIDE_SECONDARY` / `GUIDE_PRIMARY`) on top.
+///
+/// The band (0.4r → 0.6r) sits strictly between the temp orbit (0.3r, T12)
+/// and the speed arc (0.65r, T10): zero overlap on either side.
+fn paint_core_annulus(painter: &egui::Painter, center: Pos2, radius: f32, per_core: &[f32]) {
+    let wedges = core_wedges(radius, per_core);
+    if wedges.is_empty() {
         return;
     }
-    let n = per_core.len() as f32;
-    let seg = std::f32::consts::TAU / n;
-    let gap = seg * 0.3;
-    for (i, core) in per_core.iter().enumerate() {
-        let mid = -std::f32::consts::FRAC_PI_2 + (i as f32 + 0.5) * seg;
-        let a0 = mid - seg * 0.5 + gap * 0.5;
-        // The arc sweeps only the used fraction of its segment slot.
-        let sweep = seg * core.clamp(0.0, 1.0);
-        if sweep > 0.0 {
-            painter.add(PathShape::line(
-                arc_points(center, radius, a0, a0 + sweep),
-                PathStroke::new(6.0, usage_color(*core)),
+
+    // Mid-radius guide circle (v1 background guide), behind the wedges.
+    let mid = (CORE_INNER_FRACTION + CORE_OUTER_FRACTION) * 0.5 * radius;
+    painter.circle_stroke(center, mid, Stroke::new(1.0, theme::GUIDE_SECONDARY));
+
+    // Usage-scaled white wedges (v1 `.cpu-cores-bar`: fill $primary, no stroke).
+    for wedge in &wedges {
+        if wedge.fill_outer <= wedge.inner {
+            continue; // Zero-usage core: nothing to paint.
+        }
+        for quad in wedge_points(center, wedge) {
+            painter.add(PathShape::convex_polygon(
+                quad,
+                usage_color(wedge.usage),
+                PathStroke::NONE,
             ));
         }
     }
+
+    // 4px background-colored frame segments: negative-space separators, not
+    // borders (v1 `.cpu-cores-frame-segment`, §3.3).
+    for wedge in &wedges {
+        painter.add(PathShape::line(
+            frame_outline_points(center, radius, wedge),
+            PathStroke::new(CORE_FRAME_STROKE, theme::BG),
+        ));
+    }
+
+    // Band boundary circles on top of the frame strokes (v1
+    // `.cpu-cores-background-inner` / `-outer`).
+    painter.circle_stroke(
+        center,
+        CORE_INNER_FRACTION * radius,
+        Stroke::new(1.0, theme::GUIDE_SECONDARY),
+    );
+    painter.circle_stroke(
+        center,
+        CORE_OUTER_FRACTION * radius,
+        Stroke::new(1.0, theme::GUIDE_PRIMARY),
+    );
 }
 
 /// Inner temperature ring; muted when the reading is unavailable.
@@ -818,6 +984,119 @@ mod tests {
             assert!(tick.outer < HISTORY_INNER_FRACTION * r);
             assert!(tick.inner > 0.0);
         }
+    }
+
+    // -- T11: per-core annulus geometry (SPEC §5.1) --------------------------
+
+    #[test]
+    fn core_wedges_match_core_count_and_partition_full_circle() {
+        let r = 100.0;
+        for n in [1usize, 4, 8, 16] {
+            let wedges = core_wedges(r, &vec![0.5; n]);
+            // Wedge count equals the core count.
+            assert_eq!(wedges.len(), n);
+            let seg = std::f32::consts::TAU / n as f32;
+            let mut total = 0.0;
+            for (i, w) in wedges.iter().enumerate() {
+                // v1 getStartAngle/getEndAngle: no rotation, wedge i spans
+                // [2π·i/N, 2π·(i+1)/N].
+                assert!((w.start - seg * i as f32).abs() < 1e-4);
+                assert!((w.end - seg * (i as f32 + 1.0)).abs() < 1e-4);
+                total += w.end - w.start;
+                // Contiguous slots: each wedge starts where the previous ended.
+                if i > 0 {
+                    assert!((w.start - wedges[i - 1].end).abs() < 1e-4);
+                }
+            }
+            // The N wedges partition the full 2π.
+            assert!((total - std::f32::consts::TAU).abs() < 1e-3);
+        }
+    }
+
+    #[test]
+    fn core_wedge_radii_stay_within_the_forty_to_sixty_percent_band() {
+        let r = 133.4;
+        // v1 insets the bars ±2 viewBox units from the band edges.
+        let inset = core_bar_inset(r);
+        assert!((inset - 2.0 * r / 145.0).abs() < 1e-6);
+
+        for usage in [0.0, 0.25, 0.5, 0.87, 1.0] {
+            let w = &core_wedges(r, &[usage])[0];
+            assert!((w.inner - (0.4 * r + inset)).abs() < 1e-4);
+            let band = (0.6 * r - inset) - w.inner;
+            assert!((w.fill_outer - (w.inner + band * usage)).abs() < 1e-4);
+            // Every wedge radius lies within the SPEC band 0.4r → 0.6r.
+            assert!(w.inner >= 0.4 * r - 1e-4 && w.inner <= 0.6 * r + 1e-4);
+            assert!(w.fill_outer >= w.inner - 1e-4 && w.fill_outer <= 0.6 * r + 1e-4);
+        }
+
+        // Full usage reaches exactly the inset outer edge; idle cores fill
+        // nothing; out-of-range (and non-finite) samples clamp into the band.
+        assert!((core_wedges(r, &[1.0])[0].fill_outer - (0.6 * r - inset)).abs() < 1e-4);
+        assert_eq!(
+            core_wedges(r, &[0.0])[0].fill_outer,
+            core_wedges(r, &[0.0])[0].inner
+        );
+        assert_eq!(clamp_usage(-1.0), 0.0);
+        assert_eq!(clamp_usage(2.0), 1.0);
+        assert_eq!(clamp_usage(f32::NAN), 0.0);
+        assert_eq!(
+            core_wedges(r, &[f32::NAN])[0].fill_outer,
+            core_wedges(r, &[0.0])[0].inner
+        );
+        // Monotonic growth with usage.
+        let half = core_wedges(r, &[0.5])[0].fill_outer;
+        let full = core_wedges(r, &[1.0])[0].fill_outer;
+        assert!(half > core_wedges(r, &[0.0])[0].fill_outer && full > half);
+    }
+
+    #[test]
+    fn core_wedge_points_stay_within_the_band() {
+        let center = egui::pos2(5.0, -5.0);
+        let r = 133.4;
+        for usage in [0.0, 0.5, 1.0] {
+            let w = &core_wedges(r, &[usage])[0];
+            if w.fill_outer <= w.inner {
+                continue;
+            }
+            for quad in wedge_points(center, w) {
+                assert_eq!(quad.len(), 4);
+                for p in &quad {
+                    let d = *p - center;
+                    let dist = (d.x * d.x + d.y * d.y).sqrt();
+                    assert!(dist >= w.inner - 1e-3);
+                    assert!(dist <= w.fill_outer + 1e-3);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn core_frame_is_four_pixel_background_negative_space() {
+        // v1 `.cpu-cores-frame-segment`: 4px background-colored stroke —
+        // negative space between wedges, never a border color (§3.3).
+        assert_eq!(CORE_FRAME_STROKE, 4.0);
+        let r = 133.4;
+        let w = core_wedges(r, &[0.5])[0];
+        let pts = frame_outline_points(egui::pos2(0.0, 0.0), r, &w);
+        // The outline closes on itself and spans the full band radii.
+        let (first, last) = (pts[0], *pts.last().unwrap());
+        assert!((first.x - last.x).abs() < 1e-6 && (first.y - last.y).abs() < 1e-6);
+        for p in &pts {
+            let dist = (p.x * p.x + p.y * p.y).sqrt();
+            assert!(dist >= 0.4 * r - 1e-3 && dist <= 0.6 * r + 1e-3);
+        }
+    }
+
+    #[test]
+    fn core_band_never_touches_the_speed_arc() {
+        // The 4px frame stroke centered on the 0.6r band edge extends 2px
+        // past it; the speed arc inner edge sits at 0.65r — zero overlap.
+        let r = 133.4;
+        let outer_edge = CORE_OUTER_FRACTION * r;
+        assert!(outer_edge + CORE_FRAME_STROKE / 2.0 < SPEED_INNER_FRACTION * r);
+        // …and the temp orbit (0.3r) stays clear of the band inner edge.
+        assert!(TEMP_RING_FRACTION * r < CORE_INNER_FRACTION * r);
     }
 
     #[test]

@@ -115,7 +115,7 @@ Complete **exactly ONE unchecked task per fresh-context iteration**, strictly in
   * **Self-Verification Gate:**
     * `cargo fmt --all -- --check && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace`
 
-- [ ] **T13: CPU Dial — Center Readout**
+- [x] **T13: CPU Dial — Center Readout**
   * In `crates/ott-ui/src/widgets/cpu.rs`, implement the center readout per `SPEC.md` §5.1: 30px Exo Light integer overall usage (no `%` glyph) + 12px Exo Bold `CPU` beneath, with `accesskit::Role::Label` nodes.
   * Add/update `tests/ui_snapshots.rs` semantic assertions checking the integer CPU readout and `"CPU"` label exist.
   * **Visual Self-Check:** Run `cargo test` and open `refactor/poc/reference/cpu_dial.png` AND `refactor/poc/artifacts/dashboard_standard.png` with `view_file`. Confirm typography weight, centering, and breathing room inside the temperature orbit match v1.

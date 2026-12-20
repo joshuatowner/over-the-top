@@ -158,42 +158,45 @@ fn dashboard_ultrawide_snapshot() {
     verify_artifact(&artifact_path("dashboard_ultrawide.png"), 2400, 600);
 }
 
-/// The CPU widget must paint its `%` / `GHz` / `°C` readout via egui text,
-/// which shows up in the widget tree for semantic assertions.
+/// T13: the CPU center readout must expose the integer overall usage and the
+/// `CPU` title as `accesskit::Role::Label` nodes (egui painter text never
+/// reaches the widget tree on its own — T4 API note). Stepped through the
+/// full pre-seed run so the readout shows pre-seed sample 59, exactly like
+/// the exported dashboards.
 #[test]
 fn cpu_readout_semantic_text_present() {
-    use egui_kittest::kittest::NodeT as _;
-
-    // No `.wgpu()`: these tests only inspect the accesskit tree and never
-    // call `render()`, so the lazy renderer never creates a GPU device.
+    // No `.wgpu()`: this test only inspects the accesskit tree and never
+    // calls `render()`, so the lazy renderer never creates a GPU device.
     let mut harness = Harness::builder()
         .with_size(egui::Vec2::new(1440.0, 900.0))
         .with_pixels_per_point(1.0)
         .build_eframe(|cc| OverTheTopApp::with_direct_provider(cc, provider()));
-    harness.run();
 
-    fn texts(node: &egui_kittest::Node<'_>, out: &mut Vec<String>) {
-        let ak = node.accesskit_node();
-        for text in [ak.label().as_deref(), ak.value().as_deref()]
-            .into_iter()
-            .flatten()
-        {
-            out.push(text.to_owned());
-        }
-        for child in node.children() {
-            texts(&child, out);
-        }
+    // The harness builds with one frame; step until the ring holds the full
+    // 60-sample pre-seed run (same fill contract as `render_frame`).
+    while harness.state().cpu_history_len() < PRESEED_SAMPLES {
+        harness.step();
     }
 
     let mut found = Vec::new();
-    texts(&harness.root(), &mut found);
-    let joined = found.join("|");
-    assert!(joined.contains("CPU"), "missing CPU title, got: {joined}");
-    assert!(joined.contains('%'), "missing % readout, got: {joined}");
-    assert!(joined.contains("GHz"), "missing GHz readout, got: {joined}");
+    collect_texts(&harness.root(), &mut found);
+
+    // The `CPU` title label (SPEC §3.2: 12px Exo Bold beneath the number).
     assert!(
-        joined.contains("°C") || joined.contains('—'),
-        "missing °C/— readout, got: {joined}"
+        found.iter().any(|t| t == "CPU"),
+        "missing CPU title label, got: {found:?}"
+    );
+
+    // The integer overall-usage readout (v1 `toFixed(0)`, no `%` glyph):
+    // probe the same deterministic pre-seed sequence for sample 59.
+    let mut probe = ott_core::MockTelemetryProvider::preseeded_60();
+    let mut expected = String::new();
+    for _ in 0..PRESEED_SAMPLES {
+        expected = format!("{:.0}", probe.sample().cpu.overall * 100.0);
+    }
+    assert!(
+        found.iter().any(|t| t == &expected),
+        "missing integer CPU readout {expected:?}, got: {found:?}"
     );
 }
 

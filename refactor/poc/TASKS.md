@@ -253,7 +253,7 @@ Complete **exactly ONE unchecked task per fresh-context iteration**, strictly in
   * **Self-Verification Gate:**
     * `cargo fmt --all -- --check && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace`
 
-- [ ] **T31: Voronoi Core — Lloyd Relaxation & Circular Clip (`ott-core::voronoi`)**
+- [x] **T31: Voronoi Core — Lloyd Relaxation & Circular Clip (`ott-core::voronoi`)**
   * Implement 5-iteration Lloyd relaxation + `r=180` circular clip on the T30 diagram with unit tests verifying all clipped vertices lie within `r=180` and determinism holds.
   * **Self-Verification Gate:**
     * `cargo fmt --all -- --check && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace`

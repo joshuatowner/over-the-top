@@ -27,8 +27,9 @@ pub use telemetry::{
     CpuSnapshot, MemorySnapshot, RingBuffer, SystemSnapshot, TempReading, DEFAULT_RING_CAPACITY,
 };
 pub use voronoi::{
-    build_diagram, generate_sites, polygon_area, v1_disk_site_config, Bbox, Cell, Diagram, Prng,
-    Pt, Site, SiteConfig, BOUNDARY_RADIUS_FACTOR,
+    build_diagram, clip_to_disk, generate_sites, lloyd_relaxation, polygon_area, polygon_centroid,
+    v1_disk_site_config, Bbox, Cell, Diagram, Prng, Pt, Site, SiteConfig, BOUNDARY_RADIUS_FACTOR,
+    V1_RELAXATION_ITERATIONS, V1_VISIBLE_RADIUS,
 };
 
 /// Source of [`SystemSnapshot`] telemetry.

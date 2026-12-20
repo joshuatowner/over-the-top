@@ -197,3 +197,161 @@ fn v1_disk_scale_diagram_is_deterministic_and_tiles() {
     assert_vertices_in_bbox(&diagram, bbox);
     assert_area_tiles_bbox(&diagram, bbox);
 }
+
+// ---- T31: Lloyd relaxation & circular clip ----
+
+#[test]
+fn centroid_matches_known_shapes_and_rejects_degenerate_rings() {
+    let square = [
+        Pt::new(0.0, 0.0),
+        Pt::new(4.0, 0.0),
+        Pt::new(4.0, 2.0),
+        Pt::new(0.0, 2.0),
+    ];
+    let c = polygon_centroid(&square).unwrap();
+    assert!((c.x - 2.0).abs() < 1e-12 && (c.y - 1.0).abs() < 1e-12);
+    let triangle = [Pt::new(0.0, 0.0), Pt::new(3.0, 0.0), Pt::new(0.0, 3.0)];
+    let c = polygon_centroid(&triangle).unwrap();
+    assert!((c.x - 1.0).abs() < 1e-12 && (c.y - 1.0).abs() < 1e-12);
+    assert!(polygon_centroid(&[]).is_none());
+    // Collapsed ring: every cross term is 0 → v1's `numPoints !== 0` guard.
+    assert!(polygon_centroid(&[Pt::new(0.0, 0.0), Pt::new(1.0, 1.0)]).is_none());
+}
+
+#[test]
+fn lloyd_one_iteration_moves_sites_to_cell_centroids() {
+    let bbox = Bbox::new(-10.0, -10.0, 10.0, 10.0);
+    let sites = [
+        Site {
+            id: 0,
+            x: 0.0,
+            y: 0.0,
+        },
+        Site {
+            id: 1,
+            x: 10.0,
+            y: 0.0,
+        },
+    ];
+    let diagram = lloyd_relaxation(&sites, bbox, 1);
+    // Bisector x=5 splits the bbox: cell0 rect [-10,5]×[-10,10] → (-2.5, 0),
+    // cell1 rect [5,10]×[-10,10] → (7.5, 0).
+    assert!((diagram.cells[0].site.x + 2.5).abs() < 1e-9);
+    assert!(diagram.cells[0].site.y.abs() < 1e-9);
+    assert!((diagram.cells[1].site.x - 7.5).abs() < 1e-9);
+    assert!(diagram.cells[1].site.y.abs() < 1e-9);
+}
+
+#[test]
+fn lloyd_keeps_dominated_sites_in_place() {
+    // Site 0 is dominated (bisector x=125 lies outside the bbox), so its cell
+    // is empty and relaxation must not move it (v1 keeps `cell.site`).
+    let bbox = Bbox::new(0.0, 0.0, 100.0, 100.0);
+    let sites = [
+        Site {
+            id: 0,
+            x: 200.0,
+            y: 50.0,
+        },
+        Site {
+            id: 1,
+            x: 50.0,
+            y: 50.0,
+        },
+    ];
+    let diagram = lloyd_relaxation(&sites, bbox, 2);
+    assert_eq!(diagram.cells[0].site, sites[0]);
+    assert!(diagram.cells[0].polygon.is_empty());
+    assert!((diagram.cells[1].site.x - 50.0).abs() < 1e-9);
+}
+
+#[test]
+fn lloyd_preserves_ids_and_bbox_tiling() {
+    let cfg = SiteConfig {
+        num_interior: 32,
+        center: Pt::new(200.0, 200.0),
+        radius: 150.0,
+        num_boundary: 8,
+    };
+    let bbox = Bbox::new(0.0, 0.0, 400.0, 400.0);
+    let sites = generate_sites(&cfg, SEED);
+    let relaxed = lloyd_relaxation(&sites, bbox, 3);
+    assert_eq!(relaxed.cells.len(), sites.len());
+    assert!(relaxed
+        .cells
+        .iter()
+        .enumerate()
+        .all(|(i, c)| c.site.id == i));
+    assert_vertices_in_bbox(&relaxed, bbox);
+    assert_area_tiles_bbox(&relaxed, bbox);
+}
+
+#[test]
+fn clip_keeps_inner_and_empty_cells_but_drops_rim_cells() {
+    let inner = Cell {
+        site: Site {
+            id: 0,
+            x: 5.0,
+            y: 5.0,
+        },
+        polygon: vec![
+            Pt::new(4.0, 4.0),
+            Pt::new(6.0, 4.0),
+            Pt::new(6.0, 6.0),
+            Pt::new(4.0, 6.0),
+        ],
+    };
+    let rim = Cell {
+        site: Site {
+            id: 1,
+            x: 9.0,
+            y: 5.0,
+        },
+        polygon: vec![
+            Pt::new(8.0, 0.0),
+            Pt::new(10.0, 0.0),
+            Pt::new(10.0, 10.0),
+            Pt::new(8.0, 10.0),
+        ],
+    };
+    let empty = Cell {
+        site: Site {
+            id: 2,
+            x: 1.0,
+            y: 1.0,
+        },
+        polygon: Vec::new(),
+    };
+    let diagram = Diagram {
+        cells: vec![inner.clone(), rim.clone(), empty.clone()],
+    };
+    let clipped = clip_to_disk(&diagram, Pt::new(5.0, 5.0), 3.0);
+    assert_eq!(clipped.cells, vec![inner, empty]);
+}
+
+#[test]
+fn v1_relax_then_clip_pipeline_is_circular_and_deterministic() {
+    let cfg = v1_disk_site_config();
+    let bbox = Bbox::new(0.0, 0.0, 400.0, 400.0);
+    let run = || {
+        let relaxed = lloyd_relaxation(&generate_sites(&cfg, SEED), bbox, V1_RELAXATION_ITERATIONS);
+        clip_to_disk(&relaxed, cfg.center, V1_VISIBLE_RADIUS)
+    };
+    let clipped = run();
+    assert_eq!(clipped, run());
+    assert!(!clipped.cells.is_empty());
+    assert!(clipped.cells.len() < cfg.num_interior + cfg.num_boundary);
+    for cell in &clipped.cells {
+        for p in &cell.polygon {
+            let dx = p.x - cfg.center.x;
+            let dy = p.y - cfg.center.y;
+            let dist = (dx * dx + dy * dy).sqrt();
+            assert!(
+                dist <= V1_VISIBLE_RADIUS + 1e-9,
+                "vertex ({}, {}) escaped the r=180 clip",
+                p.x,
+                p.y
+            );
+        }
+    }
+}

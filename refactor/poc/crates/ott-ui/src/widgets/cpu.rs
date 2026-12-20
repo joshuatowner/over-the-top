@@ -13,7 +13,10 @@
 //! 4px background-colored frame strokes plus mid-radius and boundary guide
 //! circles. T12 lands the temp orbit: 12 dots on the `0.3r` ring (the v1
 //! inverted 0.2r–0.4r band midpoint), white→`#FF0000` over 80–100°C, fading
-//! past half an orbit and gracefully absent for unavailable samples. T13
+//! past half an orbit and gracefully absent for unavailable samples. T18
+//! aligns the orbit with v1 `temperature/index.tsx`: 12 fixed angular slots
+//! starting at 3 o'clock with a rotating write head advancing clockwise —
+//! the slot half an orbit ahead fades out to `0` alpha. T13
 //! lands the center readout: the integer overall usage in 30px Exo Light
 //! above the 12px Exo Bold `CPU` title, at v1's `(cx, cy-5)` / `(cx, cy+20)`
 //! viewBox offsets scaled with the dial. T14 lands the curved bottom GHz
@@ -92,8 +95,10 @@ const TEMP_GRADIENT_MAX_C: f32 = 100.0;
 /// v1 dot radius `r: 2` in viewBox units, scaled with the dial (like the
 /// core-bar inset) so proportions hold at any widget size.
 const TEMP_DOT_RADIUS_VIEWBOX: f32 = 2.0;
-/// Half an orbit (v1 flips `shouldFade` on at `currentIndex + 0.5·numDots`):
-/// dots older than this start fading toward replacement.
+/// Half an orbit (v1 `temperature/index.tsx` flags the slot
+/// `currentIndex + 0.5·numDots` for `fadeOut`): dots aged this many samples
+/// or older are flagged and ramp toward 0 alpha as the write head approaches
+/// their slot.
 const TEMP_FADE_KEEP: usize = TEMP_SLOTS / 2;
 /// v1 `anglePadding`: angular inset on each side of every history bar.
 const BAR_ANGLE_PADDING: f32 = 0.005;
@@ -170,6 +175,26 @@ impl CpuHistory {
             .unwrap_or(0)
     }
 
+    /// Slot the **next** pushed temp sample will occupy (v1
+    /// `CpuTemperatureGraph.updateUsage` `currentIndex` after the advance):
+    /// slot 0 sits at 3 o'clock and the orbit head advances clockwise one
+    /// slot per sample, wrapping at [`TEMP_SLOTS`]. The orbit head shares the
+    /// history head's push count — v1's `bars.tsx` and `temperature/index.tsx`
+    /// both watch the same telemetry stream, one slot per sample.
+    pub fn temp_next_slot(&self) -> usize {
+        (self.push_count % TEMP_SLOTS as u64) as usize
+    }
+
+    /// Fixed angular slot the **newest** buffered temp sample occupies — one
+    /// slot behind the orbit head (v1 writes `temperatures[currentIndex]`
+    /// before advancing).
+    pub fn temp_newest_slot(&self) -> usize {
+        self.push_count
+            .checked_sub(1)
+            .map(|p| (p % TEMP_SLOTS as u64) as usize)
+            .unwrap_or(0)
+    }
+
     /// Number of CPU samples currently buffered.
     pub fn sample_count(&self) -> usize {
         self.samples.len()
@@ -217,9 +242,16 @@ pub fn paint(
     // T11: per-core annulus — N usage-scaled white wedges on the 0.4r → 0.6r
     // band, cut apart by 4px background-colored frame strokes.
     paint_core_annulus(painter, center, radius, &snapshot.per_core);
-    // T12: temp orbit — 12 dots on the 0.3r ring (white→#FF0000 over
-    // 80–100°C); Unavailable samples emit no dot (graceful absence).
-    paint_temp_orbit(painter, center, radius, &history.temps());
+    // T12/T18: temp orbit — 12 dots on v1's fixed angular slots of the 0.3r
+    // ring (white→#FF0000 over 80–100°C), placed by the rotating write head;
+    // Unavailable samples emit no dot (graceful absence).
+    paint_temp_orbit(
+        painter,
+        center,
+        radius,
+        &history.temps(),
+        history.temp_newest_slot(),
+    );
     // T13: center readout — integer usage + `CPU` title at the dial center.
     paint_readout(ctx, painter, center, radius, snapshot);
 }
@@ -759,12 +791,16 @@ fn frame_outline_points(center: Pos2, radius: f32, wedge: &CoreWedge) -> Vec<Pos
 // `CpuTemperatureGraph`)
 // ---------------------------------------------------------------------------
 
-/// One temperature-orbit dot: a sample's reading placed on the `0.3r` ring.
+/// One temperature-orbit dot: a sample's reading placed on its fixed angular
+/// slot of the `0.3r` ring (T18 write-head model).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct TempDot {
-    /// Dot angle (radians; 0 = 3 o'clock, clockwise on screen). The newest
-    /// sample sits at 12 o'clock and older dots trail counter-clockwise —
-    /// the same convention as the history ring (T9).
+    /// Fixed angular slot this dot occupies (v1 `temperatures` index; slot 0
+    /// = 3 o'clock, slots advance clockwise — the orbit write head).
+    pub slot: usize,
+    /// Dot angle (radians; 0 = 3 o'clock, clockwise on screen): the slot's
+    /// fixed angle `2π·slot/TEMP_SLOTS` (v1 render:
+    /// `cos/sin(2π·index/numDots)` around the band midpoint).
     pub angle: f32,
     /// Orbit-ring radius (`0.3r`, the v1 inverted-band midpoint).
     pub radius: f32,
@@ -795,27 +831,39 @@ pub fn temp_gradient_color(temp_c: f32) -> Color32 {
 
 /// Fade alpha for an orbit dot of `age` samples (0 = newest).
 ///
-/// v1 starts fading a dot half an orbit after its birth (the `shouldFade`
-/// flag flips when the write head is half a ring away) and the 5s `fadeOut`
-/// completes as the dot is replaced; the age ramp keeps headless snapshots
-/// deterministic without a wall clock (same approach as the history-ring
-/// fade, T9).
+/// v1 flags the slot half an orbit ahead of the write head
+/// (`newFades[currentIndex + 0.5·numDots] = true`, `temperature/index.tsx`)
+/// and runs the 5s `fadeOut` animation on it (`main.scss`: opacity 1 → 0,
+/// `forwards`), so every dot aged [`TEMP_FADE_KEEP`] = 6 or older is flagged
+/// and fades as the head approaches its slot. The age ramp is the
+/// deterministic stand-in for the wall-clock animation (same approach as the
+/// T17 history-ring fade): flagged dots ramp linearly from 1.0 down to
+/// **exactly 0.0** by the oldest visible slot (age 11), just before the head
+/// re-enters the slot and overwrites it — the fade never floors at a visible
+/// alpha.
 pub fn temp_fade_alpha(age: usize) -> f32 {
-    if age < TEMP_FADE_KEEP {
+    let keep = TEMP_FADE_KEEP.min(TEMP_SLOTS);
+    if age < keep {
         1.0
     } else {
-        let span = (TEMP_SLOTS - TEMP_FADE_KEEP).max(1) as f32;
-        ((TEMP_SLOTS.saturating_sub(age)) as f32 / span).clamp(0.0, 1.0)
+        let last = TEMP_SLOTS.saturating_sub(1);
+        let span = last.saturating_sub(keep).max(1) as f32;
+        (last.saturating_sub(age) as f32 / span).clamp(0.0, 1.0)
     }
 }
 
 /// The temperature-orbit dots for buffered per-sample temps (oldest →
-/// newest), one dot per *available* sample.
+/// newest), one dot per *available* sample, placed on v1's fixed angular
+/// slots by the rotating orbit write head.
 ///
-/// SPEC §5.1: 12 dots equally spaced on the `0.3r` ring; each new sample
-/// replaces the oldest dot. `TempReading::Unavailable` (and non-finite)
-/// samples emit **no** dot — graceful absence, never a placeholder ring.
-pub fn temp_dots(r: f32, temps: &[Option<f32>]) -> Vec<TempDot> {
+/// v1 `temperature/index.tsx` keeps `numDots` fixed slots — slot `i` at
+/// angle `2π·i/N` (slot 0 at 3 o'clock, slots advance clockwise) — and a
+/// write head that advances one slot clockwise per sample. `newest_slot` is
+/// the fixed slot the newest sample occupies (the head's previous position);
+/// older dots trail counter-clockwise one slot each.
+/// `TempReading::Unavailable` (and non-finite) samples emit **no** dot —
+/// graceful absence, never a placeholder ring.
+pub fn temp_dots(r: f32, temps: &[Option<f32>], newest_slot: usize) -> Vec<TempDot> {
     // Only the newest TEMP_SLOTS readings form the orbit (the history ring
     // already caps this; the slice is defensive for direct callers).
     let window = &temps[temps.len().saturating_sub(TEMP_SLOTS)..];
@@ -832,8 +880,11 @@ pub fn temp_dots(r: f32, temps: &[Option<f32>]) -> Vec<TempDot> {
                 _ => return None, // Unavailable sample: no dot (graceful).
             };
             let age = n - 1 - i;
+            let slot =
+                (newest_slot as isize - age as isize).rem_euclid(TEMP_SLOTS as isize) as usize;
             Some(TempDot {
-                angle: -std::f32::consts::FRAC_PI_2 - age as f32 * step,
+                slot,
+                angle: step * slot as f32,
                 radius: orbit_radius,
                 dot_radius,
                 color: temp_gradient_color(temp),
@@ -1101,13 +1152,21 @@ fn paint_core_annulus(painter: &egui::Painter, center: Pos2, radius: f32, per_co
     );
 }
 
-/// Temperature orbit (SPEC §5.1 / v1 `CpuTemperatureGraph`): one dot per
-/// available sample on the `0.3r` ring — white below 80°C, lerping to
-/// `#FF0000` at 100°C — faded past half an orbit. `TempReading::Unavailable`
-/// samples emit no dot: graceful absence, no placeholder ring (T12 removes
-/// the old muted-dash placeholder; v1 has no unavailable state to mirror).
-fn paint_temp_orbit(painter: &egui::Painter, center: Pos2, radius: f32, temps: &[Option<f32>]) {
-    for dot in temp_dots(radius, temps) {
+/// Temperature orbit (SPEC §5.1 / v1 `CpuTemperatureGraph` + T18 write head):
+/// one dot per available sample on its fixed angular slot of the `0.3r` ring
+/// — white below 80°C, lerping to `#FF0000` at 100°C — faded to **0 alpha**
+/// past half an orbit (v1 `fadeOut`: opacity 1 → 0, `forwards`).
+/// `TempReading::Unavailable` samples emit no dot: graceful absence, no
+/// placeholder ring (T12 removes the old muted-dash placeholder; v1 has no
+/// unavailable state to mirror).
+fn paint_temp_orbit(
+    painter: &egui::Painter,
+    center: Pos2,
+    radius: f32,
+    temps: &[Option<f32>],
+    newest_slot: usize,
+) {
+    for dot in temp_dots(radius, temps, newest_slot) {
         if dot.alpha <= 0.0 {
             continue; // Fully faded out: nothing visible to paint.
         }
@@ -1641,36 +1700,85 @@ mod tests {
         assert!(orbit_outer < CORE_INNER_FRACTION * r);
     }
 
-    // -- T12: temp orbit geometry (SPEC §5.1) ---------------------------------
+    // -- T12/T18: temp orbit geometry (SPEC §5.1, v1 write-head model) -------
 
     #[test]
-    fn temp_dots_are_twelve_slots_on_the_thirty_percent_ring() {
+    fn temp_dots_are_twelve_fixed_slots_from_three_oclock() {
         let r = 133.4;
+        // 12 pushes: the orbit head wrapped back to slot 0, so the newest
+        // sample (push 11) sits on slot 11 and every sample owns a distinct
+        // fixed slot.
         let temps: Vec<Option<f32>> = (0..TEMP_SLOTS).map(|i| Some(50.0 + i as f32)).collect();
-        let dots = temp_dots(r, &temps);
+        let dots = temp_dots(r, &temps, TEMP_SLOTS - 1);
         assert_eq!(dots.len(), TEMP_SLOTS);
 
         let step = std::f32::consts::TAU / TEMP_SLOTS as f32;
         let dot_radius = TEMP_DOT_RADIUS_VIEWBOX * r / VIEWBOX_RADIUS;
-        for dot in &dots {
+        for (i, dot) in dots.iter().enumerate() {
+            // v1 render: slot i rides angle 2π·i/12 — slot 0 at 3 o'clock,
+            // slots advance clockwise (y-down screen convention).
+            assert_eq!(dot.slot, i);
+            assert!((dot.angle - step * i as f32).abs() < 1e-4);
             // Every dot rides the 0.3r mid-band ring (the v1 inverted-band
             // midpoint) with the v1 2-unit radius scaled with the dial.
             assert!((dot.radius - 0.3 * r).abs() < 1e-4);
             assert!((dot.radius - TEMP_ORBIT_FRACTION * r).abs() < 1e-6);
             assert!((dot.dot_radius - dot_radius).abs() < 1e-6);
-            assert!(dot.alpha > 0.0);
+            // T18 fade: the newest half-orbit paints at full alpha; the
+            // oldest visible dot (age 11) is fully faded to 0.0.
+            if i == 0 {
+                assert_eq!(dot.alpha, 0.0);
+            } else {
+                assert!(dot.alpha > 0.0 && dot.alpha <= 1.0);
+            }
         }
+        // The oldest sample (age 11) trails 11 slots behind the newest: slot
+        // 0 — exactly 3 o'clock, the orbit head's starting position.
+        let oldest = dots.first().unwrap();
+        assert_eq!(oldest.slot, 0);
+        assert!(oldest.angle.abs() < 1e-6);
+    }
 
-        // Even 30° spacing; the newest sample sits at 12 o'clock and older
-        // dots trail counter-clockwise — the history-ring convention (T9).
-        for (i, dot) in dots.iter().enumerate() {
-            let age = TEMP_SLOTS - 1 - i;
-            let expected = -std::f32::consts::FRAC_PI_2 - age as f32 * step;
-            let diff = (dot.angle - expected).rem_euclid(std::f32::consts::TAU);
-            assert!(diff.min(std::f32::consts::TAU - diff) < 1e-3);
+    #[test]
+    fn temp_write_head_advances_clockwise_and_overwrites_in_order() {
+        // T18 / v1 temperature/index.tsx: the orbit head starts at slot 0 (3
+        // o'clock), writes one slot per sample, and wraps at 12 — CpuHistory
+        // reproduces the exact advance/overwrite order (same push stream as
+        // the history ring, different slot modulus).
+        let mut h = CpuHistory::new();
+        assert_eq!(h.temp_next_slot(), 0); // head starts at 3 o'clock
+        assert_eq!(h.temp_newest_slot(), 0); // degenerate until the first push
+        for k in 1..=(2 * TEMP_SLOTS as u64 + 5) {
+            h.push(k as f32 / 200.0, TempReading::Celsius(50.0 + k as f32));
+            // The head advances clockwise one slot per sample and wraps.
+            assert_eq!(h.temp_next_slot(), (k % TEMP_SLOTS as u64) as usize);
+            assert_eq!(h.temp_newest_slot(), ((k - 1) % TEMP_SLOTS as u64) as usize);
         }
-        let newest = dots.last().unwrap();
-        assert!((newest.angle - -std::f32::consts::FRAC_PI_2).abs() < 1e-4);
+        // After 29 pushes the head is at slot 5; the newest sample occupies
+        // slot 28 % 12 = 4, one slot behind the head (v1 writes
+        // temperatures[currentIndex] BEFORE advancing).
+        assert_eq!(h.temp_next_slot(), 5);
+        assert_eq!(h.temp_newest_slot(), 4);
+
+        // Full orbit: every buffered sample owns a distinct fixed slot, and
+        // consecutive ages trail counter-clockwise (slot decrements by one,
+        // wrapping) — the overwrite order that lets the head re-enter slot s
+        // exactly 12 pushes after it last wrote there.
+        let temps = h.temps();
+        assert_eq!(temps.len(), TEMP_SLOTS);
+        let dots = temp_dots(100.0, &temps, h.temp_newest_slot());
+        let slots: Vec<usize> = dots.iter().map(|d| d.slot).collect();
+        let mut distinct = slots.clone();
+        distinct.sort_unstable();
+        distinct.dedup();
+        assert_eq!(distinct.len(), TEMP_SLOTS, "12 distinct slots");
+        for pair in dots.windows(2) {
+            assert_eq!(pair[1].slot, (pair[0].slot + 1) % TEMP_SLOTS);
+        }
+        // Oldest retained sample (push 18 → slot (18−1) mod 12 = 5) trails
+        // 11 slots behind the newest (push 29 → slot 4): (4 − 11) mod 12 = 5.
+        assert_eq!(dots[0].slot, 5);
+        assert_eq!(dots.last().unwrap().slot, 4);
     }
 
     #[test]
@@ -1693,49 +1801,89 @@ mod tests {
         // SPEC §5.1: "If TempReading::Unavailable, draw nothing (graceful
         // absence, no placeholder dot)" — None slots emit no dot at all.
         let none: Vec<Option<f32>> = vec![None; TEMP_SLOTS];
-        assert!(temp_dots(133.4, &none).is_empty());
+        assert!(temp_dots(133.4, &none, 0).is_empty());
 
-        // Mixed availability keeps only the available samples; the newest
-        // still sits at 12 o'clock (ages are measured within the window).
+        // Mixed availability keeps only the available samples, each on its
+        // fixed slot: with the head's previous slot at 11 (newest = push 11),
+        // window position i maps to slot i, so the None at position 0
+        // (oldest, age 11) leaves slot 0 (3 o'clock) empty and the None at
+        // position 5 (age 6) leaves slot 5 empty.
         let mut mixed: Vec<Option<f32>> = (0..TEMP_SLOTS).map(|_| Some(60.0)).collect();
         mixed[0] = None;
         mixed[5] = None;
-        let dots = temp_dots(133.4, &mixed);
+        let dots = temp_dots(133.4, &mixed, 11);
         assert_eq!(dots.len(), TEMP_SLOTS - 2);
         assert!(dots.iter().all(|d| d.color == theme::PRIMARY));
+        let slots: Vec<usize> = dots.iter().map(|d| d.slot).collect();
+        assert!(
+            !slots.contains(&0) && !slots.contains(&5),
+            "empty slots stay empty"
+        );
+        // The newest sample sits on the head's previous slot (11) — a fixed
+        // angular slot, not a 12-o'clock scroll position (T18).
         let newest = dots.last().unwrap();
-        assert!((newest.angle - -std::f32::consts::FRAC_PI_2).abs() < 1e-4);
+        assert_eq!(newest.slot, 11);
 
         // A non-finite reading is treated as unavailable, too.
         let mut nan = vec![Some(60.0); 3];
         nan[1] = Some(f32::NAN);
-        assert_eq!(temp_dots(133.4, &nan).len(), 2);
+        assert_eq!(temp_dots(133.4, &nan, 2).len(), 2);
     }
 
     #[test]
     fn temp_dots_handle_partial_and_overflow_windows() {
         // Fewer than 12 buffered samples: the dots still sit on the 0.3r
-        // ring with the newest at 12 o'clock.
+        // ring's fixed slots, the newest on the head's previous slot (here
+        // slot 2 after 3 pushes).
         let partial = vec![Some(55.0), None, Some(85.0)];
-        let dots = temp_dots(133.4, &partial);
+        let dots = temp_dots(133.4, &partial, 2);
         assert_eq!(dots.len(), 2);
         assert!(dots.iter().all(|d| (d.radius - 0.3 * 133.4).abs() < 1e-4));
-        assert!((dots.last().unwrap().angle - -std::f32::consts::FRAC_PI_2).abs() < 1e-4);
+        // Oldest (age 2) trails to slot 0 (3 o'clock); the None (age 1)
+        // leaves slot 1 empty; the newest (age 0) sits on slot 2.
+        assert_eq!(dots[0].slot, 0);
+        assert_eq!(dots[1].slot, 2);
 
-        // More readings than orbit slots: only the newest TEMP_SLOTS survive.
+        // More readings than orbit slots: only the newest TEMP_SLOTS survive,
+        // placed on the 12 fixed slots by the head.
         let mut overflow: Vec<Option<f32>> = (0..30).map(|i| Some(50.0 + i as f32)).collect();
         overflow[29] = Some(100.0); // newest reading: hot
-        let dots = temp_dots(133.4, &overflow);
+        let dots = temp_dots(133.4, &overflow, 11);
         assert_eq!(dots.len(), TEMP_SLOTS);
         assert_eq!(dots.last().unwrap().color, theme::TEMP_HOT);
         // Oldest retained reading is sample 18 (68°C) — white.
         assert_eq!(dots.first().unwrap().color, theme::PRIMARY);
+        // 12 buffered samples on 12 slots: every slot exactly once.
+        let slots: Vec<usize> = dots.iter().map(|d| d.slot).collect();
+        let mut distinct = slots.clone();
+        distinct.sort_unstable();
+        distinct.dedup();
+        assert_eq!(distinct.len(), TEMP_SLOTS);
+    }
+
+    #[test]
+    fn temp_fade_flags_half_an_orbit_ahead_and_targets_zero() {
+        // T18 / v1 temperature/index.tsx: newFades[currentIndex + 0.5·numDots]
+        // flags the slot half an orbit (6 slots) ahead of the write head —
+        // the slot holding the sample 6 samples old. TEMP_FADE_KEEP is
+        // exactly that age.
+        assert_eq!(TEMP_FADE_KEEP, TEMP_SLOTS / 2);
+        assert_eq!(TEMP_FADE_KEEP, 6);
+        // The just-flagged dot still paints at full alpha (the v1 animation
+        // starts at opacity 1)…
+        assert_eq!(temp_fade_alpha(TEMP_FADE_KEEP), 1.0);
+        assert_eq!(temp_fade_alpha(TEMP_FADE_KEEP - 1), 1.0);
+        // …and the fade reaches EXACTLY 0.0 by the oldest visible slot —
+        // v1's `fadeOut` keyframe ends at opacity 0 (`forwards`), so the dot
+        // is fully transparent just before the head overwrites its slot.
+        assert_eq!(temp_fade_alpha(TEMP_SLOTS - 1), 0.0);
+        assert!(temp_fade_alpha(TEMP_SLOTS - 2) > 0.0);
     }
 
     #[test]
     fn temp_fade_alpha_holds_half_an_orbit_then_ramps_down() {
-        // v1 flips shouldFade half an orbit after a dot's birth; the age
-        // ramp is the deterministic stand-in for the 5s `fadeOut`.
+        // v1 flags a dot half an orbit after its birth; the age ramp is the
+        // deterministic stand-in for the 5s `fadeOut`.
         for age in 0..TEMP_FADE_KEEP {
             assert_eq!(temp_fade_alpha(age), 1.0);
         }
@@ -1746,8 +1894,10 @@ mod tests {
             assert!((0.0..=1.0).contains(&alpha));
             prev = alpha;
         }
-        // The oldest retained dot is nearly transparent (replaced at age 12).
-        assert!(temp_fade_alpha(TEMP_SLOTS - 1) < 0.25);
+        // The oldest retained dot is fully transparent (age 11): v1's
+        // `fadeOut` ends at opacity 0 (T18), just before the head overwrites
+        // the slot — never a 1/6 ≈ 0.167 ghost floor.
+        assert_eq!(temp_fade_alpha(TEMP_SLOTS - 1), 0.0);
     }
 
     #[test]
@@ -1761,7 +1911,7 @@ mod tests {
             let snapshot = mock.sample();
             history.push(snapshot.cpu.overall, snapshot.cpu.temp);
         }
-        let dots = temp_dots(133.4, &history.temps());
+        let dots = temp_dots(133.4, &history.temps(), history.temp_newest_slot());
         assert_eq!(dots.len(), TEMP_SLOTS);
         assert!(
             dots.iter().any(|d| d.color == theme::PRIMARY),

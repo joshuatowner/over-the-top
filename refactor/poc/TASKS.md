@@ -158,7 +158,7 @@ Complete **exactly ONE unchecked task per fresh-context iteration**, strictly in
   * **Self-Verification Gate:**
     * `cargo fmt --all -- --check && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace`
 
-- [ ] **T18: CPU Dial — Temperature Orbit Write-Head**
+- [x] **T18: CPU Dial — Temperature Orbit Write-Head**
   * Update `crates/ott-ui/src/widgets/cpu.rs` temp orbit to match v1 (`src/ts/ui/cpu/graph/temperature/index.tsx`): 12 fixed angular slots starting at 3 o'clock with a rotating write head advancing clockwise, flagging the slot 6 slots ahead (half orbit) to fade out to `0` alpha.
   * Update unit tests for slot advance, half-orbit fade trigger, and `TempReading::Unavailable` handling.
   * **Visual Self-Check:** Run `cargo test` and inspect `refactor/poc/reference/cpu_dial.png` AND `refactor/poc/artifacts/dashboard_standard.png` with `view_file`.

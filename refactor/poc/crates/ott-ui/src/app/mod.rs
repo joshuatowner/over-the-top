@@ -4,10 +4,8 @@
 //! history rings advance **only** when a new snapshot actually arrives.
 //! `--demo` mode samples a mock provider synchronously and animates on a
 //! timed repaint; headless tests keep explicit deterministic stepping.
-//!
-//! Per T19, the memory block-matrix refreshes on its own calm cadence
-//! ([`ott_core::Config::memory_poll_interval_ms`], default 5s) instead of
-//! churning on every 1s telemetry poll.
+
+mod probes;
 
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
@@ -183,6 +181,10 @@ pub struct OverTheTopApp {
     network: widgets::network::NetworkState,
     /// T27: live-mode network sampling cadence (v1 2s `bandwidthUpdateInterval`).
     network_cadence: UpdateCadence,
+    /// T28: hexagon status-badge state (ping/web probe outcomes).
+    net_status: widgets::net_status::NetStatusState,
+    /// T28: probe source feeding the badges (mock in direct, thread in live).
+    probes: probes::ProbeSource,
     /// Monotonic reference for the cadence clocks (elapsed since assembly).
     started: Instant,
     /// `Some(interval)` in `--demo` mode: each frame re-arms a timed repaint
@@ -209,8 +211,9 @@ impl OverTheTopApp {
         let config = ott_core::Config::load_default();
         let interval = poll_interval(&config);
         let ctx = cc.egui_ctx.clone();
-        let poller = TelemetryPoller::spawn(provider.clone(), interval, ctx);
-        Self::assemble(provider, Some(poller), config)
+        let poller = TelemetryPoller::spawn(provider.clone(), interval, ctx.clone());
+        let probes = probes::ProbeSource::spawn_live(ctx);
+        Self::assemble(provider, Some(poller), config, probes)
     }
 
     /// Construct the app with a provider sampled synchronously on the UI
@@ -221,7 +224,8 @@ impl OverTheTopApp {
         provider: ProviderHandle,
     ) -> Self {
         theme::install(cc);
-        Self::assemble(provider, None, ott_core::Config::default())
+        let probes = probes::ProbeSource::direct();
+        Self::assemble(provider, None, ott_core::Config::default(), probes)
     }
 
     /// Construct the app for `--demo` mode: synchronous mock sampling with a
@@ -230,7 +234,8 @@ impl OverTheTopApp {
     pub fn with_demo_provider(cc: &eframe::CreationContext<'_>, provider: ProviderHandle) -> Self {
         theme::install(cc);
         let config = ott_core::Config::load_default();
-        let mut app = Self::assemble(provider, None, config.clone());
+        let probes = probes::ProbeSource::direct();
+        let mut app = Self::assemble(provider, None, config.clone(), probes);
         app.demo_repaint = Some(poll_interval(&config));
         app
     }
@@ -241,8 +246,11 @@ impl OverTheTopApp {
         provider: ProviderHandle,
         poller: Option<TelemetryPoller>,
         config: ott_core::Config,
+        probes: probes::ProbeSource,
     ) -> Self {
         Self {
+            net_status: widgets::net_status::NetStatusState::new(),
+            probes,
             memory_cadence: UpdateCadence::new(memory_poll_interval(&config)),
             memory_snapshot: None,
             memory_permutations: widgets::memory::PermutationCache::default(),
@@ -321,6 +329,8 @@ impl OverTheTopApp {
             self.push_history(&snapshot);
             snapshot
         };
+        let now = self.anim_now_ms();
+        self.probes.tick(&mut self.net_status, now);
         self.refresh_memory_if_due(&snapshot);
         snapshot
     }
@@ -470,9 +480,14 @@ impl eframe::App for OverTheTopApp {
                     // interactivity — same never-block fetch as processes).
                     widgets::network::paint(ui.ctx(), &painter, *rect, &mut self.network);
                 }
+                layout::Panel::PingWeb => {
+                    // T28: hexagon status badges (painter-only floater).
+                    let st = &mut self.net_status;
+                    widgets::net_status::paint(ui.ctx(), &painter, *rect, st, now_ms);
+                }
                 // T21 reserves these lattice rects; their widgets land in
                 // later phases and must not paint placeholder content yet.
-                layout::Panel::PingWeb | layout::Panel::Disk | layout::Panel::Gpu => {}
+                layout::Panel::Disk | layout::Panel::Gpu => {}
             }
         }
     }

@@ -569,6 +569,65 @@ fn network_dots_and_guides_pixels() {
     );
 }
 
+/// T28: the status widget must expose the `PING`/`WEB` titles and v1's fixed
+/// probe targets as `accesskit` label nodes (painter text never reaches the
+/// tree on its own — T4 API note).
+#[test]
+fn net_status_semantic_text_present() {
+    // No `.wgpu()`: this test only inspects the accesskit tree and never
+    // calls `render()`, so the lazy renderer never creates a GPU device.
+    let mut harness = Harness::builder()
+        .with_size(egui::Vec2::new(1440.0, 900.0))
+        .with_pixels_per_point(1.0)
+        .build_eframe(|cc| OverTheTopApp::with_direct_provider(cc, provider()));
+
+    while harness.state().cpu_history_len() < PRESEED_SAMPLES {
+        harness.step();
+    }
+
+    let mut found = Vec::new();
+    collect_texts(&harness.root(), &mut found);
+    for expected in ["PING", "WEB", "8.8.8.8", "google.com"] {
+        assert!(
+            found.iter().any(|t| t == expected),
+            "missing net-status label {expected:?}, got: {found:?}"
+        );
+    }
+}
+
+/// T28 error-state probe: with the default mock ping script (8 rows, the
+/// last two `Err`) and v1's 2.5s cadence over the 60-frame pre-seed run,
+/// the final frame lands on a ping error — so the standard dashboard must
+/// contain red-dominant (`#c40606`-family) pixels inside the PingWeb rect.
+/// The 5s fade may dim the ring, so the probe is dominance-based.
+#[test]
+fn net_status_error_fill_pixel_probe() {
+    let img = render_frame(None, [1440, 900]);
+
+    let layout = ott_ui::layout::Layout::compute(egui::Vec2::new(1440.0, 900.0));
+    let rect = layout
+        .rect(ott_ui::layout::Panel::PingWeb)
+        .expect("pingweb rect at 1440x900");
+
+    let mut red = 0usize;
+    for (x, y, p) in img.enumerate_pixels() {
+        let px = x as f32;
+        let py = y as f32;
+        if px < rect.min.x || px >= rect.max.x || py < rect.min.y || py >= rect.max.y {
+            continue;
+        }
+        // Red-dominant pixel: the monochrome palette paints R=G=B everywhere
+        // else, so only the error fill can produce these.
+        if p.0[0] >= 120 && p.0[1] <= 40 && p.0[2] <= 40 {
+            red += 1;
+        }
+    }
+    assert!(
+        red > 50,
+        "expected #c40606 error-fill pixels in the PingWeb rect, got {red}"
+    );
+}
+
 /// SPEC §6.3 pixel gate (T12): the pre-seeded mock's trailing temps sit in
 /// the 80–95°C band, so the `0.3r` temp-orbit band must contain at least one
 /// `#FFFFFF→#FF0000` hot-range pixel (red-dominant). The monochrome palette

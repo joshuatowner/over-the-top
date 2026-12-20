@@ -37,6 +37,8 @@ pub const FREE_CELL: Color32 = Color32::from_rgb(50, 50, 50);
 pub const USED_CELL: Color32 = PRIMARY;
 /// Hot-temperature dot at ≥100°C `#FF0000` (white→red lerp over 80–100°C).
 pub const TEMP_HOT: Color32 = Color32::from_rgb(0xFF, 0x00, 0x00);
+/// Error fill `#c40606` (v1 `$error`, `.network-hexagon-error` status badges).
+pub const ERROR: Color32 = Color32::from_rgb(0xC4, 0x06, 0x06);
 
 // ---------------------------------------------------------------------------
 // Exo typography (SPEC §3.2) — bundled from v1 `resources/fonts/exo/static/`

@@ -231,7 +231,7 @@ Complete **exactly ONE unchecked task per fresh-context iteration**, strictly in
   * **Self-Verification Gate:**
     * `cargo fmt --all -- --check && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace`
 
-- [ ] **T28: Ping & Web Hexagon Status Badges (`widgets/net_status.rs`)**
+- [x] **T28: Ping & Web Hexagon Status Badges (`widgets/net_status.rs`)**
   * Implement pointy-top hexagon (`0.7×` inner), outer-ring 5s fadeout (T20), `#c40606` error fill, and `PING` / `WEB` / latency/code labels.
   * Add hex geometry test + error-state pixel probe + semantic text assertions.
   * **Visual Self-Check:** Run `cargo test` and inspect `refactor/poc/reference/net_hexagons.png` AND `refactor/poc/artifacts/dashboard_standard.png` with `view_file`.

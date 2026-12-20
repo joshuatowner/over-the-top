@@ -55,7 +55,7 @@ pub enum Panel {
     Memory,
     /// Network throughput dotflow lanes (widget lands in T25).
     Network,
-    /// Ping / web-request status badges (widget lands in T26).
+    /// Ping / web-request status badges (widget lands in T28).
     PingWeb,
     /// Processes list (widget lands in T25).
     Processes,

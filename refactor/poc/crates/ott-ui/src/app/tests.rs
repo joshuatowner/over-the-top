@@ -10,8 +10,9 @@ fn live_app() -> (OverTheTopApp, Sender<ott_core::SystemSnapshot>) {
     let provider: ProviderHandle =
         Arc::new(Mutex::new(Box::new(ott_core::MockTelemetryProvider::new())));
     let poller = TelemetryPoller::from_channels(rx, Some(stop_tx));
+    let probes = probes::ProbeSource::direct();
     (
-        OverTheTopApp::assemble(provider, Some(poller), ott_core::Config::default()),
+        OverTheTopApp::assemble(provider, Some(poller), ott_core::Config::default(), probes),
         tx,
     )
 }
@@ -59,7 +60,12 @@ fn live_mode_before_first_poll_renders_zeroed() {
 fn direct_mode_pushes_one_sample_per_frame() {
     let provider: ProviderHandle =
         Arc::new(Mutex::new(Box::new(ott_core::MockTelemetryProvider::new())));
-    let mut app = OverTheTopApp::assemble(provider, None, ott_core::Config::default());
+    let mut app = OverTheTopApp::assemble(
+        provider,
+        None,
+        ott_core::Config::default(),
+        probes::ProbeSource::direct(),
+    );
     assert!(
         app.demo_repaint.is_none(),
         "headless mode must not auto-repaint"
@@ -83,6 +89,7 @@ fn live_mode_frame_does_not_lock_provider() {
         provider.clone(),
         Some(TelemetryPoller::from_channels(rx, Some(stop_tx))),
         ott_core::Config::default(),
+        probes::ProbeSource::direct(),
     );
 
     // Simulate the poller thread holding the provider lock.
@@ -135,7 +142,12 @@ fn update_cadence_fires_first_then_on_interval() {
 fn memory_refreshes_only_on_the_calm_cadence() {
     let provider: ProviderHandle =
         Arc::new(Mutex::new(Box::new(ott_core::MockTelemetryProvider::new())));
-    let mut app = OverTheTopApp::assemble(provider, None, ott_core::Config::default());
+    let mut app = OverTheTopApp::assemble(
+        provider,
+        None,
+        ott_core::Config::default(),
+        probes::ProbeSource::direct(),
+    );
     assert_eq!(
         app.memory_cadence.interval(),
         Duration::from_millis(5_000),
@@ -187,12 +199,35 @@ fn memory_poll_interval_follows_config_and_clamps() {
 fn virtual_animation_clock_advances_per_push_outside_live_mode() {
     let provider: ProviderHandle =
         Arc::new(Mutex::new(Box::new(ott_core::MockTelemetryProvider::new())));
-    let mut app = OverTheTopApp::assemble(provider, None, ott_core::Config::default());
+    let mut app = OverTheTopApp::assemble(
+        provider,
+        None,
+        ott_core::Config::default(),
+        probes::ProbeSource::direct(),
+    );
     assert_eq!(app.anim_clock_ms, 0);
     for _ in 0..5 {
         app.take_frame_snapshot();
     }
     assert_eq!(app.anim_clock_ms, 5 * HEADLESS_TICK_MS);
+}
+
+/// T28: direct mode seeds the status badges from the deterministic mock
+/// probes on the first frame (both v1 cadences fire immediately).
+#[test]
+fn direct_mode_seeds_status_badges_on_first_frame() {
+    let provider: ProviderHandle =
+        Arc::new(Mutex::new(Box::new(ott_core::MockTelemetryProvider::new())));
+    let mut app = OverTheTopApp::assemble(
+        provider,
+        None,
+        ott_core::Config::default(),
+        probes::ProbeSource::direct(),
+    );
+    app.take_frame_snapshot();
+    assert_eq!(app.net_status.ping().value(), "12");
+    assert!(!app.net_status.ping().error());
+    assert_eq!(app.net_status.web().value(), "48");
 }
 
 /// T20: a pushed sample starts the 5s fade + 250ms ease, so live mode

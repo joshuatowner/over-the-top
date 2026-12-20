@@ -2,6 +2,7 @@
 
 pub mod cpu;
 pub mod disk;
+pub mod disk_blobs;
 pub mod dot_grid;
 pub mod memory;
 pub mod net_status;

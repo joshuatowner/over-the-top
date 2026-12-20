@@ -732,3 +732,52 @@ fn disk_legend_rule_pixel_probe() {
         "expected the #AAA disk legend rule at y={rule_y}, got {rule_hits}px"
     );
 }
+
+/// T33: tall-viewport snapshot (1800×1600, mirroring `v1_reference_tall.png`)
+/// — the disk panel is 850px tall, so the ≥400px gate renders the Voronoi blob
+/// chart beside the list: used white cells, free `rgb(50,50,50)` cells and
+/// `#4D4D4D` disk borders must all paint inside the viewBox content box.
+#[test]
+fn disk_blobs_tall_snapshot() {
+    let img = render_frame(Some("dashboard_tall.png"), [1800, 1600]);
+    verify_artifact(&artifact_path("dashboard_tall.png"), 1800, 1600);
+
+    let layout = ott_ui::layout::Layout::compute(egui::Vec2::new(1800.0, 1600.0));
+    let rect = layout
+        .rect(ott_ui::layout::Panel::Disk)
+        .expect("disk rect at 1800x1600");
+    assert!(ott_ui::widgets::disk_blobs::chart_visible(rect));
+    let content =
+        ott_ui::widgets::disk_blobs::content_rect(ott_ui::widgets::disk_blobs::chart_rect(rect));
+    let near =
+        |p: &image::Rgb<u8>, t: [u8; 3], tol: u8| (0..3).all(|c| p.0[c].abs_diff(t[c]) <= tol);
+
+    let (mut white, mut free, mut border) = (0usize, 0usize, 0usize);
+    for (x, y, p) in img.enumerate_pixels() {
+        let (px, py) = (x as f32, y as f32);
+        if px < content.min.x || px >= content.max.x || py < content.min.y || py >= content.max.y {
+            continue;
+        }
+        if near(p, [255, 255, 255], 4) {
+            white += 1;
+        }
+        if near(p, [50, 50, 50], 3) {
+            free += 1;
+        }
+        if near(p, [0x4D, 0x4D, 0x4D], 2) {
+            border += 1;
+        }
+    }
+    assert!(
+        white > 20_000,
+        "expected white used cells in the blob chart, got {white}px"
+    );
+    assert!(
+        free > 2_000,
+        "expected rgb(50,50,50) free cells in the blob chart, got {free}px"
+    );
+    assert!(
+        border > 200,
+        "expected #4D4D4D disk borders in the blob chart, got {border}px"
+    );
+}

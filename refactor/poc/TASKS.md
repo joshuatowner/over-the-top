@@ -263,7 +263,7 @@ Complete **exactly ONE unchecked task per fresh-context iteration**, strictly in
   * **Self-Verification Gate:**
     * `cargo fmt --all -- --check && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace`
 
-- [ ] **T33: Disk Voronoi Blob Chart Widget (`widgets/disk_blobs.rs`)**
+- [x] **T33: Disk Voronoi Blob Chart Widget (`widgets/disk_blobs.rs`)**
   * Render T32's polygon cells, disk borders, labels, and hover sync with the T29 partition list inside a tall-viewport snapshot test (so the `≥400px` strip is visibly rendered and VLM-checked).
   * **Visual Self-Check:** Open `refactor/poc/reference/disk_voronoi.png` AND the rendered Voronoi snapshot with `view_file` and verify clean disk regions, crisp borders, readable labels, and zero overlap.
   * **Self-Verification Gate:**

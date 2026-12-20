@@ -145,6 +145,12 @@ pub struct OverTheTopApp {
     disk_partitions: Vec<ott_core::PartitionInfo>,
     /// T29: live-mode disk sampling cadence (calm 5s; v1 loads once on mount).
     disk_cadence: UpdateCadence,
+    /// T33: Voronoi blob chart cache (the T30–T32 pipeline reruns only when
+    /// the partition table changes).
+    disk_blobs: widgets::disk_blobs::DiskBlobsState,
+    /// T33: hover shared between the blob chart and the T29 partition list
+    /// (v1 `hoveredDiskId`), reset every frame.
+    disk_hovered: Option<String>,
     /// T28: hexagon status-badge state (ping/web probe outcomes).
     net_status: widgets::net_status::NetStatusState,
     /// T28: probe source feeding the badges (mock in direct, thread in live).
@@ -228,6 +234,8 @@ impl OverTheTopApp {
             disk_cadence: UpdateCadence::new(Duration::from_millis(
                 widgets::disk::POLL_INTERVAL_MS,
             )),
+            disk_blobs: widgets::disk_blobs::DiskBlobsState::default(),
+            disk_hovered: None,
             started: Instant::now(),
             config,
             provider,
@@ -464,14 +472,15 @@ impl eframe::App for OverTheTopApp {
                     widgets::net_status::paint(ui.ctx(), &painter, *rect, st, now_ms);
                 }
                 layout::Panel::Disk => {
-                    // T29: interactive partition list — needs a real child ui
-                    // (scroll area + hover), not a painter-at.
-                    let mut child = egui::Ui::new(
-                        ui.ctx().clone(),
-                        egui::Id::unique("disk_panel"),
-                        egui::UiBuilder::new().max_rect(*rect),
+                    // T33: v1 `DiskDisplay` — blob chart + divider + list.
+                    self.disk_hovered = None;
+                    widgets::disk_blobs::paint_display(
+                        ui,
+                        *rect,
+                        &mut self.disk_blobs,
+                        &self.disk_partitions,
+                        &mut self.disk_hovered,
                     );
-                    widgets::disk::paint(&mut child, &self.disk_partitions);
                 }
                 // T21 reserves this lattice rect; the GPU widget lands in a
                 // later phase and must not paint placeholder content yet.

@@ -103,8 +103,10 @@ fn over(base: Color32, white_alpha: f32) -> Color32 {
     Color32::from_rgb(f(base.r()), f(base.g()), f(base.b()))
 }
 
-/// Paint the whole disk list widget into the allocated child ui.
-pub fn paint(ui: &mut egui::Ui, partitions: &[PartitionInfo]) {
+/// Paint the whole disk list widget into the allocated child ui. `hovered`
+/// is the T33 shared hover state: set on row hover, read for the blob-sync
+/// tint.
+pub fn paint(ui: &mut egui::Ui, partitions: &[PartitionInfo], hovered: &mut Option<String>) {
     // `max_rect` (not `min_rect`) is the allocated widget rect on a fresh
     // top-level `Ui::new` (T25 API note).
     let rect = ui.max_rect();
@@ -125,7 +127,7 @@ pub fn paint(ui: &mut egui::Ui, partitions: &[PartitionInfo]) {
     egui::ScrollArea::vertical()
         .id_salt("disk_list")
         .content_margin(Margin::ZERO)
-        .show(ui, |ui| paint_rows(ui, &geo, partitions));
+        .show(ui, |ui| paint_rows(ui, &geo, partitions, hovered));
     ui.spacing_mut().item_spacing = prev_spacing;
 }
 
@@ -166,7 +168,12 @@ fn paint_legend(ui: &mut egui::Ui, geo: &DiskGeometry) {
 /// Row list inside the scroll area: hover highlight, separators, ellipsized
 /// name, right-aligned usage / capacity / type. Rects are absolute screen
 /// coordinates anchored at the scroll content origin (T25 note).
-fn paint_rows(ui: &mut egui::Ui, geo: &DiskGeometry, partitions: &[PartitionInfo]) {
+fn paint_rows(
+    ui: &mut egui::Ui,
+    geo: &DiskGeometry,
+    partitions: &[PartitionInfo],
+    hovered: &mut Option<String>,
+) {
     let origin = ui.max_rect().min;
     let dx = origin.x - geo.list.min.x;
     let font = theme::exo(FONT_SIZE);
@@ -176,7 +183,11 @@ fn paint_rows(ui: &mut egui::Ui, geo: &DiskGeometry, partitions: &[PartitionInfo
             origin + Vec2::new(0.0, i as f32 * ROW_HEIGHT),
             Vec2::new(geo.list.width(), ROW_HEIGHT),
         );
-        let hovered = ui.allocate_rect(row, Sense::hover()).hovered();
+        let local_hover = ui.allocate_rect(row, Sense::hover()).hovered();
+        if local_hover {
+            *hovered = Some(part.label.clone());
+        }
+        let hovered = local_hover || hovered.as_deref() == Some(part.label.as_str());
         {
             let painter = ui.painter();
             if hovered {

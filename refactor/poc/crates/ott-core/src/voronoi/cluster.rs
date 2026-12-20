@@ -108,7 +108,10 @@ struct EdgeState {
     assigned: Vec<bool>,
     targets: BTreeMap<String, usize>,
     queues: BTreeMap<String, VecDeque<usize>>,
-    result: Vec<ClusteredCell>,
+    /// One slot per diagram cell, filled at assign time: the returned cells
+    /// stay index-aligned with `diagram` because [`Adjacency`] (and therefore
+    /// erosion, pruning and the analyzer) indexes by diagram position.
+    result: Vec<Option<ClusteredCell>>,
 }
 
 impl EdgeState {
@@ -123,7 +126,7 @@ impl EdgeState {
             assigned: vec![false; req.diagram.cells.len()],
             targets,
             queues,
-            result: Vec::new(),
+            result: vec![None; req.diagram.cells.len()],
         }
     }
 
@@ -138,7 +141,7 @@ impl EdgeState {
         if let Some(t) = self.targets.get_mut(disk_id) {
             *t = t.saturating_sub(1);
         }
-        self.result.push(ClusteredCell {
+        self.result[ci] = Some(ClusteredCell {
             cell: req.diagram.cells[ci].clone(),
             disk_id: disk_id.to_owned(),
             is_used: false,
@@ -273,13 +276,14 @@ fn handle_remaining(req: &ClusterRequest, state: &mut EdgeState) {
         let disk_id = state
             .result
             .iter()
+            .flatten()
             .min_by(|a, b| {
                 dist2(&a.cell.site, site)
                     .partial_cmp(&dist2(&b.cell.site, site))
                     .unwrap_or(std::cmp::Ordering::Equal)
             })
             .map_or_else(|| fallback.clone(), |a| a.disk_id.clone());
-        state.result.push(ClusteredCell {
+        state.result[ci] = Some(ClusteredCell {
             cell: req.diagram.cells[ci].clone(),
             disk_id,
             is_used: false,
@@ -302,7 +306,7 @@ pub fn edge_proportional_assign(req: &ClusterRequest, rng: &mut Prng) -> Vec<Clu
     place_seed_cells(req, &edge_cells, rng, &mut state);
     grow_partitions(req, &mut state);
     handle_remaining(req, &mut state);
-    state.result
+    state.result.into_iter().flatten().collect()
 }
 
 /// Stage 2 (v1 `ErodingRiverAssigner`): turn cells on a disk border into

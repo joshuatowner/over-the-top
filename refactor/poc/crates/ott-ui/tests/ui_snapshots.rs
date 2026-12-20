@@ -733,6 +733,177 @@ fn disk_legend_rule_pixel_probe() {
     );
 }
 
+/// T34 off-by-default verification: with the default config the layout has
+/// NO GPU panel and memory keeps its full 11-cell height — nothing is
+/// reserved for the strip, so the exported dashboards stay byte-identical
+/// when no GPU is on. Only the GPU-enabled layout shrinks memory to 8 cells
+/// and adds the 2-cell strip rect (verified end-to-end by the render test
+/// below, plus the md5 baseline of the regenerated artifacts).
+#[test]
+fn gpu_strip_absent_by_default() {
+    let size = egui::Vec2::new(2400.0, 600.0);
+
+    let default_layout = ott_ui::layout::Layout::compute(size);
+    assert!(
+        default_layout.rect(ott_ui::layout::Panel::Gpu).is_none(),
+        "default layout must not place a GPU panel"
+    );
+    let memory = default_layout
+        .rect(ott_ui::layout::Panel::Memory)
+        .expect("memory rect");
+    assert_eq!(
+        memory.height(),
+        550.0,
+        "GPU-off memory keeps the full 11-cell height (v1 row.tsx)"
+    );
+
+    // The enabled layout is the only one that reserves the strip: v1
+    // `engine/row.tsx` places it at `totalHeight - padding * 2` with the
+    // memory width, shrinking memory by 3 cells.
+    let gpu_layout = ott_ui::layout::Layout::compute_with_options(
+        size,
+        ott_ui::layout::LayoutOptions { gpu_enabled: true },
+    );
+    let strip = gpu_layout
+        .rect(ott_ui::layout::Panel::Gpu)
+        .expect("gpu rect in the enabled layout");
+    assert_eq!(
+        (strip.min, strip.max),
+        (egui::pos2(625.0, 475.0), egui::pos2(1475.0, 575.0))
+    );
+    let gpu_memory = gpu_layout
+        .rect(ott_ui::layout::Panel::Memory)
+        .expect("memory rect");
+    assert_eq!(
+        gpu_memory.height(),
+        400.0,
+        "GPU-on memory shrinks to 8 cells"
+    );
+}
+
+/// T34: with `gpu_enabled` the ultra-wide row gains the VRAM strip — white
+/// (used) and `rgb(50,50,50)` (free) bar pixels inside the strip rect, memory
+/// shrunk to 8 cells (v1 `engine/row.tsx`: `totalHeight - padding * 3`), and
+/// the render exported as `dashboard_ultrawide_gpu.png` for visual review.
+#[test]
+fn gpu_enabled_ultrawide_vram_bars() {
+    let _gpu = gpu_lock();
+    let mut harness = Harness::builder()
+        .wgpu()
+        .with_size(egui::Vec2::new(2400.0, 600.0))
+        .with_pixels_per_point(1.0)
+        .build_eframe(|cc| {
+            OverTheTopApp::with_direct_provider_config(
+                cc,
+                provider(),
+                ott_core::Config {
+                    gpu_enabled: true,
+                    ..ott_core::Config::default()
+                },
+            )
+        });
+    while harness.state().cpu_history_len() < PRESEED_SAMPLES {
+        harness.step();
+    }
+    let rendered = harness.render().expect("wgpu render failed");
+    let img: image::RgbImage = rendered.convert();
+
+    let artifacts = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../artifacts");
+    std::fs::create_dir_all(&artifacts).expect("create artifacts dir");
+    image::save_buffer(
+        artifacts.join("dashboard_ultrawide_gpu.png"),
+        img.as_raw(),
+        img.width(),
+        img.height(),
+        image::ColorType::Rgb8,
+    )
+    .expect("save PNG");
+
+    let layout = ott_ui::layout::Layout::compute_with_options(
+        egui::Vec2::new(2400.0, 600.0),
+        ott_ui::layout::LayoutOptions { gpu_enabled: true },
+    );
+    let strip = layout.rect(ott_ui::layout::Panel::Gpu).expect("gpu rect");
+    let memory = layout
+        .rect(ott_ui::layout::Panel::Memory)
+        .expect("memory rect");
+    // v1 row engine: the GPU strip steals 3 cells of memory height (gutter +
+    // 2-cell strip), so memory shrinks from 11 to 8 cells (400px).
+    assert_eq!(memory.height(), 400.0);
+
+    let near =
+        |p: &image::Rgb<u8>, t: [u8; 3], tol: u8| (0..3).all(|c| p.0[c].abs_diff(t[c]) <= tol);
+    let (mut white, mut free) = (0usize, 0usize);
+    for (x, y, p) in img.enumerate_pixels() {
+        let (px, py) = (x as f32, y as f32);
+        if px < strip.min.x || px >= strip.max.x || py < strip.min.y || py >= strip.max.y {
+            continue;
+        }
+        if near(p, [255, 255, 255], 4) {
+            white += 1;
+        }
+        if near(p, [50, 50, 50], 3) {
+            free += 1;
+        }
+    }
+    // Mock GPU frame 0 (the cadence fires on frame 1 and pins): 64.5% of the
+    // 83 bars ride the white tier, the rest stay free-gray.
+    assert!(
+        white > 1_000,
+        "expected white used-VRAM bars in the strip, got {white}px"
+    );
+    assert!(
+        free > 200,
+        "expected rgb(50,50,50) free-VRAM bars in the strip, got {free}px"
+    );
+}
+
+/// T34: the GPU header must expose the `GPU` title and the binary
+/// `used / total` pair as `accesskit::Role::Label` nodes (painter text never
+/// reaches the tree on its own — T4 API note). The calm 4s cadence pins the
+/// header to mock GPU frame 0 in this fast headless run.
+#[test]
+fn gpu_readout_semantic_text_present() {
+    // No `.wgpu()`: this test only inspects the accesskit tree and never
+    // calls `render()`, so the lazy renderer never creates a GPU device.
+    let mut harness = Harness::builder()
+        .with_size(egui::Vec2::new(2400.0, 600.0))
+        .with_pixels_per_point(1.0)
+        .build_eframe(|cc| {
+            OverTheTopApp::with_direct_provider_config(
+                cc,
+                provider(),
+                ott_core::Config {
+                    gpu_enabled: true,
+                    ..ott_core::Config::default()
+                },
+            )
+        });
+
+    while harness.state().cpu_history_len() < PRESEED_SAMPLES {
+        harness.step();
+    }
+
+    let mut found = Vec::new();
+    collect_texts(&harness.root(), &mut found);
+    assert!(
+        found.iter().any(|t| t == "GPU"),
+        "missing GPU title label, got: {found:?}"
+    );
+
+    let mut mock = ott_core::MockTelemetryProvider::new();
+    let gpu = mock.sample_gpu().expect("mock GPU always samples");
+    let expected = format!(
+        "{} / {}",
+        ott_ui::format::format_binary_bytes(gpu.vram_used_bytes),
+        ott_ui::format::format_binary_bytes(gpu.vram_total_bytes)
+    );
+    assert!(
+        found.iter().any(|t| t == &expected),
+        "missing GPU header values {expected:?}, got: {found:?}"
+    );
+}
+
 /// T33: tall-viewport snapshot (1800×1600, mirroring `v1_reference_tall.png`)
 /// — the disk panel is 850px tall, so the ≥400px gate renders the Voronoi blob
 /// chart beside the list: used white cells, free `rgb(50,50,50)` cells and

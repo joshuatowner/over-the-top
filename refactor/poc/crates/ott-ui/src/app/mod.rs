@@ -6,11 +6,12 @@
 //! timed repaint; headless tests keep explicit deterministic stepping.
 
 mod cadence;
+mod poller;
 mod probes;
 
 pub use cadence::UpdateCadence;
+pub use poller::TelemetryPoller;
 
-use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -26,78 +27,6 @@ const ANIM_REPAINT: Duration = Duration::from_millis(33);
 
 /// Shared, thread-safe handle to a telemetry source.
 pub type ProviderHandle = Arc<Mutex<Box<dyn ott_core::TelemetryProvider>>>;
-
-/// Background telemetry poller: sends fresh snapshots over a channel and
-/// requests repaints on the UI thread.
-pub struct TelemetryPoller {
-    rx: Receiver<ott_core::SystemSnapshot>,
-    /// Drop this to stop the thread.
-    stop: Option<Sender<()>>,
-}
-
-impl TelemetryPoller {
-    /// Spawn a polling thread using `provider` at `interval`, requesting a
-    /// repaint on every new snapshot. `egui::Context` is internally
-    /// `Arc`-backed, so it is cheap and safe to move into the thread.
-    pub fn spawn(provider: ProviderHandle, interval: Duration, ctx: egui::Context) -> Self {
-        let (tx, rx) = mpsc::channel();
-        let (stop_tx, stop_rx) = mpsc::channel();
-
-        std::thread::Builder::new()
-            .name("ott-telemetry".into())
-            .spawn(move || {
-                loop {
-                    let snapshot = {
-                        // Poison-safe: snapshots are plain data.
-                        let mut p = provider.lock().unwrap_or_else(|e| e.into_inner());
-                        p.sample()
-                    };
-                    if tx.send(snapshot).is_err() {
-                        break; // UI gone.
-                    }
-                    ctx.request_repaint();
-                    // Sleep the poll interval, waking early if asked to stop.
-                    if stop_rx.recv_timeout(interval).is_ok() {
-                        break;
-                    }
-                }
-            })
-            .expect("spawn telemetry thread");
-
-        Self {
-            rx,
-            stop: Some(stop_tx),
-        }
-    }
-
-    /// Build a poller around pre-built channels without spawning a thread.
-    ///
-    /// Test seam: behavioral tests deliver snapshots on demand through `rx`
-    /// and verify that history advances only for those deliveries.
-    pub fn from_channels(rx: Receiver<ott_core::SystemSnapshot>, stop: Option<Sender<()>>) -> Self {
-        Self { rx, stop }
-    }
-
-    /// Take the newest snapshot that arrived **since the previous call**.
-    ///
-    /// Returns `None` when no new poll landed — plain UI repaints must never
-    /// be mistaken for fresh telemetry.
-    pub fn poll_new(&mut self) -> Option<ott_core::SystemSnapshot> {
-        let mut newest = None;
-        while let Ok(snapshot) = self.rx.try_recv() {
-            newest = Some(snapshot);
-        }
-        newest
-    }
-}
-
-impl Drop for TelemetryPoller {
-    fn drop(&mut self) {
-        if let Some(stop) = self.stop.take() {
-            let _ = stop.send(());
-        }
-    }
-}
 
 /// The Over-the-Top dashboard application.
 pub struct OverTheTopApp {
@@ -155,6 +84,14 @@ pub struct OverTheTopApp {
     net_status: widgets::net_status::NetStatusState,
     /// T28: probe source feeding the badges (mock in direct, thread in live).
     probes: probes::ProbeSource,
+    /// T34: latest GPU/VRAM sample for the strip widget (refreshed on the
+    /// calm 4s cadence; `None` renders v1's pre-first-update gray strip).
+    gpu_snapshot: Option<ott_core::GpuSnapshot>,
+    /// T34: GPU sampling cadence (v1 `gpu.timing.updateInterval`: 4s).
+    gpu_cadence: UpdateCadence,
+    /// T34: GPU strip enabled = config toggle AND provider boot probe
+    /// (v1 `gpuPresent()`); off by default so dashboards stay byte-identical.
+    gpu_enabled: bool,
     /// Monotonic reference for the cadence clocks (elapsed since assembly).
     started: Instant,
     /// `Some(interval)` in `--demo` mode: each frame re-arms a timed repaint
@@ -180,10 +117,15 @@ impl OverTheTopApp {
         theme::install(cc);
         let config = ott_core::Config::load_default();
         let interval = poll_interval(&config);
+        // T34: boot-probe GPU availability BEFORE the poller thread can hold
+        // the provider lock (v1 `gpuPresent()` semantics).
+        let gpu_enabled = config.gpu_enabled && provider_gpu_available(&provider);
         let ctx = cc.egui_ctx.clone();
         let poller = TelemetryPoller::spawn(provider.clone(), interval, ctx.clone());
         let probes = probes::ProbeSource::spawn_live(ctx);
-        Self::assemble(provider, Some(poller), config, probes)
+        let mut app = Self::assemble(provider, Some(poller), config, probes);
+        app.gpu_enabled = gpu_enabled;
+        app
     }
 
     /// Construct the app with a provider sampled synchronously on the UI
@@ -193,9 +135,21 @@ impl OverTheTopApp {
         cc: &eframe::CreationContext<'_>,
         provider: ProviderHandle,
     ) -> Self {
+        Self::with_direct_provider_config(cc, provider, ott_core::Config::default())
+    }
+
+    /// Direct-mode construction with an explicit config (T34: the GPU-on
+    /// snapshot tests opt in via `gpu_enabled`).
+    pub fn with_direct_provider_config(
+        cc: &eframe::CreationContext<'_>,
+        provider: ProviderHandle,
+        config: ott_core::Config,
+    ) -> Self {
         theme::install(cc);
         let probes = probes::ProbeSource::direct();
-        Self::assemble(provider, None, ott_core::Config::default(), probes)
+        let mut app = Self::assemble(provider.clone(), None, config.clone(), probes);
+        app.gpu_enabled = config.gpu_enabled && provider_gpu_available(&provider);
+        app
     }
 
     /// Construct the app for `--demo` mode: synchronous mock sampling with a
@@ -205,8 +159,10 @@ impl OverTheTopApp {
         theme::install(cc);
         let config = ott_core::Config::load_default();
         let probes = probes::ProbeSource::direct();
-        let mut app = Self::assemble(provider, None, config.clone(), probes);
+        let mut app = Self::assemble(provider.clone(), None, config.clone(), probes);
         app.demo_repaint = Some(poll_interval(&config));
+        // T34: demo honors the config GPU toggle against the mock provider.
+        app.gpu_enabled = config.gpu_enabled && provider_gpu_available(&provider);
         app
     }
 
@@ -236,6 +192,9 @@ impl OverTheTopApp {
             )),
             disk_blobs: widgets::disk_blobs::DiskBlobsState::default(),
             disk_hovered: None,
+            gpu_snapshot: None,
+            gpu_cadence: UpdateCadence::new(gpu_poll_interval(&config)),
+            gpu_enabled: false,
             started: Instant::now(),
             config,
             provider,
@@ -298,6 +257,17 @@ impl OverTheTopApp {
                     self.disk_partitions = provider.sample_disks();
                 }
             }
+            // T34: GPU/VRAM sample at v1's calm 4s cadence (same never-block
+            // contract as the process/network/disk fetches).
+            if self.gpu_enabled
+                && self
+                    .gpu_cadence
+                    .due(self.started.elapsed().as_millis() as u64)
+            {
+                if let Ok(mut provider) = self.provider.try_lock() {
+                    self.gpu_snapshot = provider.sample_gpu();
+                }
+            }
             snapshot
         } else {
             // Direct mode: synchronous sample; each frame is a new snapshot.
@@ -310,6 +280,15 @@ impl OverTheTopApp {
                     self.network.push(&net, self.anim_now_ms());
                 }
                 self.disk_partitions = provider.sample_disks();
+                // T34: field-level borrows keep this compatible with the
+                // provider guard held above.
+                if self.gpu_enabled
+                    && self
+                        .gpu_cadence
+                        .due(self.started.elapsed().as_millis() as u64)
+                {
+                    self.gpu_snapshot = provider.sample_gpu();
+                }
                 snapshot
             };
             self.push_history(&snapshot);
@@ -387,6 +366,21 @@ fn memory_poll_interval(config: &ott_core::Config) -> Duration {
     Duration::from_millis(config.memory_poll_interval_ms.max(1))
 }
 
+/// T34: GPU poll interval from config (v1 4s default), clamped to ≥1ms.
+fn gpu_poll_interval(config: &ott_core::Config) -> Duration {
+    Duration::from_millis(config.gpu_poll_interval_ms.max(1))
+}
+
+/// T34 boot-probe gate (v1 `gpuPresent()`): non-blocking availability —
+/// a busy provider reads as unavailable, so the UI thread never waits on
+/// the poller's lock (T6 never-block contract).
+fn provider_gpu_available(provider: &ProviderHandle) -> bool {
+    provider
+        .try_lock()
+        .map(|provider| provider.gpu_available())
+        .unwrap_or(false)
+}
+
 impl eframe::App for OverTheTopApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         // `--demo` mode: re-arm a timed repaint so the mock data animates on
@@ -400,7 +394,10 @@ impl eframe::App for OverTheTopApp {
         let screen_rect = ui.max_rect();
         widgets::dot_grid::paint(ui, screen_rect);
 
-        let layout = layout::Layout::compute(screen_rect.size());
+        let options = layout::LayoutOptions {
+            gpu_enabled: self.gpu_enabled,
+        };
+        let layout = layout::Layout::compute_with_options(screen_rect.size(), options);
         let snapshot = self.take_frame_snapshot();
         let now_ms = self.anim_now_ms();
 
@@ -482,9 +479,11 @@ impl eframe::App for OverTheTopApp {
                         &mut self.disk_hovered,
                     );
                 }
-                // T21 reserves this lattice rect; the GPU widget lands in a
-                // later phase and must not paint placeholder content yet.
-                layout::Panel::Gpu => {}
+                layout::Panel::Gpu => {
+                    // T34: VRAM bar strip (`None` renders v1's pre-first-update
+                    // gray strip with no header).
+                    widgets::gpu::paint(ui.ctx(), &painter, *rect, self.gpu_snapshot.as_ref());
+                }
             }
         }
     }

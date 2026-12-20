@@ -243,3 +243,28 @@ fn mock_disk_partitions_match_reference() {
     // Deterministic across calls (fixed table, no frame state).
     assert_eq!(rows, mock_disk_partitions());
 }
+
+/// T34: the mock GPU source is deterministic per frame, stays inside the
+/// fake 8 GiB card, and advances with each call (the wave generator).
+#[test]
+fn mock_gpu_samples_are_deterministic_and_in_bounds() {
+    let mut a = MockTelemetryProvider::new();
+    let mut b = MockTelemetryProvider::new();
+    let first = a.sample_gpu().expect("mock GPU always samples");
+    assert_eq!(first, b.sample_gpu().expect("mock GPU always samples"));
+    assert_eq!(first.vram_total_bytes, MOCK_VRAM_TOTAL_BYTES);
+    assert!(first.vram_used_bytes <= first.vram_total_bytes);
+    assert!((0.0..=100.0).contains(&first.gpu_usage));
+
+    let second = a.sample_gpu().expect("mock GPU always samples");
+    assert_ne!(second, first, "the wave must advance per frame");
+    // Frame 0 pins the snapshot band: 64.5% of 8 GiB (white/gray bar mix).
+    assert!((first.vram_used_bytes as f64 / first.vram_total_bytes as f64 - 0.645).abs() < 0.01);
+
+    // Bounds hold across a long run.
+    for _ in 0..120 {
+        let g = a.sample_gpu().expect("mock GPU always samples");
+        assert!(g.vram_used_bytes <= g.vram_total_bytes);
+        assert!((0.0..=100.0).contains(&g.gpu_usage));
+    }
+}

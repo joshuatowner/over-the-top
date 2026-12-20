@@ -8,6 +8,11 @@ license.workspace = true
 [lints]
 workspace = true
 
+[features]
+# T34: forwards to `ott-core/nvml` (real NVIDIA GPU/VRAM telemetry). Off by
+# default so dashboards stay byte-identical on hosts without an NVML GPU.
+nvml = ["ott-core/nvml"]
+
 [dependencies]
 ott-core = { workspace = true }
 egui = { workspace = true }

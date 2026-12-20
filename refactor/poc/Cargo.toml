@@ -28,3 +28,6 @@ image = "0.25"
 surge-ping = "0.9"
 reqwest = { version = "0.12", features = ["blocking"] }
 tokio = { version = "1", features = ["rt", "time", "net"] }
+# T34: real NVIDIA GPU telemetry behind ott-core's optional `nvml` feature
+# (dlopenes libnvidia-ml.so.1 at runtime — never a subprocess).
+nvml-wrapper = "0.13"

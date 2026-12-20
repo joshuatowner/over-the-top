@@ -5,6 +5,7 @@
 //! advances an internal frame counter and produces a distinct but plausible
 //! snapshot, so consecutive samples look like a live history.
 
+use crate::gpu::GpuSnapshot;
 use crate::network::NetworkSnapshot;
 use crate::process::ProcessInstance;
 use crate::telemetry::{CpuSnapshot, MemorySnapshot, SystemSnapshot, TempReading};
@@ -12,6 +13,8 @@ use crate::telemetry::{CpuSnapshot, MemorySnapshot, SystemSnapshot, TempReading}
 /// 16 GiB of fake RAM, 4 GiB of fake swap.
 const MOCK_TOTAL_BYTES: u64 = 16 * 1024 * 1024 * 1024;
 const MOCK_SWAP_TOTAL_BYTES: u64 = 4 * 1024 * 1024 * 1024;
+/// T34: fake 8 GiB VRAM card (v1 `GpuUsageUpdate` shape).
+const MOCK_VRAM_TOTAL_BYTES: u64 = 8 * 1024 * 1024 * 1024;
 /// Number of fake cores.
 const MOCK_CORES: usize = 8;
 /// Rated (max) frequency of the fake CPU, GHz — the speed arc's 100% mark.
@@ -148,6 +151,8 @@ pub struct MockTelemetryProvider {
     preseed_idx: usize,
     /// T26: independent frame counter driving [`sample_network`](Self::sample_network).
     net_frame: u64,
+    /// T34: independent frame counter driving [`sample_gpu`](Self::sample_gpu).
+    gpu_frame: u64,
 }
 
 impl MockTelemetryProvider {
@@ -158,6 +163,7 @@ impl MockTelemetryProvider {
             preseed: Vec::new(),
             preseed_idx: 0,
             net_frame: 0,
+            gpu_frame: 0,
         }
     }
 
@@ -173,6 +179,7 @@ impl MockTelemetryProvider {
             preseed: preseed_sequence(),
             preseed_idx: 0,
             net_frame: 0,
+            gpu_frame: 0,
         }
     }
 
@@ -186,6 +193,20 @@ impl MockTelemetryProvider {
             interface: "eth0".to_string(),
             up_bytes_per_sec: (0.02 + 1.5 * wave(f, 211) as f64) * mib,
             down_bytes_per_sec: (0.1 + 6.0 * wave(f, 212) as f64) * mib,
+        })
+    }
+
+    /// T34: deterministic mock VRAM on a fake 8 GiB card — usage waves
+    /// between ≈1.4 and ≈6.4 GiB (frame 0 sits at 64.5%, a visible
+    /// white/gray bar mix in snapshots), advancing one frame per call.
+    pub fn sample_gpu(&mut self) -> Option<GpuSnapshot> {
+        let f = self.gpu_frame;
+        self.gpu_frame += 1;
+        // `wave` is clamped to 0.0..=1.0, so usage stays inside 18–80%.
+        Some(GpuSnapshot {
+            vram_used_bytes: (MOCK_VRAM_TOTAL_BYTES as f32 * (0.18 + 0.62 * wave(f, 301))) as u64,
+            vram_total_bytes: MOCK_VRAM_TOTAL_BYTES,
+            gpu_usage: 10.0 + 80.0 * wave(f, 302),
         })
     }
 

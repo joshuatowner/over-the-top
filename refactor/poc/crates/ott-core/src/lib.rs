@@ -5,6 +5,7 @@
 
 pub mod config;
 pub mod disk;
+pub mod gpu;
 pub mod mock_provider;
 pub mod network;
 pub mod probes;
@@ -15,6 +16,7 @@ pub mod voronoi;
 
 pub use config::Config;
 pub use disk::{build_partitions, PartitionInfo, RawPartition};
+pub use gpu::{GpuSnapshot, NvmlGpuProvider};
 pub use mock_provider::{mock_disk_partitions, mock_process_rows, MockTelemetryProvider};
 pub use network::{resolve_default_interface, NetworkRateTracker, NetworkSnapshot};
 pub use probes::{
@@ -60,6 +62,17 @@ pub trait TelemetryProvider: Send {
     fn sample_disks(&mut self) -> Vec<PartitionInfo> {
         Vec::new()
     }
+
+    /// T34: GPU/VRAM sample (v1 `GpuUsageUpdate`). Default: no GPU telemetry.
+    fn sample_gpu(&mut self) -> Option<GpuSnapshot> {
+        None
+    }
+
+    /// T34: whether this provider can report GPU telemetry (v1 boot probe
+    /// `gpuPresent()`). Default: no GPU.
+    fn gpu_available(&self) -> bool {
+        false
+    }
 }
 
 impl TelemetryProvider for SysinfoProvider {
@@ -78,6 +91,14 @@ impl TelemetryProvider for SysinfoProvider {
     fn sample_disks(&mut self) -> Vec<PartitionInfo> {
         sysinfo_provider::SysinfoProvider::sample_disks(self)
     }
+
+    fn sample_gpu(&mut self) -> Option<GpuSnapshot> {
+        sysinfo_provider::SysinfoProvider::sample_gpu(self)
+    }
+
+    fn gpu_available(&self) -> bool {
+        SysinfoProvider::gpu_available(self)
+    }
 }
 
 impl TelemetryProvider for MockTelemetryProvider {
@@ -95,5 +116,13 @@ impl TelemetryProvider for MockTelemetryProvider {
 
     fn sample_disks(&mut self) -> Vec<PartitionInfo> {
         mock_provider::mock_disk_partitions()
+    }
+
+    fn sample_gpu(&mut self) -> Option<GpuSnapshot> {
+        mock_provider::MockTelemetryProvider::sample_gpu(self)
+    }
+
+    fn gpu_available(&self) -> bool {
+        true
     }
 }

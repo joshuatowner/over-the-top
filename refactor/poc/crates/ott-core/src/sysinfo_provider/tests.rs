@@ -133,3 +133,28 @@ fn sysinfo_disks_smoke() {
         prev_capacity = row.capacity;
     }
 }
+
+/// T34: without the `nvml` feature the provider reports no GPU at all
+/// (capability-gated, off by default — the VRAM strip stays hidden).
+#[cfg(not(feature = "nvml"))]
+#[test]
+fn sysinfo_gpu_unavailable_without_nvml_feature() {
+    let mut provider = SysinfoProvider::new();
+    assert!(!provider.gpu_available());
+    assert!(provider.sample_gpu().is_none());
+}
+
+/// T34 `nvml` feature smoke: construction boot-probes NVML without panicking;
+/// when a GPU is present the sample must be well-formed. Machine-dependent —
+/// hosts without NVML exercise the graceful-unavailable path.
+#[cfg(feature = "nvml")]
+#[test]
+fn sysinfo_gpu_feature_smoke() {
+    let mut provider = SysinfoProvider::new();
+    if provider.gpu_available() {
+        let gpu = provider.sample_gpu().expect("present GPU samples cleanly");
+        assert!(gpu.vram_total_bytes > 0);
+        assert!(gpu.vram_used_bytes <= gpu.vram_total_bytes);
+        assert!((0.0..=100.0).contains(&gpu.gpu_usage));
+    }
+}

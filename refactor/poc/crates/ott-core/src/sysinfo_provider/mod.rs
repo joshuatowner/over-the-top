@@ -15,6 +15,7 @@ use sysinfo::{
 };
 
 use crate::disk::{build_partitions, PartitionInfo, RawPartition};
+use crate::gpu::{GpuSnapshot, NvmlGpuProvider};
 use crate::network::{resolve_default_interface, NetworkRateTracker, NetworkSnapshot};
 use crate::process::{reduce_by_name, ProcessGroup, ProcessInstance};
 use crate::telemetry::{CpuSnapshot, MemorySnapshot, SystemSnapshot, TempReading};
@@ -38,6 +39,9 @@ pub struct SysinfoProvider {
     net_tracker: NetworkRateTracker,
     /// T29: mounted-filesystem list for partition sampling.
     disks: Result<Disks, sysinfo::Error>,
+    /// T34: NVML GPU source, boot-probed at construction (v1 `gpuPresent()`);
+    /// `None` without the `nvml` feature or when no NVIDIA GPU answers.
+    gpu: Option<NvmlGpuProvider>,
 }
 
 impl SysinfoProvider {
@@ -63,6 +67,7 @@ impl SysinfoProvider {
             networks: Networks::new_with_refreshed_list(),
             net_tracker: NetworkRateTracker::default(),
             disks: Disks::new_with_refreshed_list(),
+            gpu: NvmlGpuProvider::probe(),
         }
     }
 
@@ -214,6 +219,17 @@ impl SysinfoProvider {
             })
             .collect();
         build_partitions(raw)
+    }
+
+    /// T34: latest GPU/VRAM sample (v1 `gpuUsageUpdate`); `None` when no
+    /// NVIDIA GPU answered the boot probe (or the `nvml` feature is off).
+    pub fn sample_gpu(&mut self) -> Option<GpuSnapshot> {
+        self.gpu.as_mut().and_then(NvmlGpuProvider::sample)
+    }
+
+    /// T34: v1 `gpuPresent()` boot-probe result — gates the VRAM strip.
+    pub fn gpu_available(&self) -> bool {
+        self.gpu.is_some()
     }
 }
 

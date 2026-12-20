@@ -61,7 +61,7 @@ pub enum Panel {
     Processes,
     /// Disk usage blobs (widget lands in T31).
     Disk,
-    /// GPU strip, ultra-wide row only (widget lands in T32, off by default).
+    /// GPU/VRAM strip, ultra-wide row only (widget lands in T34).
     Gpu,
 }
 
@@ -69,7 +69,7 @@ pub enum Panel {
 #[derive(Debug, Clone, Copy, Default)]
 pub struct LayoutOptions {
     /// v1 row engine gates the GPU strip on `config.gpu.enabled`; off by
-    /// default so dashboards stay byte-identical until T32 wires it up.
+    /// default (T34) so dashboards stay byte-identical without a GPU.
     pub gpu_enabled: bool,
 }
 

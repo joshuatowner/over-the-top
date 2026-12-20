@@ -1,3 +1,5 @@
+use std::sync::mpsc::{self, Sender};
+
 use super::*;
 use ott_core::TelemetryProvider as _;
 
@@ -266,4 +268,98 @@ fn direct_mode_populates_disk_partitions() {
         .map(|p| p.label.as_str())
         .collect();
     assert_eq!(labels, ["sdb2", "nvme0n1p6"]);
+}
+
+/// T34: the GPU strip is off by default (config `gpu_enabled = false`), so
+/// no GPU sampling ever happens and the widget snapshot stays `None`.
+#[test]
+fn gpu_sampling_stays_off_by_default() {
+    let provider: ProviderHandle =
+        Arc::new(Mutex::new(Box::new(ott_core::MockTelemetryProvider::new())));
+    let mut app = OverTheTopApp::assemble(
+        provider,
+        None,
+        ott_core::Config::default(),
+        probes::ProbeSource::direct(),
+    );
+    assert!(
+        !app.gpu_enabled,
+        "config default must keep the strip hidden"
+    );
+    for _ in 0..5 {
+        app.take_frame_snapshot();
+    }
+    assert!(app.gpu_snapshot.is_none());
+}
+
+/// T34: with the config toggle on, the first frame seeds the GPU snapshot
+/// (the cadence fires immediately) and the calm 4s cadence pins it between
+/// fires — the mock wave keeps advancing, the widget sample does not.
+#[test]
+fn gpu_snapshot_seeds_on_first_frame_then_pins_to_cadence() {
+    let provider: ProviderHandle =
+        Arc::new(Mutex::new(Box::new(ott_core::MockTelemetryProvider::new())));
+    let mut app = OverTheTopApp::assemble(
+        provider.clone(),
+        None,
+        ott_core::Config {
+            gpu_enabled: true,
+            ..ott_core::Config::default()
+        },
+        probes::ProbeSource::direct(),
+    );
+    app.gpu_enabled = provider_gpu_available(&provider);
+
+    app.take_frame_snapshot();
+    let first = app
+        .gpu_snapshot
+        .clone()
+        .expect("first frame seeds the GPU snapshot");
+    assert_eq!(first.vram_total_bytes, 8 * 1024 * 1024 * 1024);
+    assert!(first.vram_used_bytes <= first.vram_total_bytes);
+
+    // Frames 2..=11 (microseconds apart, far inside the 4s cadence): the
+    // mock GPU wave advances, but the widget snapshot stays pinned.
+    for _ in 0..10 {
+        app.take_frame_snapshot();
+        assert_eq!(app.gpu_snapshot, Some(first.clone()));
+    }
+}
+
+/// T34 boot probe: availability reads non-blockingly — a free provider
+/// reports the mock's availability, a busy one reads as unavailable (the UI
+/// thread never waits on the poller's lock; T6 never-block contract).
+#[test]
+fn gpu_availability_probe_never_blocks() {
+    let provider: ProviderHandle =
+        Arc::new(Mutex::new(Box::new(ott_core::MockTelemetryProvider::new())));
+    assert!(provider_gpu_available(&provider), "mock GPU is available");
+
+    let held = provider.lock().expect("lock provider");
+    assert!(
+        !provider_gpu_available(&provider),
+        "busy lock reads unavailable"
+    );
+    drop(held);
+    assert!(provider_gpu_available(&provider));
+}
+
+/// T34: the GPU cadence comes from config (v1 4s default) and clamps to ≥1ms.
+#[test]
+fn gpu_poll_interval_follows_config_and_clamps() {
+    let config = ott_core::Config {
+        gpu_poll_interval_ms: 2_500,
+        ..ott_core::Config::default()
+    };
+    assert_eq!(gpu_poll_interval(&config), Duration::from_millis(2_500));
+    assert_eq!(
+        gpu_poll_interval(&ott_core::Config::default()),
+        Duration::from_millis(4_000)
+    );
+
+    let zero = ott_core::Config {
+        gpu_poll_interval_ms: 0,
+        ..ott_core::Config::default()
+    };
+    assert_eq!(gpu_poll_interval(&zero), Duration::from_millis(1));
 }

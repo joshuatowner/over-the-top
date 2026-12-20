@@ -269,7 +269,7 @@ Complete **exactly ONE unchecked task per fresh-context iteration**, strictly in
   * **Self-Verification Gate:**
     * `cargo fmt --all -- --check && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace`
 
-- [ ] **T34: GPU Core & VRAM Bars Widget (Capability-Gated, Off by Default)**
+- [x] **T34: GPU Core & VRAM Bars Widget (Capability-Gated, Off by Default)**
   * Add mock-first GPU telemetry + feature/boot-probe `nvml-wrapper` provider in `ott-core`, plus monochrome VRAM bars (`rgb(50,50,50)`→`#FFFFFF`) in the ultra-wide row layout (off by default so existing dashboards stay byte-identical when absent).
   * Add bar-count/spacing/gradient unit tests + off-by-default snapshot verification.
   * **Self-Verification Gate:**

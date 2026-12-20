@@ -18,6 +18,9 @@ const DEFAULT_MEMORY_POLL_INTERVAL_MS: u64 = 5_000;
 /// Samples retained in each rolling history ring buffer.
 const DEFAULT_HISTORY_SAMPLES: usize = 60;
 
+/// Milliseconds between GPU/VRAM polls (v1 `gpu.timing.updateInterval`: 4000).
+const DEFAULT_GPU_POLL_INTERVAL_MS: u64 = 4_000;
+
 /// Top-level Over-the-Top configuration.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -29,6 +32,11 @@ pub struct Config {
     pub memory_poll_interval_ms: u64,
     /// Number of samples kept per rolling history ring.
     pub history_samples: usize,
+    /// T34: GPU/VRAM strip toggle — off by default (v1 `config.gpu.enabled`
+    /// defaults false; the strip additionally requires a present NVML GPU).
+    pub gpu_enabled: bool,
+    /// T34: GPU/VRAM poll interval in milliseconds (v1 4s cadence).
+    pub gpu_poll_interval_ms: u64,
 }
 
 impl Default for Config {
@@ -37,6 +45,8 @@ impl Default for Config {
             poll_interval_ms: DEFAULT_POLL_INTERVAL_MS,
             memory_poll_interval_ms: DEFAULT_MEMORY_POLL_INTERVAL_MS,
             history_samples: DEFAULT_HISTORY_SAMPLES,
+            gpu_enabled: false,
+            gpu_poll_interval_ms: DEFAULT_GPU_POLL_INTERVAL_MS,
         }
     }
 }
@@ -83,6 +93,9 @@ mod tests {
         // T19: the memory grid keeps its own calm 5s cadence.
         assert_eq!(cfg.memory_poll_interval_ms, 5_000);
         assert_eq!(cfg.history_samples, 60);
+        // T34: the GPU strip is off by default on v1's 4s cadence.
+        assert!(!cfg.gpu_enabled);
+        assert_eq!(cfg.gpu_poll_interval_ms, 4_000);
     }
 
     #[test]
@@ -91,6 +104,8 @@ mod tests {
         assert_eq!(cfg.poll_interval_ms, 500);
         assert_eq!(cfg.memory_poll_interval_ms, DEFAULT_MEMORY_POLL_INTERVAL_MS);
         assert_eq!(cfg.history_samples, DEFAULT_HISTORY_SAMPLES);
+        assert!(!cfg.gpu_enabled);
+        assert_eq!(cfg.gpu_poll_interval_ms, DEFAULT_GPU_POLL_INTERVAL_MS);
     }
 
     #[test]
@@ -99,6 +114,8 @@ mod tests {
             poll_interval_ms: 250,
             memory_poll_interval_ms: 7_500,
             history_samples: 120,
+            gpu_enabled: true,
+            gpu_poll_interval_ms: 2_000,
         };
         let text = cfg.to_toml().unwrap();
         let parsed: Config = toml::from_str(&text).unwrap();

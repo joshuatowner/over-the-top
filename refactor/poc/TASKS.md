@@ -122,7 +122,7 @@ Complete **exactly ONE unchecked task per fresh-context iteration**, strictly in
   * **Self-Verification Gate:**
     * `cargo fmt --all -- --check && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace`
 
-- [ ] **T14: CPU Dial — Curved Bottom `GHz` Label**
+- [x] **T14: CPU Dial — Curved Bottom `GHz` Label**
   * In `crates/ott-ui/src/widgets/cpu.rs`, render the curved `"{cur:.2} GHz / {max:.2} GHz"` label along the bottom arc (`0.7r`) using `epaint::TextShape` per-glyph rotation (`angle`).
   * Add a unit test verifying glyph positions lie symmetrically along the `0.7r` bottom arc around 6-o'clock and don't overlap adjacent rings.
   * **Visual Self-Check:** Run `cargo test` and open `refactor/poc/reference/cpu_dial.png` AND `refactor/poc/artifacts/dashboard_standard.png` with `view_file`. Confirm the curved text is **right-side up, legible, centered at the bottom, and follows the `0.7r` arc** without touching adjacent rings.

@@ -108,7 +108,7 @@ Complete **exactly ONE unchecked task per fresh-context iteration**, strictly in
   * **Self-Verification Gate:**
     * `cargo fmt --all -- --check && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace`
 
-- [ ] **T12: CPU Dial — Temperature Orbit (`0.3r`)**
+- [x] **T12: CPU Dial — Temperature Orbit (`0.3r`)**
   * In `crates/ott-ui/src/widgets/cpu.rs`, implement the 12-dot temperature orbit (`r=2px` at radius `0.3r`), white→`#FF0000` gradient over 80–100°C, cleanly omitted when `TempReading::Unavailable`.
   * Add unit tests verifying 12 dot slots at `0.3r`, white at ≤80°C, red at ≥100°C, and zero dots emitted for `TempReading::Unavailable`.
   * **Visual Self-Check:** Run `cargo test` and open `refactor/poc/reference/cpu_dial.png` AND `refactor/poc/artifacts/dashboard_standard.png` with `view_file`. Confirm the 12-dot orbit sits cleanly inside the per-core ring with zero clipping/overlap.

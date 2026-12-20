@@ -7,15 +7,18 @@
 //! gray beyond. T11 lands the per-core annulus: N usage-scaled white pie
 //! wedges on the `0.4r → 0.6r` band (v1 `CpuCoreUsageGraph`), separated by
 //! 4px background-colored frame strokes plus mid-radius and boundary guide
-//! circles. The temp orbit and center readout remain placeholders pending
-//! T12–T14, drawn at their final SPEC band fractions so nothing overlaps
+//! circles. T12 lands the temp orbit: 12 dots on the `0.3r` ring (the v1
+//! inverted 0.2r–0.4r band midpoint), white→`#FF0000` over 80–100°C, fading
+//! past half an orbit and gracefully absent for unavailable samples. The
+//! center readout and curved GHz label remain placeholders pending
+//! T13–T14, drawn at their final SPEC band fractions so nothing overlaps
 //! the landed bands.
 //!
 //! Monochrome only (T7): foregrounds are `PRIMARY` white or gray guide
 //! tiers on the `#242424` canvas.
 
 use eframe::egui::accesskit;
-use eframe::egui::epaint::{PathShape, PathStroke};
+use eframe::egui::epaint::{CircleShape, PathShape, PathStroke};
 use eframe::egui::{self, Color32, FontId, Pos2, Rect, Stroke, Vec2};
 use ott_core::{RingBuffer, TempReading};
 
@@ -53,11 +56,24 @@ const CORE_BAR_INSET_VIEWBOX: f32 = 2.0;
 /// v1 `.cpu-cores-frame-segment`: 4px **background**-colored strokes are the
 /// negative-space separators between per-core wedges (not borders, §3.3).
 pub const CORE_FRAME_STROKE: f32 = 4.0;
-/// Placeholder temperature-arc mapping floor/ceiling (°C).
-const TEMP_MIN_C: f32 = 30.0;
-const TEMP_MAX_C: f32 = 100.0;
-/// Muted dash color for the `TempReading::Unavailable` state.
-const TEMP_MUTED: Color32 = Color32::from_rgb(0x55, 0x55, 0x55);
+/// Temperature-orbit band as fractions of the dial radius. v1 passes the
+/// band *inverted* (`innerRadius: r * 0.4, outerRadius: r * 0.2` —
+/// `cpu/graph/index.tsx`) and rides the dot ring at its midpoint (§5.1).
+pub const TEMP_ORBIT_INNER_FRACTION: f32 = 0.2;
+pub const TEMP_ORBIT_OUTER_FRACTION: f32 = 0.4;
+/// Temperature-orbit dot-ring radius as a fraction of `r`: the band midpoint
+/// `(0.2r + 0.4r) / 2 = 0.3r` (SPEC §5.1).
+pub const TEMP_ORBIT_FRACTION: f32 = 0.3;
+/// v1 `MIN_TEMP_RED` / `MAX_TEMP_RED` (`temperature/index.tsx`): the
+/// `WHITE_RED_GRADIENT` dot color spans 80–100°C.
+const TEMP_GRADIENT_MIN_C: f32 = 80.0;
+const TEMP_GRADIENT_MAX_C: f32 = 100.0;
+/// v1 dot radius `r: 2` in viewBox units, scaled with the dial (like the
+/// core-bar inset) so proportions hold at any widget size.
+const TEMP_DOT_RADIUS_VIEWBOX: f32 = 2.0;
+/// Half an orbit (v1 flips `shouldFade` on at `currentIndex + 0.5·numDots`):
+/// dots older than this start fading toward replacement.
+const TEMP_FADE_KEEP: usize = TEMP_SLOTS / 2;
 /// v1 `anglePadding`: angular inset on each side of every history bar.
 const BAR_ANGLE_PADDING: f32 = 0.005;
 /// Arc samples per history-bar edge (keeps chord sagitta sub-pixel).
@@ -68,10 +84,6 @@ const VIEWBOX_RADIUS: f32 = 145.0;
 /// v1 `Widget.getContentSize` inset (§4.2): the content box is the pixel
 /// rect minus 20px width / 24px height; the dial draws inside it, centered.
 const CONTENT_INSET: Vec2 = Vec2::new(20.0, 24.0);
-/// Placeholder temp-ring radius as a fraction of `r` — the final SPEC §5.1
-/// orbit radius (contents land in T12–T14; the fraction keeps the placeholder
-/// clear of the landed T9–T11 bands).
-const TEMP_RING_FRACTION: f32 = 0.3;
 /// Angular step for wedge arc sampling: keeps the chord sagitta of the
 /// annulus-sector sub-quads sub-pixel at instrument scale (cf. T9 bars).
 const WEDGE_ARC_STEP: f32 = 0.05;
@@ -146,8 +158,9 @@ pub fn paint(
     // T11: per-core annulus — N usage-scaled white wedges on the 0.4r → 0.6r
     // band, cut apart by 4px background-colored frame strokes.
     paint_core_annulus(painter, center, radius, &snapshot.per_core);
-    // Placeholder temp ring at its final §5.1 orbit radius (T12 refines it).
-    paint_temp_ring(painter, center, radius * TEMP_RING_FRACTION, snapshot.temp);
+    // T12: temp orbit — 12 dots on the 0.3r ring (white→#FF0000 over
+    // 80–100°C); Unavailable samples emit no dot (graceful absence).
+    paint_temp_orbit(painter, center, radius, &history.temps());
     paint_readout(ctx, painter, center, snapshot);
 }
 
@@ -457,6 +470,95 @@ fn frame_outline_points(center: Pos2, radius: f32, wedge: &CoreWedge) -> Vec<Pos
     points
 }
 
+// ---------------------------------------------------------------------------
+// Temp orbit geometry (pure, unit-testable — SPEC §5.1 / v1
+// `CpuTemperatureGraph`)
+// ---------------------------------------------------------------------------
+
+/// One temperature-orbit dot: a sample's reading placed on the `0.3r` ring.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct TempDot {
+    /// Dot angle (radians; 0 = 3 o'clock, clockwise on screen). The newest
+    /// sample sits at 12 o'clock and older dots trail counter-clockwise —
+    /// the same convention as the history ring (T9).
+    pub angle: f32,
+    /// Orbit-ring radius (`0.3r`, the v1 inverted-band midpoint).
+    pub radius: f32,
+    /// Dot radius in points (v1 `r: 2` viewBox units, scaled with the dial).
+    pub dot_radius: f32,
+    /// `WHITE_RED_GRADIENT` color for the sample's temperature.
+    pub color: Color32,
+    /// Fade alpha: 1.0 across the newest half-orbit, ramping down for older
+    /// dots (deterministic stand-in for v1's 5s `fadeOut`).
+    pub alpha: f32,
+}
+
+/// The `WHITE_RED_GRADIENT` dot color for a temperature reading (v1
+/// `getColorForPercentage` with `MIN_TEMP_RED`=80 / `MAX_TEMP_RED`=100):
+/// ≤80°C pure `PRIMARY` white, ≥100°C pure `TEMP_HOT` `#FF0000`, linear
+/// lerp between with v1's per-channel floor. Non-finite readings read as
+/// white instead of panicking.
+pub fn temp_gradient_color(temp_c: f32) -> Color32 {
+    if !temp_c.is_finite() {
+        return theme::PRIMARY;
+    }
+    let t = ((temp_c - TEMP_GRADIENT_MIN_C) / (TEMP_GRADIENT_MAX_C - TEMP_GRADIENT_MIN_C))
+        .clamp(0.0, 1.0);
+    // v1 floors each channel: white (255,255,255) → red (255,0,0).
+    let cool = (255.0 * (1.0 - t)).floor() as u8;
+    Color32::from_rgb(255, cool, cool)
+}
+
+/// Fade alpha for an orbit dot of `age` samples (0 = newest).
+///
+/// v1 starts fading a dot half an orbit after its birth (the `shouldFade`
+/// flag flips when the write head is half a ring away) and the 5s `fadeOut`
+/// completes as the dot is replaced; the age ramp keeps headless snapshots
+/// deterministic without a wall clock (same approach as the history-ring
+/// fade, T9).
+pub fn temp_fade_alpha(age: usize) -> f32 {
+    if age < TEMP_FADE_KEEP {
+        1.0
+    } else {
+        let span = (TEMP_SLOTS - TEMP_FADE_KEEP).max(1) as f32;
+        ((TEMP_SLOTS.saturating_sub(age)) as f32 / span).clamp(0.0, 1.0)
+    }
+}
+
+/// The temperature-orbit dots for buffered per-sample temps (oldest →
+/// newest), one dot per *available* sample.
+///
+/// SPEC §5.1: 12 dots equally spaced on the `0.3r` ring; each new sample
+/// replaces the oldest dot. `TempReading::Unavailable` (and non-finite)
+/// samples emit **no** dot — graceful absence, never a placeholder ring.
+pub fn temp_dots(r: f32, temps: &[Option<f32>]) -> Vec<TempDot> {
+    // Only the newest TEMP_SLOTS readings form the orbit (the history ring
+    // already caps this; the slice is defensive for direct callers).
+    let window = &temps[temps.len().saturating_sub(TEMP_SLOTS)..];
+    let n = window.len();
+    let orbit_radius = TEMP_ORBIT_FRACTION * r;
+    let dot_radius = TEMP_DOT_RADIUS_VIEWBOX * r / VIEWBOX_RADIUS;
+    let step = std::f32::consts::TAU / TEMP_SLOTS as f32;
+    window
+        .iter()
+        .enumerate()
+        .filter_map(|(i, &temp)| {
+            let temp = match temp {
+                Some(t) if t.is_finite() => t,
+                _ => return None, // Unavailable sample: no dot (graceful).
+            };
+            let age = n - 1 - i;
+            Some(TempDot {
+                angle: -std::f32::consts::FRAC_PI_2 - age as f32 * step,
+                radius: orbit_radius,
+                dot_radius,
+                color: temp_gradient_color(temp),
+                alpha: temp_fade_alpha(age),
+            })
+        })
+        .collect()
+}
+
 /// Sample color: the v1 monochrome HUD paints every usage stroke in
 /// `PRIMARY` white (pastel accents removed in T7).
 fn usage_color(_fraction: f32) -> Color32 {
@@ -611,52 +713,21 @@ fn paint_core_annulus(painter: &egui::Painter, center: Pos2, radius: f32, per_co
     );
 }
 
-/// Inner temperature ring; muted when the reading is unavailable.
-fn paint_temp_ring(painter: &egui::Painter, center: Pos2, radius: f32, temp: TempReading) {
-    match temp.celsius().filter(|c| c.is_finite()) {
-        Some(c) => {
-            let t = ((c - TEMP_MIN_C) / (TEMP_MAX_C - TEMP_MIN_C)).clamp(0.0, 1.0);
-            painter.add(PathShape::line(
-                arc_points(
-                    center,
-                    radius,
-                    -std::f32::consts::FRAC_PI_2,
-                    3.0 * std::f32::consts::FRAC_PI_2,
-                ),
-                PathStroke::new(2.0, Color32::from_rgb(0x33, 0x33, 0x33)),
-            ));
-            painter.add(PathShape::line(
-                arc_points(
-                    center,
-                    radius,
-                    -std::f32::consts::FRAC_PI_2,
-                    -std::f32::consts::FRAC_PI_2 + t * 2.0 * std::f32::consts::PI,
-                ),
-                PathStroke::new(2.0, theme::PRIMARY),
-            ));
+/// Temperature orbit (SPEC §5.1 / v1 `CpuTemperatureGraph`): one dot per
+/// available sample on the `0.3r` ring — white below 80°C, lerping to
+/// `#FF0000` at 100°C — faded past half an orbit. `TempReading::Unavailable`
+/// samples emit no dot: graceful absence, no placeholder ring (T12 removes
+/// the old muted-dash placeholder; v1 has no unavailable state to mirror).
+fn paint_temp_orbit(painter: &egui::Painter, center: Pos2, radius: f32, temps: &[Option<f32>]) {
+    for dot in temp_dots(radius, temps) {
+        if dot.alpha <= 0.0 {
+            continue; // Fully faded out: nothing visible to paint.
         }
-        None => {
-            // Dashed muted ring: 24 short segments with gaps.
-            painter.add(PathShape::line(
-                arc_points(
-                    center,
-                    radius,
-                    -std::f32::consts::FRAC_PI_2,
-                    3.0 * std::f32::consts::FRAC_PI_2,
-                ),
-                PathStroke::new(2.0, Color32::from_rgb(0x33, 0x33, 0x33)),
-            ));
-            let dashes = 24;
-            for i in 0..dashes {
-                let a0 = -std::f32::consts::FRAC_PI_2
-                    + (i as f32 / dashes as f32) * std::f32::consts::TAU;
-                let a1 = a0 + 0.5 * std::f32::consts::TAU / dashes as f32;
-                painter.add(PathShape::line(
-                    arc_points(center, radius, a0, a1),
-                    PathStroke::new(2.0, TEMP_MUTED),
-                ));
-            }
-        }
+        painter.add(CircleShape::filled(
+            radial(center, dot.angle, dot.radius),
+            dot.dot_radius,
+            dot.color.gamma_multiply(dot.alpha),
+        ));
     }
 }
 
@@ -721,20 +792,6 @@ fn readout_line(
     painter.text(pos, egui::Align2::CENTER_CENTER, text, font, color);
 }
 
-/// Approximate a circular arc from angle `a0` to `a1` (radians, clockwise in
-/// screen space) with line segments.
-fn arc_points(center: Pos2, radius: f32, a0: f32, a1: f32) -> Vec<Pos2> {
-    let span = (a1 - a0).abs();
-    let steps = ((span / 0.05).ceil() as usize).clamp(2, 256);
-    (0..=steps)
-        .map(|i| {
-            let t = i as f32 / steps as f32;
-            let a = a0 + (a1 - a0) * t;
-            center + Vec2::new(a.cos(), a.sin()) * radius
-        })
-        .collect()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -777,16 +834,6 @@ mod tests {
         assert_eq!(usage_color(0.5), theme::PRIMARY);
         assert_eq!(usage_color(0.90), theme::PRIMARY);
         assert_eq!(usage_color(0.95), theme::PRIMARY);
-    }
-
-    #[test]
-    fn arc_points_endpoints_match_angles() {
-        let c = egui::pos2(0.0, 0.0);
-        let pts = arc_points(c, 10.0, 0.0, std::f32::consts::FRAC_PI_2);
-        assert!((pts[0].x - 10.0).abs() < 1e-3);
-        assert!(pts[0].y.abs() < 1e-3);
-        assert!(pts.last().unwrap().x.abs() < 1e-3);
-        assert!((pts.last().unwrap().y - 10.0).abs() < 1e-3);
     }
 
     // -- T9: outer history ring geometry (SPEC §5.1) -------------------------
@@ -1095,8 +1142,142 @@ mod tests {
         let r = 133.4;
         let outer_edge = CORE_OUTER_FRACTION * r;
         assert!(outer_edge + CORE_FRAME_STROKE / 2.0 < SPEED_INNER_FRACTION * r);
-        // …and the temp orbit (0.3r) stays clear of the band inner edge.
-        assert!(TEMP_RING_FRACTION * r < CORE_INNER_FRACTION * r);
+        // …and the temp orbit dots (0.3r ring + the scaled 2-unit dot
+        // radius) stay clear of the core band inner edge (0.4r).
+        let orbit_outer = TEMP_ORBIT_FRACTION * r + TEMP_DOT_RADIUS_VIEWBOX * r / VIEWBOX_RADIUS;
+        assert!(orbit_outer < CORE_INNER_FRACTION * r);
+    }
+
+    // -- T12: temp orbit geometry (SPEC §5.1) ---------------------------------
+
+    #[test]
+    fn temp_dots_are_twelve_slots_on_the_thirty_percent_ring() {
+        let r = 133.4;
+        let temps: Vec<Option<f32>> = (0..TEMP_SLOTS).map(|i| Some(50.0 + i as f32)).collect();
+        let dots = temp_dots(r, &temps);
+        assert_eq!(dots.len(), TEMP_SLOTS);
+
+        let step = std::f32::consts::TAU / TEMP_SLOTS as f32;
+        let dot_radius = TEMP_DOT_RADIUS_VIEWBOX * r / VIEWBOX_RADIUS;
+        for dot in &dots {
+            // Every dot rides the 0.3r mid-band ring (the v1 inverted-band
+            // midpoint) with the v1 2-unit radius scaled with the dial.
+            assert!((dot.radius - 0.3 * r).abs() < 1e-4);
+            assert!((dot.radius - TEMP_ORBIT_FRACTION * r).abs() < 1e-6);
+            assert!((dot.dot_radius - dot_radius).abs() < 1e-6);
+            assert!(dot.alpha > 0.0);
+        }
+
+        // Even 30° spacing; the newest sample sits at 12 o'clock and older
+        // dots trail counter-clockwise — the history-ring convention (T9).
+        for (i, dot) in dots.iter().enumerate() {
+            let age = TEMP_SLOTS - 1 - i;
+            let expected = -std::f32::consts::FRAC_PI_2 - age as f32 * step;
+            let diff = (dot.angle - expected).rem_euclid(std::f32::consts::TAU);
+            assert!(diff.min(std::f32::consts::TAU - diff) < 1e-3);
+        }
+        let newest = dots.last().unwrap();
+        assert!((newest.angle - -std::f32::consts::FRAC_PI_2).abs() < 1e-4);
+    }
+
+    #[test]
+    fn temp_gradient_is_white_below_80_and_hot_red_at_100() {
+        // v1 WHITE_RED_GRADIENT with MIN_TEMP_RED=80 / MAX_TEMP_RED=100 and
+        // per-channel floor (`getColorForPercentage` floors 127.5 → 127).
+        assert_eq!(temp_gradient_color(0.0), theme::PRIMARY);
+        assert_eq!(temp_gradient_color(79.9), theme::PRIMARY);
+        assert_eq!(temp_gradient_color(80.0), theme::PRIMARY);
+        assert_eq!(temp_gradient_color(90.0), Color32::from_rgb(255, 127, 127));
+        assert_eq!(temp_gradient_color(100.0), theme::TEMP_HOT);
+        // Out-of-range readings clamp; nonsensical ones degrade to white.
+        assert_eq!(temp_gradient_color(120.0), theme::TEMP_HOT);
+        assert_eq!(temp_gradient_color(f32::NAN), theme::PRIMARY);
+        assert_eq!(temp_gradient_color(f32::INFINITY), theme::PRIMARY);
+    }
+
+    #[test]
+    fn temp_dots_omit_unavailable_samples_entirely() {
+        // SPEC §5.1: "If TempReading::Unavailable, draw nothing (graceful
+        // absence, no placeholder dot)" — None slots emit no dot at all.
+        let none: Vec<Option<f32>> = vec![None; TEMP_SLOTS];
+        assert!(temp_dots(133.4, &none).is_empty());
+
+        // Mixed availability keeps only the available samples; the newest
+        // still sits at 12 o'clock (ages are measured within the window).
+        let mut mixed: Vec<Option<f32>> = (0..TEMP_SLOTS).map(|_| Some(60.0)).collect();
+        mixed[0] = None;
+        mixed[5] = None;
+        let dots = temp_dots(133.4, &mixed);
+        assert_eq!(dots.len(), TEMP_SLOTS - 2);
+        assert!(dots.iter().all(|d| d.color == theme::PRIMARY));
+        let newest = dots.last().unwrap();
+        assert!((newest.angle - -std::f32::consts::FRAC_PI_2).abs() < 1e-4);
+
+        // A non-finite reading is treated as unavailable, too.
+        let mut nan = vec![Some(60.0); 3];
+        nan[1] = Some(f32::NAN);
+        assert_eq!(temp_dots(133.4, &nan).len(), 2);
+    }
+
+    #[test]
+    fn temp_dots_handle_partial_and_overflow_windows() {
+        // Fewer than 12 buffered samples: the dots still sit on the 0.3r
+        // ring with the newest at 12 o'clock.
+        let partial = vec![Some(55.0), None, Some(85.0)];
+        let dots = temp_dots(133.4, &partial);
+        assert_eq!(dots.len(), 2);
+        assert!(dots.iter().all(|d| (d.radius - 0.3 * 133.4).abs() < 1e-4));
+        assert!((dots.last().unwrap().angle - -std::f32::consts::FRAC_PI_2).abs() < 1e-4);
+
+        // More readings than orbit slots: only the newest TEMP_SLOTS survive.
+        let mut overflow: Vec<Option<f32>> = (0..30).map(|i| Some(50.0 + i as f32)).collect();
+        overflow[29] = Some(100.0); // newest reading: hot
+        let dots = temp_dots(133.4, &overflow);
+        assert_eq!(dots.len(), TEMP_SLOTS);
+        assert_eq!(dots.last().unwrap().color, theme::TEMP_HOT);
+        // Oldest retained reading is sample 18 (68°C) — white.
+        assert_eq!(dots.first().unwrap().color, theme::PRIMARY);
+    }
+
+    #[test]
+    fn temp_fade_alpha_holds_half_an_orbit_then_ramps_down() {
+        // v1 flips shouldFade half an orbit after a dot's birth; the age
+        // ramp is the deterministic stand-in for the 5s `fadeOut`.
+        for age in 0..TEMP_FADE_KEEP {
+            assert_eq!(temp_fade_alpha(age), 1.0);
+        }
+        let mut prev = f32::MAX;
+        for age in 0..TEMP_SLOTS {
+            let alpha = temp_fade_alpha(age);
+            assert!(alpha <= prev + 1e-6);
+            assert!((0.0..=1.0).contains(&alpha));
+            prev = alpha;
+        }
+        // The oldest retained dot is nearly transparent (replaced at age 12).
+        assert!(temp_fade_alpha(TEMP_SLOTS - 1) < 0.25);
+    }
+
+    #[test]
+    fn preseeded_orbit_mixes_white_and_gradient_dots() {
+        // SPEC §6.2: the pre-seeded tail exercises both dot tiers — white
+        // dots (<80°C) and white→red gradient dots (80–100°C) in one orbit.
+        use ott_core::TelemetryProvider as _;
+        let mut mock = ott_core::MockTelemetryProvider::preseeded_60();
+        let mut history = CpuHistory::new();
+        for _ in 0..ott_core::mock_provider::PRESEED_SAMPLES {
+            let snapshot = mock.sample();
+            history.push(snapshot.cpu.overall, snapshot.cpu.temp);
+        }
+        let dots = temp_dots(133.4, &history.temps());
+        assert_eq!(dots.len(), TEMP_SLOTS);
+        assert!(
+            dots.iter().any(|d| d.color == theme::PRIMARY),
+            "orbit needs white dots below the 80°C gradient floor"
+        );
+        assert!(
+            dots.iter().any(|d| d.color != theme::PRIMARY),
+            "orbit needs at least one dot in the 80–100°C band"
+        );
     }
 
     #[test]

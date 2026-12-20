@@ -9,6 +9,8 @@
 //!
 //! Per T8, every snapshot run steps the app until both rolling history rings
 //! hold the full [`PRESEED_SAMPLES`]-sample pre-seed run (never near-empty).
+//! Per T12, the standard dashboard must also paint at least one
+//! `#FFFFFF→#FF0000` hot-range pixel inside the `0.3r` temp-orbit band.
 
 use std::sync::{Arc, Mutex};
 
@@ -299,4 +301,41 @@ fn dashboards_are_monochrome_no_pastel_accents() {
             "{name}: expected PRIMARY #FFFFFF foreground pixels, got {white}"
         );
     }
+}
+
+/// SPEC §6.3 pixel gate (T12): the pre-seeded mock's trailing temps sit in
+/// the 80–95°C band, so the `0.3r` temp-orbit band must contain at least one
+/// `#FFFFFF→#FF0000` hot-range pixel (red-dominant). The monochrome palette
+/// paints R=G=B everywhere else, so any red-dominant pixel inside the band
+/// can only come from a gradient temp dot.
+#[test]
+fn temp_orbit_band_contains_hot_gradient_pixels() {
+    let img = render_frame(None, [1440, 900]);
+
+    // Standard 1440×900 layout (SPEC §4.2): CPU rect x∈[45,345], y∈[25,325]
+    // → dial center (195,175); content side 276px → r = 276·145/300 ≈ 133.4.
+    // The temp dot ring rides 0.3r ≈ 40.0px out with the v1 2-viewBox-unit
+    // (≈1.84px) dot radius; +2px of antialiasing slack.
+    let center = (195.0f32, 175.0f32);
+    let r = 276.0 * 145.0 / 300.0;
+    let band_outer = 0.3 * r + 2.0 * r / 145.0 + 2.0;
+
+    let mut hot = 0usize;
+    for (x, y, pixel) in img.enumerate_pixels() {
+        let dx = x as f32 - center.0;
+        let dy = y as f32 - center.1;
+        if (dx * dx + dy * dy).sqrt() > band_outer {
+            continue;
+        }
+        // Hot-range pixel: red channel clearly dominates green/blue (the
+        // white→#FF0000 gradient; monochrome elsewhere has R=G=B).
+        let (rc, gc, bc) = (pixel.0[0] as i32, pixel.0[1] as i32, pixel.0[2] as i32);
+        if rc >= 150 && rc - gc.max(bc) >= 12 {
+            hot += 1;
+        }
+    }
+    assert!(
+        hot > 0,
+        "expected ≥1 #FFFFFF→#FF0000 hot temp-dot pixel in the 0.3r orbit band"
+    );
 }

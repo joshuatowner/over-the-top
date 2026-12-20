@@ -87,7 +87,7 @@ Complete **exactly ONE unchecked task per fresh-context iteration**, strictly in
   * **Self-Verification Gate:**
     * `cargo fmt --all -- --check && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace`
 
-- [ ] **T9: CPU Dial — Outer History Ring (`0.8r→r`)**
+- [x] **T9: CPU Dial — Outer History Ring (`0.8r→r`)**
   * In `crates/ott-ui/src/widgets/cpu.rs`, implement the outer history ring per `SPEC.md` §5.1: 60 radial bars (`#FFFFFF`, older samples faded) + 72-tick compass backdrop (`GUIDE_PRIMARY`/`GUIDE_SECONDARY`) + concentric guide circles. (Leave other CPU ring functions minimal/unchanged for T10–T14.)
   * Add a unit test verifying 60 history sectors, 72 compass ticks, and exact `0.8r→r` radii.
   * **Visual Self-Check:** Run `cargo test` to regenerate `dashboard_standard.png`, then open `refactor/poc/reference/cpu_dial.png` AND `refactor/poc/artifacts/dashboard_standard.png` with `view_file` (do NOT run Python/PIL crops). Confirm the outer history ring and compass ticks look sharp, monochrome, and unclipped.

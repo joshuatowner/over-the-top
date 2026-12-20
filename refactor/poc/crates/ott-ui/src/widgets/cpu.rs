@@ -1,21 +1,33 @@
-//! CPU widget (placeholder dial): a rolling 60-sample usage history ring,
-//! a speed arc, per-core radial arcs, a temperature ring, and a center
-//! `%` / `GHz` / `°C` readout, painted entirely with `epaint` shapes.
+//! CPU widget: the v1 concentric precision-instrument dial (`SPEC.md` §5.1).
+//!
+//! T9 lands the outer history ring: 60 usage-scaled radial bars on the
+//! `0.8r → r` band over a 72-tick compass backdrop with concentric guide
+//! circles. The inner rings (speed arc, per-core annulus, temp orbit, center
+//! readout) remain placeholders pending T10–T14, drawn at their final SPEC
+//! band fractions so nothing overlaps the new ring.
 //!
 //! Monochrome only (T7): foregrounds are `PRIMARY` white or gray guide
 //! tiers on the `#242424` canvas.
 
 use eframe::egui::accesskit;
-use eframe::egui::epaint::{CircleShape, PathShape, PathStroke};
+use eframe::egui::epaint::{PathShape, PathStroke};
 use eframe::egui::{self, Color32, FontId, Pos2, Rect, Stroke, Vec2};
 use ott_core::{RingBuffer, TempReading};
 
 use crate::{format, theme};
 
-/// Number of samples retained in the history ring.
+/// Number of samples retained in the history ring (and history bars, §5.1).
 pub const HISTORY_SAMPLES: usize = 60;
 /// Dots in the temp orbit (one per sample; the oldest is replaced).
 pub const TEMP_SLOTS: usize = 12;
+/// Radial graduation ticks behind the history ring (every 5°, §5.1).
+pub const COMPASS_TICKS: usize = 72;
+/// History samples kept at full opacity; older bars fade out (§5.1: bars
+/// older than the most recent 45 samples fade to transparent).
+pub const FADE_KEEP: usize = 45;
+/// History-ring band as fractions of the dial radius (`0.8r → r`, §5.1).
+pub const HISTORY_INNER_FRACTION: f32 = 0.8;
+pub const HISTORY_OUTER_FRACTION: f32 = 1.0;
 /// Placeholder speed-arc frequency mapping floor/ceiling (GHz).
 const FREQ_MIN_GHZ: f32 = 1.0;
 const FREQ_MAX_GHZ: f32 = 5.0;
@@ -24,6 +36,22 @@ const TEMP_MIN_C: f32 = 30.0;
 const TEMP_MAX_C: f32 = 100.0;
 /// Muted dash color for the `TempReading::Unavailable` state.
 const TEMP_MUTED: Color32 = Color32::from_rgb(0x55, 0x55, 0x55);
+/// v1 `anglePadding`: angular inset on each side of every history bar.
+const BAR_ANGLE_PADDING: f32 = 0.005;
+/// Arc samples per history-bar edge (keeps chord sagitta sub-pixel).
+const BAR_ARC_STEPS: usize = 4;
+/// v1 dial canvas: `viewBox 0 0 300 300` with `r = 145` (`cpu/graph/index.tsx`).
+const VIEWBOX: f32 = 300.0;
+const VIEWBOX_RADIUS: f32 = 145.0;
+/// v1 `Widget.getContentSize` inset (§4.2): the content box is the pixel
+/// rect minus 20px width / 24px height; the dial draws inside it, centered.
+const CONTENT_INSET: Vec2 = Vec2::new(20.0, 24.0);
+/// Placeholder inner-ring radii as fractions of `r` — the final SPEC §5.1
+/// band midpoints (contents land in T10–T14; fractions keep the placeholders
+/// clear of the T9 history ring).
+const SPEED_RING_FRACTION: f32 = 0.7;
+const CORE_RING_FRACTION: f32 = 0.5;
+const TEMP_RING_FRACTION: f32 = 0.3;
 
 /// Rolling CPU usage + temperature history for the dial widget.
 ///
@@ -83,14 +111,166 @@ pub fn paint(
     snapshot: &ott_core::CpuSnapshot,
     history: &CpuHistory,
 ) {
-    let center = rect.center();
-    let radius = (rect.width().min(rect.height()) * 0.5 - 10.0).max(12.0);
+    let dial = dial_geometry(rect);
+    let center = dial.center;
+    let radius = dial.radius;
 
+    // T9: outer history ring — 60 usage-scaled bars over the compass backdrop.
     paint_history_ring(painter, center, radius, &history.samples());
-    paint_speed_arc(painter, center, radius - 16.0, snapshot.avg_freq_ghz);
-    paint_core_arcs(painter, center, radius - 32.0, &snapshot.per_core);
-    paint_temp_ring(painter, center, radius - 44.0, snapshot.temp);
+    // Placeholder inner rings at their final §5.1 band midpoints (T10–T14
+    // refine the contents).
+    paint_speed_arc(
+        painter,
+        center,
+        radius * SPEED_RING_FRACTION,
+        snapshot.avg_freq_ghz,
+    );
+    paint_core_arcs(
+        painter,
+        center,
+        radius * CORE_RING_FRACTION,
+        &snapshot.per_core,
+    );
+    paint_temp_ring(painter, center, radius * TEMP_RING_FRACTION, snapshot.temp);
     paint_readout(ctx, painter, center, snapshot);
+}
+
+// ---------------------------------------------------------------------------
+// Dial geometry (pure, unit-testable — SPEC §4.2 / §5.1)
+// ---------------------------------------------------------------------------
+
+/// The dial canvas inside a widget rect: center and instrument radius `r`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct DialGeometry {
+    /// Dial center (the rect center — the §4.2 content inset is symmetric).
+    pub center: Pos2,
+    /// Instrument radius `r` in points (v1 `r = 145` in the 300px viewBox).
+    pub radius: f32,
+}
+
+/// Dial canvas geometry for a widget rect: the dial draws inside the §4.2
+/// content box (pixel rect − 20px width / −24px height), centered, scaled by
+/// the v1 `r = 145 / viewBox 300` ratio.
+fn dial_geometry(rect: Rect) -> DialGeometry {
+    let content = Rect::from_min_size(
+        rect.min + CONTENT_INSET * 0.5,
+        (rect.size() - CONTENT_INSET).max(Vec2::ZERO),
+    );
+    let side = content.width().min(content.height());
+    DialGeometry {
+        center: rect.center(),
+        radius: (side * VIEWBOX_RADIUS / VIEWBOX).max(12.0),
+    }
+}
+
+/// One history-bar sector: pure geometry so the ring is unit-testable
+/// without a GPU (SPEC §6.3 dial assertions).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct HistoryBar {
+    /// Sector angles (radians; 0 = 3 o'clock, clockwise on screen).
+    pub start: f32,
+    pub end: f32,
+    /// Band inner radius (`0.8r`) and the usage-scaled fill outer radius.
+    pub inner: f32,
+    pub fill_outer: f32,
+    /// Sample usage (0.0..=1.0) and fade alpha (1.0 while young).
+    pub usage: f32,
+    pub alpha: f32,
+}
+
+/// The history-bar sectors for `samples` (oldest → newest), one per sample.
+///
+/// Placement is deterministic for headless snapshots: the newest sample sits
+/// at 12 o'clock (`-π/2`) and older samples trail counter-clockwise — the v1
+/// write head advances clockwise, so the bar body trails behind it.
+pub fn history_bars(r: f32, samples: &[f32]) -> Vec<HistoryBar> {
+    let inner = HISTORY_INNER_FRACTION * r;
+    let band = (HISTORY_OUTER_FRACTION - HISTORY_INNER_FRACTION) * r;
+    let seg = std::f32::consts::TAU / HISTORY_SAMPLES as f32;
+    let n = samples.len();
+    (0..n)
+        .map(|i| {
+            let age = n - 1 - i;
+            let mid = -std::f32::consts::FRAC_PI_2 - age as f32 * seg;
+            let usage = samples[i].clamp(0.0, 1.0);
+            HistoryBar {
+                start: mid - seg * 0.5 + BAR_ANGLE_PADDING,
+                end: mid + seg * 0.5 - BAR_ANGLE_PADDING,
+                inner,
+                fill_outer: inner + band * usage,
+                usage,
+                alpha: fade_alpha(age),
+            }
+        })
+        .collect()
+}
+
+/// Fade alpha for a bar of `age` samples (0 = newest).
+///
+/// The most recent [`FADE_KEEP`] samples stay opaque; older bars ramp
+/// linearly to transparent across the remaining slots. v1 uses a 5s CSS
+/// `cpu-fade-out` transition; the age ramp keeps headless snapshots
+/// deterministic without a wall clock.
+pub fn fade_alpha(age: usize) -> f32 {
+    let keep = FADE_KEEP.min(HISTORY_SAMPLES);
+    if age < keep {
+        1.0
+    } else {
+        let span = HISTORY_SAMPLES.saturating_sub(keep).max(1) as f32;
+        ((HISTORY_SAMPLES.saturating_sub(age)) as f32 / span).clamp(0.0, 1.0)
+    }
+}
+
+/// One radial graduation tick of the compass backdrop.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct CompassTick {
+    /// Tick angle (radians; 0 = 3 o'clock, clockwise on screen).
+    pub angle: f32,
+    /// Inner/outer ends of the tick line (outer is always the band edge `r`).
+    pub inner: f32,
+    pub outer: f32,
+    /// Every 3rd tick is a longer, brighter major graduation.
+    pub major: bool,
+}
+
+/// The 72-tick compass backdrop (SPEC §5.1 / v1 `CpuHistoryGraphBackground`):
+/// a tick every 5°, every 3rd one a longer major tick starting at ¾ of the
+/// band (minor ticks at ⅞).
+pub fn compass_ticks(r: f32) -> Vec<CompassTick> {
+    let inner = HISTORY_INNER_FRACTION * r;
+    let band = r - inner;
+    let step = std::f32::consts::TAU / COMPASS_TICKS as f32;
+    (0..COMPASS_TICKS)
+        .map(|i| {
+            let major = i % 3 == 0;
+            let from_inner = if major { 0.75 } else { 0.875 };
+            CompassTick {
+                angle: step * i as f32,
+                inner: inner + band * from_inner,
+                outer: r,
+                major,
+            }
+        })
+        .collect()
+}
+
+/// Concentric guide circles of the history ring (SPEC §5.1): inner boundary,
+/// quarter- and half-band guides, outer boundary.
+pub fn history_guide_circles(r: f32) -> [(f32, Color32); 4] {
+    let inner = HISTORY_INNER_FRACTION * r;
+    let band = r - inner;
+    [
+        (inner, theme::CPU_DIVIDER),
+        (inner + band * 0.25, theme::GUIDE_SECONDARY),
+        (inner + band * 0.5, theme::GUIDE_SECONDARY),
+        (r, theme::GUIDE_PRIMARY),
+    ]
+}
+
+/// Point at `angle` (0 = 3 o'clock, clockwise on screen) and `radius` from
+/// `center`.
+fn radial(center: Pos2, angle: f32, radius: f32) -> Pos2 {
+    center + Vec2::new(angle.cos(), angle.sin()) * radius
 }
 
 /// Sample color: the v1 monochrome HUD paints every usage stroke in
@@ -99,41 +279,65 @@ fn usage_color(_fraction: f32) -> Color32 {
     theme::PRIMARY
 }
 
-/// Outer ring: each history sample is a short arc segment around the circle,
-/// colored by usage. Newest sample ends at 12 o'clock.
+/// Outer history ring (SPEC §5.1): the 72-tick compass backdrop with its
+/// concentric guide circles first, then the 60 usage-scaled annulus-sector
+/// bars on top — v1 draws `CpuHistoryGraphBackground` before
+/// `CpuHistoryGraphBars`, so the backdrop sits behind the bars.
 fn paint_history_ring(painter: &egui::Painter, center: Pos2, radius: f32, samples: &[f32]) {
-    let n = HISTORY_SAMPLES as f32;
-    if samples.is_empty() {
-        // Empty track so the widget still reads as a ring.
-        painter.add(CircleShape {
-            center,
-            radius,
-            fill: Color32::TRANSPARENT,
-            stroke: Stroke::new(8.0, Color32::from_rgb(0x33, 0x33, 0x33)),
-        });
-        return;
+    // Compass backdrop: a radial graduation every 5°, every 3rd one a longer
+    // major tick (1px SVG-default strokes, v1 SCSS).
+    for tick in compass_ticks(radius) {
+        let color = if tick.major {
+            theme::GUIDE_PRIMARY
+        } else {
+            theme::GUIDE_SECONDARY
+        };
+        painter.line_segment(
+            [
+                radial(center, tick.angle, tick.inner),
+                radial(center, tick.angle, tick.outer),
+            ],
+            Stroke::new(1.0, color),
+        );
     }
 
-    let seg = std::f32::consts::TAU / n;
-    let gap = seg * 0.25;
-    let m = samples.len() as f32;
-    for (i, sample) in samples.iter().enumerate() {
-        // Position from the right so the newest (last) sample sits at the top.
-        let offset_from_newest = m - 1.0 - i as f32;
-        let mid = -std::f32::consts::FRAC_PI_2 + offset_from_newest * seg;
-        let a0 = mid - seg * 0.5 + gap * 0.5;
-        let a1 = mid + seg * 0.5 - gap * 0.5;
+    // Concentric guides: inner/outer boundary circles plus the quarter- and
+    // half-band guides of the ring.
+    for (guide_radius, color) in history_guide_circles(radius) {
+        painter.circle_stroke(center, guide_radius, Stroke::new(1.0, color));
+    }
 
-        let color = usage_color(*sample);
-        // Fill fraction is encoded in opacity so low usage looks subtle.
-        let alpha = (0.35 + 0.65 * *sample).clamp(0.0, 1.0);
-        let colored = color.gamma_multiply(alpha);
-
-        painter.add(PathShape::line(
-            arc_points(center, radius, a0, a1),
-            PathStroke::new(8.0, colored),
+    // History bars: one annulus sector per sample, filled outward by usage,
+    // white with older samples faded (v1 `.cpu-history-bar` + `cpu-fade-out`).
+    for bar in history_bars(radius, samples) {
+        if bar.fill_outer <= bar.inner {
+            continue; // Zero-usage sample: nothing to paint.
+        }
+        let color = theme::PRIMARY.gamma_multiply(bar.alpha);
+        painter.add(PathShape::convex_polygon(
+            annulus_sector_points(center, &bar),
+            color,
+            PathStroke::NONE,
         ));
     }
+}
+
+/// Closed polygon of one history-bar annulus sector: the inner arc
+/// (`start → end`), a radial jump, then the outer arc (`end → start`); the
+/// starting radial edge closes it. The arcs make the polygon very slightly
+/// concave, but the deviation is sub-pixel at bar scale (~0.01px at r=145),
+/// so epaint's convex fan tessellation is visually exact.
+fn annulus_sector_points(center: Pos2, bar: &HistoryBar) -> Vec<Pos2> {
+    let mut points = Vec::with_capacity(2 * (BAR_ARC_STEPS + 1));
+    for i in 0..=BAR_ARC_STEPS {
+        let angle = bar.start + (bar.end - bar.start) * (i as f32 / BAR_ARC_STEPS as f32);
+        points.push(radial(center, angle, bar.inner));
+    }
+    for i in (0..=BAR_ARC_STEPS).rev() {
+        let angle = bar.start + (bar.end - bar.start) * (i as f32 / BAR_ARC_STEPS as f32);
+        points.push(radial(center, angle, bar.fill_outer));
+    }
+    points
 }
 
 /// Speed arc: maps the average frequency into `FREQ_MIN_GHZ..=FREQ_MAX_GHZ`.
@@ -356,5 +560,122 @@ mod tests {
         assert!(pts[0].y.abs() < 1e-3);
         assert!(pts.last().unwrap().x.abs() < 1e-3);
         assert!((pts.last().unwrap().y - 10.0).abs() < 1e-3);
+    }
+
+    // -- T9: outer history ring geometry (SPEC §5.1) -------------------------
+
+    #[test]
+    fn history_bars_are_sixty_sectors_on_the_eighty_percent_band() {
+        let r = 100.0;
+        let samples = vec![0.5; HISTORY_SAMPLES];
+        let bars = history_bars(r, &samples);
+        assert_eq!(bars.len(), HISTORY_SAMPLES);
+
+        let seg = std::f32::consts::TAU / HISTORY_SAMPLES as f32;
+        for bar in &bars {
+            // Exact 0.8r → r band: inner edge at 0.8r, fill never exceeds r.
+            assert!((bar.inner - 0.8 * r).abs() < 1e-4);
+            assert!(bar.fill_outer >= bar.inner - 1e-4);
+            assert!(bar.fill_outer <= r + 1e-4);
+            // 50% usage fills half the band outward from the inner edge.
+            assert!((bar.fill_outer - (0.8 * r + 0.2 * r * 0.5)).abs() < 1e-4);
+            // Each sector spans 2π/60 minus the 0.005 rad padding per side.
+            let span = bar.end - bar.start;
+            assert!((span - (seg - 2.0 * BAR_ANGLE_PADDING)).abs() < 1e-4);
+        }
+
+        // Newest sample sits at 12 o'clock; older bars trail counter-clockwise.
+        let newest = bars.last().unwrap();
+        let mid = (newest.start + newest.end) * 0.5;
+        assert!((mid - -std::f32::consts::FRAC_PI_2).abs() < 1e-4);
+        let oldest = &bars[0];
+        let oldest_mid = (oldest.start + oldest.end) * 0.5;
+        let expected_oldest = -std::f32::consts::FRAC_PI_2 - (HISTORY_SAMPLES as f32 - 1.0) * seg;
+        // Compare modulo 2π (the ring wraps).
+        let diff = (oldest_mid - expected_oldest).rem_euclid(std::f32::consts::TAU);
+        assert!(diff.min(std::f32::consts::TAU - diff) < 1e-3);
+    }
+
+    #[test]
+    fn compass_backdrop_has_seventy_two_ticks_with_major_graduations() {
+        let r = 100.0;
+        let ticks = compass_ticks(r);
+        assert_eq!(ticks.len(), COMPASS_TICKS);
+        assert_eq!(ticks.iter().filter(|t| t.major).count(), 24);
+
+        let inner = HISTORY_INNER_FRACTION * r;
+        let band = r - inner;
+        let step = std::f32::consts::TAU / COMPASS_TICKS as f32;
+        for (i, tick) in ticks.iter().enumerate() {
+            assert_eq!(tick.major, i % 3 == 0);
+            // Ticks run from their inner end out to the band edge r.
+            assert!((tick.outer - r).abs() < 1e-4);
+            // Majors start at ¾ of the band, minors at ⅞ (v1 background.tsx).
+            let expected_inner = inner + band * if i % 3 == 0 { 0.75 } else { 0.875 };
+            assert!((tick.inner - expected_inner).abs() < 1e-4);
+            // One tick every 5°, starting at 3 o'clock.
+            assert!((tick.angle - step * i as f32).abs() < 1e-4);
+        }
+    }
+
+    #[test]
+    fn history_guide_circles_match_spec_radii_and_colors() {
+        let r = 100.0;
+        let inner = HISTORY_INNER_FRACTION * r;
+        let band = r - inner;
+        let expected = [
+            (inner, theme::CPU_DIVIDER),
+            (inner + band * 0.25, theme::GUIDE_SECONDARY),
+            (inner + band * 0.5, theme::GUIDE_SECONDARY),
+            (r, theme::GUIDE_PRIMARY),
+        ];
+        let circles = history_guide_circles(r);
+        assert_eq!(circles.len(), expected.len());
+        for (got, want) in circles.iter().zip(expected) {
+            assert!((got.0 - want.0).abs() < 1e-4);
+            assert_eq!(got.1, want.1);
+        }
+    }
+
+    #[test]
+    fn fade_alpha_keeps_recent_samples_opaque_and_fades_older_ones() {
+        assert_eq!(fade_alpha(0), 1.0);
+        assert_eq!(fade_alpha(FADE_KEEP - 1), 1.0);
+        // The fade starts exactly at the first over-age sample and ramps to
+        // (nearly) transparent at the oldest slot, monotonically with age.
+        assert!((fade_alpha(FADE_KEEP) - 1.0).abs() < 1e-6);
+        let mut prev = f32::MAX;
+        for age in 0..HISTORY_SAMPLES {
+            let alpha = fade_alpha(age);
+            assert!(alpha <= prev + 1e-6);
+            assert!((0.0..=1.0).contains(&alpha));
+            prev = alpha;
+        }
+        assert!(fade_alpha(HISTORY_SAMPLES - 1) < 0.1);
+    }
+
+    #[test]
+    fn annulus_sector_points_stay_within_the_bar_band() {
+        let center = egui::pos2(10.0, 20.0);
+        let bar = history_bars(100.0, &[0.5])[0];
+        let points = annulus_sector_points(center, &bar);
+        assert_eq!(points.len(), 2 * (BAR_ARC_STEPS + 1));
+        for p in &points {
+            let d = *p - center;
+            let dist = (d.x * d.x + d.y * d.y).sqrt();
+            assert!(dist >= bar.inner - 1e-3);
+            assert!(dist <= bar.fill_outer + 1e-3);
+        }
+    }
+
+    #[test]
+    fn dial_geometry_applies_the_content_inset() {
+        // 300×300 widget rect → 280×276 content box (§4.2 inset) → the v1
+        // r=145/300 viewBox ratio scaled to the content side.
+        let rect = Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(300.0, 300.0));
+        let dial = dial_geometry(rect);
+        assert!((dial.center.x - 150.0).abs() < 1e-4);
+        assert!((dial.center.y - 150.0).abs() < 1e-4);
+        assert!((dial.radius - 145.0 * 276.0 / 300.0).abs() < 1e-3);
     }
 }

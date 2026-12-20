@@ -112,3 +112,24 @@ fn sysinfo_network_smoke() {
         snap.up_bytes_per_sec
     );
 }
+
+/// T29 smoke: real partition sampling never panics and every row is
+/// internally consistent (usage ≤ capacity, percent in 0..=100, sorted by
+/// capacity desc).
+#[test]
+fn sysinfo_disks_smoke() {
+    let mut provider = SysinfoProvider::new();
+    let rows = provider.sample_disks();
+    let mut prev_capacity = u64::MAX;
+    for row in &rows {
+        assert!(row.usage <= row.capacity, "{} usage > capacity", row.label);
+        assert!(
+            (0.0..=100.0).contains(&row.usage_percent),
+            "{} percent {}",
+            row.label,
+            row.usage_percent
+        );
+        assert!(row.capacity <= prev_capacity, "rows must be capacity-desc");
+        prev_capacity = row.capacity;
+    }
+}

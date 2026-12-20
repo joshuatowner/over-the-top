@@ -5,7 +5,10 @@
 //! `--demo` mode samples a mock provider synchronously and animates on a
 //! timed repaint; headless tests keep explicit deterministic stepping.
 
+mod cadence;
 mod probes;
+
+pub use cadence::UpdateCadence;
 
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
@@ -96,49 +99,6 @@ impl Drop for TelemetryPoller {
     }
 }
 
-/// Per-subsystem refresh cadence (T19): a subsystem (here, the memory block
-/// matrix) updates on its own calmer interval than the main telemetry stream,
-/// so memory never churns on every 1s poll. Time is injected as elapsed
-/// milliseconds by the caller, keeping the gate fully deterministic under
-/// test (no wall-clock dependency inside this type).
-#[derive(Debug, Clone)]
-pub struct UpdateCadence {
-    interval: Duration,
-    last_update_ms: Option<u64>,
-}
-
-impl UpdateCadence {
-    /// A cadence that refreshes at most once per `interval`.
-    pub fn new(interval: Duration) -> Self {
-        Self {
-            interval,
-            last_update_ms: None,
-        }
-    }
-
-    /// Refresh interval of this gate.
-    pub fn interval(&self) -> Duration {
-        self.interval
-    }
-
-    /// `true` (and stamps `now_ms`) when at least `interval` has elapsed
-    /// since the last update; the very first call always fires so the
-    /// subsystem renders immediately at startup.
-    pub fn due(&mut self, now_ms: u64) -> bool {
-        match self.last_update_ms {
-            None => {
-                self.last_update_ms = Some(now_ms);
-                true
-            }
-            Some(last) if now_ms.saturating_sub(last) >= self.interval.as_millis() as u64 => {
-                self.last_update_ms = Some(now_ms);
-                true
-            }
-            Some(_) => false,
-        }
-    }
-}
-
 /// The Over-the-Top dashboard application.
 pub struct OverTheTopApp {
     /// Loaded user config (`Config::load_default()` at startup). Drives the
@@ -181,6 +141,10 @@ pub struct OverTheTopApp {
     network: widgets::network::NetworkState,
     /// T27: live-mode network sampling cadence (v1 2s `bandwidthUpdateInterval`).
     network_cadence: UpdateCadence,
+    /// T29: partition list for the disk widget (providers filter + sort).
+    disk_partitions: Vec<ott_core::PartitionInfo>,
+    /// T29: live-mode disk sampling cadence (calm 5s; v1 loads once on mount).
+    disk_cadence: UpdateCadence,
     /// T28: hexagon status-badge state (ping/web probe outcomes).
     net_status: widgets::net_status::NetStatusState,
     /// T28: probe source feeding the badges (mock in direct, thread in live).
@@ -260,6 +224,10 @@ impl OverTheTopApp {
             network_cadence: UpdateCadence::new(Duration::from_millis(
                 widgets::network::POLL_INTERVAL_MS,
             )),
+            disk_partitions: Vec::new(),
+            disk_cadence: UpdateCadence::new(Duration::from_millis(
+                widgets::disk::POLL_INTERVAL_MS,
+            )),
             started: Instant::now(),
             config,
             provider,
@@ -313,6 +281,15 @@ impl OverTheTopApp {
                     }
                 }
             }
+            // T29: partition list on the same calm cadence + never-block contract.
+            if self
+                .disk_cadence
+                .due(self.started.elapsed().as_millis() as u64)
+            {
+                if let Ok(mut provider) = self.provider.try_lock() {
+                    self.disk_partitions = provider.sample_disks();
+                }
+            }
             snapshot
         } else {
             // Direct mode: synchronous sample; each frame is a new snapshot.
@@ -324,6 +301,7 @@ impl OverTheTopApp {
                 if let Some(net) = provider.sample_network() {
                     self.network.push(&net, self.anim_now_ms());
                 }
+                self.disk_partitions = provider.sample_disks();
                 snapshot
             };
             self.push_history(&snapshot);
@@ -485,9 +463,19 @@ impl eframe::App for OverTheTopApp {
                     let st = &mut self.net_status;
                     widgets::net_status::paint(ui.ctx(), &painter, *rect, st, now_ms);
                 }
-                // T21 reserves these lattice rects; their widgets land in
-                // later phases and must not paint placeholder content yet.
-                layout::Panel::Disk | layout::Panel::Gpu => {}
+                layout::Panel::Disk => {
+                    // T29: interactive partition list — needs a real child ui
+                    // (scroll area + hover), not a painter-at.
+                    let mut child = egui::Ui::new(
+                        ui.ctx().clone(),
+                        egui::Id::unique("disk_panel"),
+                        egui::UiBuilder::new().max_rect(*rect),
+                    );
+                    widgets::disk::paint(&mut child, &self.disk_partitions);
+                }
+                // T21 reserves this lattice rect; the GPU widget lands in a
+                // later phase and must not paint placeholder content yet.
+                layout::Panel::Gpu => {}
             }
         }
     }

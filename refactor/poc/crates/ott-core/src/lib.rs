@@ -4,6 +4,7 @@
 //! `eframe`, or any other UI crate.
 
 pub mod config;
+pub mod disk;
 pub mod mock_provider;
 pub mod network;
 pub mod probes;
@@ -12,7 +13,8 @@ pub mod sysinfo_provider;
 pub mod telemetry;
 
 pub use config::Config;
-pub use mock_provider::{mock_process_rows, MockTelemetryProvider};
+pub use disk::{build_partitions, PartitionInfo, RawPartition};
+pub use mock_provider::{mock_disk_partitions, mock_process_rows, MockTelemetryProvider};
 pub use network::{resolve_default_interface, NetworkRateTracker, NetworkSnapshot};
 pub use probes::{
     HttpProbe, MockHttpProbe, MockPingProbe, PingProbe, PingResult, ReqwestHttpProbe,
@@ -43,6 +45,12 @@ pub trait TelemetryProvider: Send {
     fn sample_network(&mut self) -> Option<NetworkSnapshot> {
         None
     }
+
+    /// T29: filtered + sorted partition list for the disk widget.
+    /// Default: no disk telemetry.
+    fn sample_disks(&mut self) -> Vec<PartitionInfo> {
+        Vec::new()
+    }
 }
 
 impl TelemetryProvider for SysinfoProvider {
@@ -57,6 +65,10 @@ impl TelemetryProvider for SysinfoProvider {
     fn sample_network(&mut self) -> Option<NetworkSnapshot> {
         sysinfo_provider::SysinfoProvider::sample_network(self)
     }
+
+    fn sample_disks(&mut self) -> Vec<PartitionInfo> {
+        sysinfo_provider::SysinfoProvider::sample_disks(self)
+    }
 }
 
 impl TelemetryProvider for MockTelemetryProvider {
@@ -70,5 +82,9 @@ impl TelemetryProvider for MockTelemetryProvider {
 
     fn sample_network(&mut self) -> Option<NetworkSnapshot> {
         mock_provider::MockTelemetryProvider::sample_network(self)
+    }
+
+    fn sample_disks(&mut self) -> Vec<PartitionInfo> {
+        mock_provider::mock_disk_partitions()
     }
 }

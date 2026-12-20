@@ -275,5 +275,35 @@ pub fn mock_process_rows() -> Vec<ProcessInstance> {
     ]
 }
 
+/// T29: deterministic mock partition table (fixed — byte-stable output).
+///
+/// Mirrors the v1 reference dashboard (`reference/disk_list.png`): `sdb2`
+/// fuseblk at 93.9% / 1.8 TB and `nvme0n1p6` ext4 at 64.1% / 745.6 GB, plus a
+/// no-fs-type zero-usage row that the v1 `fsType || usage` filter drops.
+/// Listed nvme-first so [`build_partitions`](crate::build_partitions)'
+/// capacity-desc sort is exercised end-to-end.
+pub fn mock_disk_partitions() -> Vec<crate::PartitionInfo> {
+    crate::disk::build_partitions(vec![
+        crate::RawPartition {
+            name: "/dev/nvme0n1p6".to_string(),
+            fs_type: "ext4".to_string(),
+            capacity: 800_581_903_974,
+            available: 287_408_903_527,
+        },
+        crate::RawPartition {
+            name: "/dev/sdb2".to_string(),
+            fs_type: "fuseblk".to_string(),
+            capacity: 2_000_000_000_000,
+            available: 122_000_000_000,
+        },
+        crate::RawPartition {
+            name: "/dev/sr0".to_string(),
+            fs_type: String::new(),
+            capacity: 0,
+            available: 0,
+        },
+    ])
+}
+
 #[cfg(test)]
 mod tests;

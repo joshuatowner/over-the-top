@@ -10,10 +10,11 @@ use std::fs;
 use std::time::{Duration, Instant};
 
 use sysinfo::{
-    CpuRefreshKind, MemoryRefreshKind, Networks, ProcessRefreshKind, ProcessesToUpdate,
+    CpuRefreshKind, Disks, MemoryRefreshKind, Networks, ProcessRefreshKind, ProcessesToUpdate,
     RefreshKind, System, UpdateKind,
 };
 
+use crate::disk::{build_partitions, PartitionInfo, RawPartition};
 use crate::network::{resolve_default_interface, NetworkRateTracker, NetworkSnapshot};
 use crate::process::{reduce_by_name, ProcessGroup, ProcessInstance};
 use crate::telemetry::{CpuSnapshot, MemorySnapshot, SystemSnapshot, TempReading};
@@ -35,6 +36,8 @@ pub struct SysinfoProvider {
     networks: Result<Networks, sysinfo::Error>,
     /// T26: rolling tx/rx rate tracker over [`Self::networks`] totals.
     net_tracker: NetworkRateTracker,
+    /// T29: mounted-filesystem list for partition sampling.
+    disks: Result<Disks, sysinfo::Error>,
 }
 
 impl SysinfoProvider {
@@ -59,6 +62,7 @@ impl SysinfoProvider {
             process_groups: Vec::new(),
             networks: Networks::new_with_refreshed_list(),
             net_tracker: NetworkRateTracker::default(),
+            disks: Disks::new_with_refreshed_list(),
         }
     }
 
@@ -189,6 +193,27 @@ impl SysinfoProvider {
             data.total_received(),
             data.total_transmitted(),
         )
+    }
+
+    /// T29: filtered + sorted partition list (v1 `partitionInfo` + the
+    /// `diskRows.tsx` pipeline). sysinfo's Linux mount parsing already drops
+    /// pseudo-mounts (`/sys`, `/proc`, `/run`, sunrpc), the v1 `rw` filter's
+    /// job; returns empty when the disk list cannot be read.
+    pub fn sample_disks(&mut self) -> Vec<PartitionInfo> {
+        let Some(disks) = self.disks.as_mut().ok() else {
+            return Vec::new();
+        };
+        disks.refresh(true);
+        let raw: Vec<RawPartition> = disks
+            .iter()
+            .map(|d| RawPartition {
+                name: d.name().to_string_lossy().into_owned(),
+                fs_type: d.file_system().to_string_lossy().into_owned(),
+                capacity: d.total_space(),
+                available: d.available_space(),
+            })
+            .collect();
+        build_partitions(raw)
     }
 }
 

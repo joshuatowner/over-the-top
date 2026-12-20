@@ -70,6 +70,31 @@ pub fn format_percent(fraction: f32) -> String {
     format!("{:.0}%", (fraction * 100.0).clamp(0.0, 100.0))
 }
 
+/// Format a byte count with v1 `disk/list/entry.tsx` `formatBytes`: 1024-based
+/// decimal-named units capped at TB, one decimal with the trailing zero
+/// stripped (`parseFloat(toFixed(1))`): e.g. `1.8 TB`, `745.6 GB`, `1 KB`.
+pub fn format_disk_bytes(bytes: u64) -> String {
+    if bytes == 0 {
+        return "0 B".to_owned();
+    }
+    const UNITS: [&str; 5] = ["B", "KB", "MB", "GB", "TB"];
+    let mut value = bytes as f64;
+    let mut unit = 0;
+    while value >= 1024.0 && unit + 1 < UNITS.len() {
+        value /= 1024.0;
+        unit += 1;
+    }
+    let s = format!("{value:.1}");
+    let s = s.trim_end_matches('0').trim_end_matches('.');
+    format!("{s} {}", UNITS[unit])
+}
+
+/// Format a 0..=100 disk usage percent with one decimal (v1
+/// `usagePercent.toFixed(1)}%`), e.g. `93.9%`.
+pub fn format_disk_percent(pct: f32) -> String {
+    format!("{:.1}%", pct.clamp(0.0, 100.0))
+}
+
 /// Format a frequency in GHz, or `—` when unavailable.
 pub fn format_ghz(ghz: Option<f32>) -> String {
     match ghz {
@@ -140,6 +165,29 @@ mod tests {
         assert_eq!(format_rate(1.5e6), "1.5 MB");
         assert_eq!(format_rate(6.4e6), "6.4 MB");
         assert_eq!(format_rate(2e9), "2 GB");
+    }
+
+    #[test]
+    fn disk_bytes_use_one_decimal_capped_at_tb() {
+        // v1 `disk/list/entry.tsx` formatBytes (k=1024, toFixed(1), zeros
+        // stripped) — the reference `disk_list.png` values.
+        assert_eq!(format_disk_bytes(0), "0 B");
+        assert_eq!(format_disk_bytes(512), "512 B");
+        assert_eq!(format_disk_bytes(1024), "1 KB");
+        assert_eq!(format_disk_bytes(1536), "1.5 KB");
+        assert_eq!(format_disk_bytes(1024 * 1024), "1 MB");
+        assert_eq!(format_disk_bytes(2_000_000_000_000), "1.8 TB");
+        assert_eq!(format_disk_bytes(800_581_903_974), "745.6 GB");
+        // TB is the cap: values above it keep the TB unit.
+        assert_eq!(format_disk_bytes(5 * 1024u64.pow(4)), "5 TB");
+    }
+
+    #[test]
+    fn disk_percent_keeps_one_decimal() {
+        assert_eq!(format_disk_percent(93.9), "93.9%");
+        assert_eq!(format_disk_percent(64.06), "64.1%");
+        assert_eq!(format_disk_percent(100.0), "100.0%");
+        assert_eq!(format_disk_percent(150.0), "100.0%");
     }
 
     #[test]

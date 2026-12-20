@@ -664,3 +664,71 @@ fn temp_orbit_band_contains_hot_gradient_pixels() {
         "expected ≥1 #FFFFFF→#FF0000 hot temp-dot pixel in the 0.3r orbit band"
     );
 }
+
+/// T29: the disk list legend (`DISK` / `USAGE` / `CAPACITY` / `TYPE`) and the
+/// mock partition rows (v1 reference `disk_list.png` values) must appear as
+/// `accesskit` label nodes (painter text never reaches the tree on its own —
+/// T4 API note).
+#[test]
+fn disk_semantic_text_present() {
+    // No `.wgpu()`: this test only inspects the accesskit tree and never
+    // calls `render()`, so the lazy renderer never creates a GPU device.
+    let mut harness = Harness::builder()
+        .with_size(egui::Vec2::new(1440.0, 900.0))
+        .with_pixels_per_point(1.0)
+        .build_eframe(|cc| OverTheTopApp::with_direct_provider(cc, provider()));
+
+    while harness.state().cpu_history_len() < PRESEED_SAMPLES {
+        harness.step();
+    }
+
+    let mut found = Vec::new();
+    collect_texts(&harness.root(), &mut found);
+    for expected in [
+        "DISK",
+        "USAGE",
+        "CAPACITY",
+        "TYPE",
+        "sdb2",
+        "nvme0n1p6",
+        "fuseblk",
+        "ext4",
+        "93.9%",
+        "1.8 TB",
+        "64.1%",
+        "745.6 GB",
+    ] {
+        assert!(
+            found.iter().any(|t| t == expected),
+            "missing disk label {expected:?}, got: {found:?}"
+        );
+    }
+}
+
+/// T29 pixel probe: the `#AAA` legend rule must separate the disk header from
+/// the partition rows inside the standard-layout disk rect.
+#[test]
+fn disk_legend_rule_pixel_probe() {
+    let img = render_frame(None, [1440, 900]);
+
+    let layout = ott_ui::layout::Layout::compute(egui::Vec2::new(1440.0, 900.0));
+    let rect = layout
+        .rect(ott_ui::layout::Panel::Disk)
+        .expect("disk rect at 1440x900");
+    let rule_y = (rect.min.y + ott_ui::widgets::disk::LEGEND_HEIGHT - 1.0) as u32;
+    let near =
+        |p: &image::Rgb<u8>, t: [u8; 3], tol: u8| (0..3).all(|c| p.0[c].abs_diff(t[c]) <= tol);
+    let rule_hits = img
+        .enumerate_pixels()
+        .filter(|(x, y, p)| {
+            *y == rule_y
+                && *x as f32 >= rect.min.x + 12.0
+                && *x as f32 <= rect.max.x - 12.0
+                && near(p, [170, 170, 170], 2)
+        })
+        .count();
+    assert!(
+        rule_hits > 100,
+        "expected the #AAA disk legend rule at y={rule_y}, got {rule_hits}px"
+    );
+}

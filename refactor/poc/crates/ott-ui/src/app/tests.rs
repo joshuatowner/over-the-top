@@ -246,3 +246,24 @@ fn live_mode_gates_repaints_on_active_animations() {
         "a fresh sample must keep the dial animating (fade + ease windows)"
     );
 }
+
+/// T29: direct mode samples the partition list synchronously every frame,
+/// so the disk widget renders the deterministic mock table immediately.
+#[test]
+fn direct_mode_populates_disk_partitions() {
+    let provider: ProviderHandle =
+        Arc::new(Mutex::new(Box::new(ott_core::MockTelemetryProvider::new())));
+    let mut app = OverTheTopApp::assemble(
+        provider,
+        None,
+        ott_core::Config::default(),
+        probes::ProbeSource::direct(),
+    );
+    app.take_frame_snapshot();
+    let labels: Vec<&str> = app
+        .disk_partitions
+        .iter()
+        .map(|p| p.label.as_str())
+        .collect();
+    assert_eq!(labels, ["sdb2", "nvme0n1p6"]);
+}

@@ -226,3 +226,20 @@ fn mock_network_rates_are_deterministic_and_positive() {
         prev = Some(snap);
     }
 }
+
+/// T29: the mock partition table is deterministic, sorted capacity-desc
+/// (sdb2 before nvme), mirrors the v1 reference values, and drops the
+/// no-fs-type zero-usage row.
+#[test]
+fn mock_disk_partitions_match_reference() {
+    let rows = mock_disk_partitions();
+    let labels: Vec<&str> = rows.iter().map(|p| p.label.as_str()).collect();
+    assert_eq!(labels, ["sdb2", "nvme0n1p6"]);
+    assert_eq!(rows[0].fs_type, "fuseblk");
+    assert_eq!(rows[1].fs_type, "ext4");
+    assert!((rows[0].usage_percent - 93.9).abs() < 0.05);
+    assert!((rows[1].usage_percent - 64.1).abs() < 0.05);
+    assert_eq!(rows[0].capacity, 2_000_000_000_000);
+    // Deterministic across calls (fixed table, no frame state).
+    assert_eq!(rows, mock_disk_partitions());
+}

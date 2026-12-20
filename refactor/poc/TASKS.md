@@ -242,7 +242,7 @@ Complete **exactly ONE unchecked task per fresh-context iteration**, strictly in
 
 ## Phase 4 — Disk (List + Phased Voronoi) & GPU
 
-- [ ] **T29: `ott-core` Disk Telemetry, Decimal Formatter & Partition List Widget**
+- [x] **T29: `ott-core` Disk Telemetry, Decimal Formatter & Partition List Widget**
   * Add `sysinfo` partition filter/sort in `ott-core` (mock + real), 1-decimal TB-max formatter in `format.rs`, and the `DISK / USAGE / CAPACITY / TYPE` list widget.
   * Add filter/sort/format unit tests + semantic text assertions + VLM check vs. `refactor/poc/reference/disk_list.png`.
   * **Self-Verification Gate:**
@@ -293,5 +293,17 @@ Complete **exactly ONE unchecked task per fresh-context iteration**, strictly in
 
 - [ ] **T37: Trim Redundant Comments Across `refactor/poc/crates/`**
   * Review the heaviest-commented files (`anim.rs`, `app.rs`, `theme.rs`, `memory.rs`, and the split `widgets/cpu/*.rs` files) and condense repetitive doc/inline comments down to concise 1–2 line notes that state non-obvious `why` and v1 source references **once** (no behavior or logic changes).
+  * **Self-Verification Gate:**
+    * `./scripts/check_file_len.sh && cargo fmt --all -- --check && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace`
+
+- [ ] **T38: Verify All Live Metrics Against Authoritative OS Sources**
+  * Write a quick verification report (saved to `refactor/poc/METRICS_AUDIT.md`) comparing live `SysinfoProvider` readings (and rendered UI labels in a fresh live capture) against authoritative Linux tools on this machine:
+    * **CPU** overall %, per-core %, avg GHz, and package temp vs. `/proc/stat`, `/proc/cpuinfo` (or `lscpu`), and `sensors` / `/sys/class/hwmon`.
+    * **Memory & Swap** total, active, used, available, swap vs. `free -b` and `/proc/meminfo`.
+    * **Processes** top-10 grouped CPU % and RSS memory vs. `ps -eo comm,pcpu,rss` (check unit conversion, grouping sums, and scaling).
+    * **Network** interface name, tx/rx rates, ping ms, and HTTP status/latency vs. `/proc/net/dev`, `ping -c 2`, and `curl -w`.
+    * **Disk** partitions, used/total capacity (decimal vs. binary units!), and filesystem type vs. `df -B1 -T`.
+    * **GPU** (if enabled/available) vs. `nvidia-smi`.
+  * Fix any real unit/scaling/formula bug found (or document clearly if only sampling-window skew), then re-run all gates.
   * **Self-Verification Gate:**
     * `./scripts/check_file_len.sh && cargo fmt --all -- --check && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace`

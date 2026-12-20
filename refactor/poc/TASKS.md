@@ -173,7 +173,7 @@ Complete **exactly ONE unchecked task per fresh-context iteration**, strictly in
   * **Self-Verification Gate:**
     * `cargo fmt --all -- --check && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace`
 
-- [ ] **T20: Live Interpolation, Easing & Fade-Out Primitives (`ott-ui/src/anim.rs`)**
+- [x] **T20: Live Interpolation, Easing & Fade-Out Primitives (`ott-ui/src/anim.rs`)**
   * Implement pure, deterministic time-based animation helpers mirroring v1:
     * `LinearInterpolator`: tracks `(old_val, old_t) → (new_val, new_t)` and returns lagged linear interpolation (`now - period`), matching `src/ts/data/observable/linearInterpolatedObservable.ts`.
     * `EaseValue`: 250ms ease-in-out interpolation for per-core CPU bars (`src/scss/cpu.scss:6-9`).
@@ -203,7 +203,7 @@ Complete **exactly ONE unchecked task per fresh-context iteration**, strictly in
 - [ ] **T23: Processes List Widget (`widgets/processes.rs`)**
   * Render v1 `PROCESS / CPU / MEM` legend row with sort toggles (default CPU desc), per-row subtle background tints (`cpu/100` & `mem/capacity`), right-aligned 85px value columns, hover highlight, and `egui::ScrollArea`.
   * Add sort-order unit tests + kittest semantic assertions (`PROCESS`, `CPU`, `MEM`, mock row names) + tint pixel probe.
-  * **Visual Self-Check:** Run `cargo test` and inspect `refactor/poc/reference/v1_reference_full.png` AND `refactor/poc/artifacts/dashboard_standard.png` with `view_file`.
+  * **Visual Self-Check:** Run `cargo test` and inspect `refactor/poc/reference/processes_list.png` AND `refactor/poc/artifacts/dashboard_standard.png` with `view_file`.
   * **Self-Verification Gate:**
     * `cargo fmt --all -- --check && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace`
 
@@ -216,14 +216,14 @@ Complete **exactly ONE unchecked task per fresh-context iteration**, strictly in
 - [ ] **T25: Network Dotflow V2 Widget (`widgets/network.rs`)**
   * Implement up/down dotflow lanes using `LinearInterpolator` (T20), guides (`#2B2B2B`), legend, `floor(w/6)` columns, `round(v·15)` dots, and `normalizePower`.
   * Add column/dot/guide unit tests + pixel probe for `#FFFFFF` dots and `#2B2B2B` guides.
-  * **Visual Self-Check:** Run `cargo test` and inspect `refactor/poc/reference/v1_reference_full.png` AND `refactor/poc/artifacts/dashboard_standard.png` with `view_file`.
+  * **Visual Self-Check:** Run `cargo test` and inspect `refactor/poc/reference/network_dotflow.png` AND `refactor/poc/artifacts/dashboard_standard.png` with `view_file`.
   * **Self-Verification Gate:**
     * `cargo fmt --all -- --check && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace`
 
 - [ ] **T26: Ping & Web Hexagon Status Badges (`widgets/net_status.rs`)**
   * Implement pointy-top hexagon (`0.7×` inner), outer-ring 5s fadeout (T20), `#c40606` error fill, and `PING` / `WEB` / latency/code labels.
   * Add hex geometry test + error-state pixel probe + semantic text assertions.
-  * **Visual Self-Check:** Run `cargo test` and inspect `refactor/poc/reference/v1_reference_full.png` AND `refactor/poc/artifacts/dashboard_standard.png` with `view_file`.
+  * **Visual Self-Check:** Run `cargo test` and inspect `refactor/poc/reference/net_hexagons.png` AND `refactor/poc/artifacts/dashboard_standard.png` with `view_file`.
   * **Self-Verification Gate:**
     * `cargo fmt --all -- --check && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace`
 
@@ -233,7 +233,7 @@ Complete **exactly ONE unchecked task per fresh-context iteration**, strictly in
 
 - [ ] **T27: `ott-core` Disk Telemetry, Decimal Formatter & Partition List Widget**
   * Add `sysinfo` partition filter/sort in `ott-core` (mock + real), 1-decimal TB-max formatter in `format.rs`, and the `DISK / USAGE / CAPACITY / TYPE` list widget.
-  * Add filter/sort/format unit tests + semantic text assertions + VLM check vs. `v1_reference_full.png`.
+  * Add filter/sort/format unit tests + semantic text assertions + VLM check vs. `refactor/poc/reference/disk_list.png`.
   * **Self-Verification Gate:**
     * `cargo fmt --all -- --check && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace`
 
@@ -254,7 +254,7 @@ Complete **exactly ONE unchecked task per fresh-context iteration**, strictly in
 
 - [ ] **T31: Disk Voronoi Blob Chart Widget (`widgets/disk_blobs.rs`)**
   * Render T30's polygon cells, disk borders, labels, and hover sync with the T27 partition list inside a tall-viewport snapshot test (so the `≥400px` strip is visibly rendered and VLM-checked).
-  * **Visual Self-Check:** Open rendered Voronoi snapshot with `view_file` and verify clean disk regions, crisp borders, readable labels, and zero overlap.
+  * **Visual Self-Check:** Open `refactor/poc/reference/disk_voronoi.png` AND the rendered Voronoi snapshot with `view_file` and verify clean disk regions, crisp borders, readable labels, and zero overlap.
   * **Self-Verification Gate:**
     * `cargo fmt --all -- --check && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace`
 

@@ -22,7 +22,13 @@
 //! viewBox offsets scaled with the dial. T14 lands the curved bottom GHz
 //! label: `"{cur:.2} GHz / {max:.2} GHz"` per-glyph `TextShape`s rotated to
 //! the tangent of the `0.7r` bottom arc, filling the speed arc's reserved
-//! 6-o'clock gap exactly like v1's `SpeedLabel` `textPath`.
+//! 6-o'clock gap exactly like v1's `SpeedLabel` `textPath`. T20 lands the
+//! motion layer (`crate::anim`): the speed fraction rides v1's lagged
+//! [`LinearInterpolator`](crate::anim::LinearInterpolator), the per-core
+//! wedges ease over v1's 250ms `ease-in-out`, and the history/temp fade
+//! clocks are v1's 5s wall-clock `fadeOut` — driven by the caller's `now_ms`
+//! (wall clock in live mode with `request_repaint_after` scheduling, frozen
+//! virtual tick in headless snapshots).
 //!
 //! Monochrome only (T7): foregrounds are `PRIMARY` white or gray guide
 //! tiers on the `#242424` canvas.
@@ -32,6 +38,7 @@ use eframe::egui::epaint::{CircleShape, Mesh, PathShape, PathStroke, TextShape};
 use eframe::egui::{self, Color32, FontId, Pos2, Rect, Stroke, Vec2};
 use ott_core::{RingBuffer, TempReading};
 
+use crate::anim::{EaseValue, FadeOut, LinearInterpolator};
 use crate::theme;
 
 /// Number of samples retained in the history ring (and history bars, §5.1).
@@ -43,6 +50,11 @@ pub const COMPASS_TICKS: usize = 72;
 /// History samples kept at full opacity; older bars fade out (§5.1: bars
 /// older than the most recent 45 samples fade to transparent).
 pub const FADE_KEEP: usize = 45;
+/// v1 `bars.tsx` `beginFadeIndex = numBars·0.25 + currentIndex`: on every
+/// push the slot that starts its 5s fade sits a quarter of the ring ahead of
+/// the write head — i.e. `HISTORY_SAMPLES - FADE_KEEP` = 15 slots past it
+/// (the sample 45 samples old).
+const HIST_FADE_OFFSET: usize = HISTORY_SAMPLES - FADE_KEEP;
 /// History-ring band as fractions of the dial radius (`0.8r → r`, §5.1).
 pub const HISTORY_INNER_FRACTION: f32 = 0.8;
 pub const HISTORY_OUTER_FRACTION: f32 = 1.0;
@@ -100,6 +112,10 @@ const TEMP_DOT_RADIUS_VIEWBOX: f32 = 2.0;
 /// or older are flagged and ramp toward 0 alpha as the write head approaches
 /// their slot.
 const TEMP_FADE_KEEP: usize = TEMP_SLOTS / 2;
+/// v1 `temperature/index.tsx` `newFades[currentIndex + 0.5·numDots]`: on
+/// every push the orbit slot that starts its 5s fade sits half an orbit
+/// ahead of the write head — `TEMP_FADE_KEEP` = 6 slots past it.
+const TEMP_FADE_OFFSET: usize = TEMP_FADE_KEEP;
 /// v1 `anglePadding`: angular inset on each side of every history bar.
 const BAR_ANGLE_PADDING: f32 = 0.005;
 /// Arc samples per history-bar edge (keeps chord sagitta sub-pixel).
@@ -211,46 +227,156 @@ impl CpuHistory {
     }
 }
 
+/// Wall-clock animation state for the dial (T20): v1's three motion
+/// primitives applied to the CPU instrument — the lagged linear speed
+/// interpolation ([`LinearInterpolator`], v1
+/// `linearInterpolatedObservable.ts`), the 250ms `ease-in-out` per-core
+/// bar easing ([`EaseValue`], v1 `.cpu-cores-bar`), and the per-slot 5s
+/// `fadeOut` clocks ([`FadeOut`], v1 `.cpu-fade-out`).
+///
+/// Updated **once per pushed sample** (never on plain repaints, mirroring
+/// v1's observable stream) and read at paint time through the caller's
+/// `now_ms`: the wall clock in live/demo-driven frames, the frozen
+/// [`HEADLESS_TICK_MS`](crate::anim::HEADLESS_TICK_MS) virtual tick in
+/// headless snapshots (deterministic).
+#[derive(Debug, Clone)]
+pub struct CpuAnims {
+    /// v1 `CpuSpeedGraph.speedLinear`: lagged linear speed interpolation.
+    speed: LinearInterpolator,
+    /// One 250ms ease per core wedge (grows with the core count).
+    cores: Vec<EaseValue>,
+    /// One 5s fade clock per history-ring slot (v1 `barValues[].fading`).
+    hist_fades: Vec<FadeOut>,
+    /// One 5s fade clock per temp-orbit slot (v1 `newFades[]`).
+    temp_fades: Vec<FadeOut>,
+}
+
+impl Default for CpuAnims {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl CpuAnims {
+    /// A fresh animation state: nothing interpolated, no cores, no fades.
+    pub fn new() -> Self {
+        Self {
+            speed: LinearInterpolator::new(),
+            cores: Vec::new(),
+            hist_fades: vec![FadeOut::new(); HISTORY_SAMPLES],
+            temp_fades: vec![FadeOut::new(); TEMP_SLOTS],
+        }
+    }
+
+    /// Consume one pushed sample (v1's observable delivery): feed the speed
+    /// interpolator, retarget the per-core eases, and run v1's fade flagging
+    /// — the written slot clears its fade (`fading: false` in
+    /// `updateUsage`) and the slot [`HIST_FADE_OFFSET`] / [`TEMP_FADE_OFFSET`]
+    /// slots ahead of the head starts its 5s fade (`beginFadeIndex` /
+    /// `newFades[currentIndex + 0.5·numDots]`).
+    pub fn on_push(&mut self, write_slot: usize, cpu: &ott_core::CpuSnapshot, now_ms: u64) {
+        // v1 interpolates the raw speed; unknown frequencies keep the last
+        // interpolation state instead of poisoning the walk.
+        if let Some(avg) = cpu.avg_freq_ghz.filter(|v| v.is_finite()) {
+            self.speed.update(avg, now_ms);
+        }
+        self.cores.resize(cpu.per_core.len(), EaseValue::new());
+        for (ease, &usage) in self.cores.iter_mut().zip(cpu.per_core.iter()) {
+            ease.retarget(clamp_usage(usage), now_ms);
+        }
+        let slot = write_slot % HISTORY_SAMPLES;
+        self.hist_fades[slot].reset();
+        self.hist_fades[(slot + HIST_FADE_OFFSET) % HISTORY_SAMPLES].start(now_ms);
+        let tslot = write_slot % TEMP_SLOTS;
+        self.temp_fades[tslot].reset();
+        self.temp_fades[(tslot + TEMP_FADE_OFFSET) % TEMP_SLOTS].start(now_ms);
+    }
+
+    /// Speed-arc fraction for this frame: the lagged interpolated average
+    /// frequency over the max (v1 `currentSpeedLinear / maxSpeed`). Unknown
+    /// or non-finite inputs degrade to 0.0 like [`speed_fraction`].
+    pub fn speed_fraction(&self, max_freq_ghz: Option<f32>, now_ms: u64) -> f32 {
+        speed_fraction(Some(self.speed.value_at(now_ms)), max_freq_ghz)
+    }
+
+    /// Eased per-core usages for this frame (v1 250ms `ease-in-out` bars).
+    pub fn eased_cores(&self, now_ms: u64) -> Vec<f32> {
+        self.cores
+            .iter()
+            .map(|ease| ease.value_at(now_ms))
+            .collect()
+    }
+
+    /// `true` while any primitive is still moving at `now_ms` — gates the
+    /// live-mode `ctx.request_repaint_after` scheduling so the ease/fade/
+    /// interpolation actually advance between polls.
+    pub fn animating(&self, now_ms: u64) -> bool {
+        !self.speed.is_settled(now_ms)
+            || self.cores.iter().any(|ease| !ease.is_settled(now_ms))
+            || self.hist_fades.iter().any(|f| f.is_active(now_ms))
+            || self.temp_fades.iter().any(|f| f.is_active(now_ms))
+    }
+}
+
 /// Paint the CPU annulus into `rect` (read-only w.r.t. history: the caller
 /// pushes new samples when fresh telemetry arrives, not on repaints).
+///
+/// `anims` carries the T20 motion state (lagged speed interpolation, eased
+/// per-core wedges, 5s fade clocks) and `now_ms` is the animation clock the
+/// caller evaluates it at — the wall clock in live mode, the frozen virtual
+/// tick in headless snapshots.
 pub fn paint(
     ctx: &egui::Context,
     painter: &egui::Painter,
     rect: Rect,
     snapshot: &ott_core::CpuSnapshot,
     history: &CpuHistory,
+    anims: &CpuAnims,
+    now_ms: u64,
 ) {
     let dial = dial_geometry(rect);
     let center = dial.center;
     let radius = dial.radius;
 
-    // T9/T17: outer history ring — 60 usage-scaled bars on v1's fixed angular
-    // slots over the compass backdrop, placed by the rotating write head.
+    // T9/T17/T20: outer history ring — 60 usage-scaled bars on v1's fixed
+    // angular slots over the compass backdrop, placed by the rotating write
+    // head; bar alpha from the 5s per-slot fade clocks.
     paint_history_ring(
         painter,
         center,
         radius,
         &history.samples(),
         history.newest_slot(),
+        &anims.hist_fades,
+        now_ms,
     );
-    // T10: speed arc — 76 radial ticks on the 0.65r → 0.75r band over the
-    // 270° sweep, white up to avg/max frequency.
-    paint_speed_arc(painter, center, radius, snapshot);
+    // T10/T20: speed arc — 76 radial ticks on the 0.65r → 0.75r band over
+    // the 270° sweep, white up to the lagged interpolated avg/max fraction.
+    paint_speed_arc(
+        painter,
+        center,
+        radius,
+        anims.speed_fraction(snapshot.max_freq_ghz, now_ms),
+    );
     // T14: curved bottom GHz label — per-glyph rotated TextShapes riding the
     // 0.7r bottom arc inside the speed arc's 6-o'clock gap (v1 `SpeedLabel`).
     paint_speed_label(ctx, painter, center, radius, snapshot);
-    // T11: per-core annulus — N usage-scaled white wedges on the 0.4r → 0.6r
-    // band, cut apart by 4px background-colored frame strokes.
-    paint_core_annulus(painter, center, radius, &snapshot.per_core);
-    // T12/T18: temp orbit — 12 dots on v1's fixed angular slots of the 0.3r
-    // ring (white→#FF0000 over 80–100°C), placed by the rotating write head;
-    // Unavailable samples emit no dot (graceful absence).
+    // T11/T20: per-core annulus — N usage-scaled white wedges on the 0.4r →
+    // 0.6r band (250ms ease-in-out values), cut apart by 4px background-
+    // colored frame strokes.
+    paint_core_annulus(painter, center, radius, &anims.eased_cores(now_ms));
+    // T12/T18/T20: temp orbit — 12 dots on v1's fixed angular slots of the
+    // 0.3r ring (white→#FF0000 over 80–100°C), placed by the rotating write
+    // head; dot alpha from the 5s per-slot fade clocks; Unavailable samples
+    // emit no dot (graceful absence).
     paint_temp_orbit(
         painter,
         center,
         radius,
         &history.temps(),
         history.temp_newest_slot(),
+        &anims.temp_fades,
+        now_ms,
     );
     // T13: center readout — integer usage + `CPU` title at the dial center.
     paint_readout(ctx, painter, center, radius, snapshot);
@@ -310,9 +436,18 @@ pub struct HistoryBar {
 /// `[2πi/N, 2π(i+1)/N] ± anglePadding`, slot 0 at 3 o'clock — and a write
 /// head that advances one slot clockwise per sample. `newest_slot` is the
 /// fixed slot the newest sample occupies (the head's previous position);
-/// older samples trail counter-clockwise one slot each. Deterministic for
-/// headless snapshots: [`CpuHistory`] tracks the head via its push count.
-pub fn history_bars(r: f32, samples: &[f32], newest_slot: usize) -> Vec<HistoryBar> {
+/// older samples trail counter-clockwise one slot each. Bar alpha comes from
+/// the per-slot 5s fade clocks (T20): a slot flagged a quarter ring ahead of
+/// the head ramps 1 → 0 over [`FADE_DURATION_MS`](crate::anim::FADE_DURATION_MS)
+/// of the caller's clock and stays at 0 (`forwards`) until the head rewrites
+/// the slot.
+pub fn history_bars(
+    r: f32,
+    samples: &[f32],
+    newest_slot: usize,
+    fades: &[FadeOut],
+    now_ms: u64,
+) -> Vec<HistoryBar> {
     // v1 insets the bars `padding = 3` viewBox units from BOTH band edges,
     // so a 100% spike never overdraws the guide circles or CPU_DIVIDER.
     let inset = history_bar_inset(r);
@@ -334,7 +469,7 @@ pub fn history_bars(r: f32, samples: &[f32], newest_slot: usize) -> Vec<HistoryB
                 inner,
                 fill_outer: inner + band * usage,
                 usage,
-                alpha: fade_alpha(age),
+                alpha: fades[slot].alpha_at(now_ms),
             }
         })
         .collect()
@@ -344,27 +479,6 @@ pub fn history_bars(r: f32, samples: &[f32], newest_slot: usize) -> Vec<HistoryB
 /// scaled with the dial radius so proportions hold at any widget size.
 fn history_bar_inset(r: f32) -> f32 {
     HISTORY_BAR_INSET_VIEWBOX * r / VIEWBOX_RADIUS
-}
-
-/// Fade alpha for a bar of `age` samples (0 = newest).
-///
-/// v1 flags the slot a quarter of the ring ahead of the write head
-/// (`beginFadeIndex = numBars·0.25 + currentIndex`, `bars.tsx`) and runs the
-/// 5s `cpu-fade-out` animation on it; for the 60-slot ring that is the sample
-/// [`FADE_KEEP`] = 45 samples old. The age ramp is the deterministic
-/// stand-in for the wall-clock animation: flagged bars ramp linearly from
-/// 1.0 down to **exactly 0.0** by the oldest visible slot (age 59), just
-/// before the write head overwrites the slot — the fade never floors at a
-/// visible alpha (the pre-T17 ramp stalled at 1/15 ≈ 0.067).
-pub fn fade_alpha(age: usize) -> f32 {
-    let keep = FADE_KEEP.min(HISTORY_SAMPLES);
-    if age < keep {
-        1.0
-    } else {
-        let last = HISTORY_SAMPLES.saturating_sub(1);
-        let span = last.saturating_sub(keep).max(1) as f32;
-        (last.saturating_sub(age) as f32 / span).clamp(0.0, 1.0)
-    }
 }
 
 /// One radial graduation tick of the compass backdrop.
@@ -829,29 +943,6 @@ pub fn temp_gradient_color(temp_c: f32) -> Color32 {
     Color32::from_rgb(255, cool, cool)
 }
 
-/// Fade alpha for an orbit dot of `age` samples (0 = newest).
-///
-/// v1 flags the slot half an orbit ahead of the write head
-/// (`newFades[currentIndex + 0.5·numDots] = true`, `temperature/index.tsx`)
-/// and runs the 5s `fadeOut` animation on it (`main.scss`: opacity 1 → 0,
-/// `forwards`), so every dot aged [`TEMP_FADE_KEEP`] = 6 or older is flagged
-/// and fades as the head approaches its slot. The age ramp is the
-/// deterministic stand-in for the wall-clock animation (same approach as the
-/// T17 history-ring fade): flagged dots ramp linearly from 1.0 down to
-/// **exactly 0.0** by the oldest visible slot (age 11), just before the head
-/// re-enters the slot and overwrites it — the fade never floors at a visible
-/// alpha.
-pub fn temp_fade_alpha(age: usize) -> f32 {
-    let keep = TEMP_FADE_KEEP.min(TEMP_SLOTS);
-    if age < keep {
-        1.0
-    } else {
-        let last = TEMP_SLOTS.saturating_sub(1);
-        let span = last.saturating_sub(keep).max(1) as f32;
-        (last.saturating_sub(age) as f32 / span).clamp(0.0, 1.0)
-    }
-}
-
 /// The temperature-orbit dots for buffered per-sample temps (oldest →
 /// newest), one dot per *available* sample, placed on v1's fixed angular
 /// slots by the rotating orbit write head.
@@ -860,10 +951,19 @@ pub fn temp_fade_alpha(age: usize) -> f32 {
 /// angle `2π·i/N` (slot 0 at 3 o'clock, slots advance clockwise) — and a
 /// write head that advances one slot clockwise per sample. `newest_slot` is
 /// the fixed slot the newest sample occupies (the head's previous position);
-/// older dots trail counter-clockwise one slot each.
-/// `TempReading::Unavailable` (and non-finite) samples emit **no** dot —
-/// graceful absence, never a placeholder ring.
-pub fn temp_dots(r: f32, temps: &[Option<f32>], newest_slot: usize) -> Vec<TempDot> {
+/// older dots trail counter-clockwise one slot each. Dot alpha comes from
+/// the per-slot 5s fade clocks (T20): a slot flagged half an orbit ahead of
+/// the head ramps 1 → 0 over [`FADE_DURATION_MS`](crate::anim::FADE_DURATION_MS)
+/// of the caller's clock and stays at 0 (`forwards`) until the head rewrites
+/// the slot. `TempReading::Unavailable` (and non-finite) samples emit **no**
+/// dot — graceful absence, never a placeholder ring.
+pub fn temp_dots(
+    r: f32,
+    temps: &[Option<f32>],
+    newest_slot: usize,
+    fades: &[FadeOut],
+    now_ms: u64,
+) -> Vec<TempDot> {
     // Only the newest TEMP_SLOTS readings form the orbit (the history ring
     // already caps this; the slice is defensive for direct callers).
     let window = &temps[temps.len().saturating_sub(TEMP_SLOTS)..];
@@ -888,7 +988,7 @@ pub fn temp_dots(r: f32, temps: &[Option<f32>], newest_slot: usize) -> Vec<TempD
                 radius: orbit_radius,
                 dot_radius,
                 color: temp_gradient_color(temp),
-                alpha: temp_fade_alpha(age),
+                alpha: fades[slot].alpha_at(now_ms),
             })
         })
         .collect()
@@ -969,6 +1069,8 @@ fn paint_history_ring(
     radius: f32,
     samples: &[f32],
     newest_slot: usize,
+    fades: &[FadeOut],
+    now_ms: u64,
 ) {
     // Compass backdrop: a radial graduation every 5°, every 3rd one a longer
     // major tick (1px SVG-default strokes, v1 SCSS).
@@ -996,7 +1098,7 @@ fn paint_history_ring(
     // History bars: one annulus sector per sample on its fixed slot, filled
     // outward by usage, white with older samples faded (v1
     // `.cpu-history-bar` + `cpu-fade-out` to 0 alpha, T17).
-    for bar in history_bars(radius, samples, newest_slot) {
+    for bar in history_bars(radius, samples, newest_slot, fades, now_ms) {
         if bar.fill_outer <= bar.inner || bar.alpha <= 0.0 {
             continue; // Zero-usage sample or fully faded bar: nothing to paint.
         }
@@ -1029,17 +1131,11 @@ fn annulus_sector_points(center: Pos2, bar: &HistoryBar) -> Vec<Pos2> {
 
 /// Speed arc (SPEC §5.1 / v1 `CpuSpeedGraph` + `SpeedBar`): 76 radial 1px
 /// tick lines on the `0.65r → 0.75r` band spanning 270° (`0.75π → 2.25π`,
-/// gap at 6 o'clock). Ticks at or below the avg/max frequency fraction are
-/// `PRIMARY` white; the rest stay `GUIDE_PRIMARY` gray (v1 `.cpu-speed-bar`
-/// inactive). The band sits strictly inside the T9 history ring (0.8r) with
-/// no overlap.
-fn paint_speed_arc(
-    painter: &egui::Painter,
-    center: Pos2,
-    radius: f32,
-    snapshot: &ott_core::CpuSnapshot,
-) {
-    let fraction = speed_fraction(snapshot.avg_freq_ghz, snapshot.max_freq_ghz);
+/// gap at 6 o'clock). Ticks at or below `fraction` (the lagged interpolated
+/// avg/max frequency, T20) are `PRIMARY` white; the rest stay `GUIDE_PRIMARY`
+/// gray (v1 `.cpu-speed-bar` inactive). The band sits strictly inside the T9
+/// history ring (0.8r) with no overlap.
+fn paint_speed_arc(painter: &egui::Painter, center: Pos2, radius: f32, fraction: f32) {
     for tick in speed_ticks(radius, fraction) {
         let color = if tick.active {
             theme::PRIMARY
@@ -1165,8 +1261,10 @@ fn paint_temp_orbit(
     radius: f32,
     temps: &[Option<f32>],
     newest_slot: usize,
+    fades: &[FadeOut],
+    now_ms: u64,
 ) {
-    for dot in temp_dots(radius, temps, newest_slot) {
+    for dot in temp_dots(radius, temps, newest_slot, fades, now_ms) {
         if dot.alpha <= 0.0 {
             continue; // Fully faded out: nothing visible to paint.
         }
@@ -1228,6 +1326,22 @@ fn readout_text_run(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::anim::{FADE_DURATION_MS, HEADLESS_TICK_MS};
+
+    /// Fade-clock array with nothing flagged (every slot fully visible).
+    fn no_fades(n: usize) -> Vec<FadeOut> {
+        vec![FadeOut::new(); n]
+    }
+
+    /// Drive `anims` with `pushes` synthetic samples on the deterministic
+    /// headless tick (ms per push), returning the clock value after the run.
+    fn push_preseeded(anims: &mut CpuAnims, pushes: usize) -> u64 {
+        let zeroed = ott_core::SystemSnapshot::zeroed().cpu;
+        for p in 0..pushes {
+            anims.on_push(p, &zeroed, p as u64 * HEADLESS_TICK_MS);
+        }
+        pushes as u64 * HEADLESS_TICK_MS
+    }
 
     #[test]
     fn history_pushes_and_keeps_order() {
@@ -1281,7 +1395,13 @@ mod tests {
 
         // 60 pushes: head wraps to slot 0, newest sample (push 59) at slot 59.
         let samples = vec![0.5; HISTORY_SAMPLES];
-        let bars = history_bars(r, &samples, HISTORY_SAMPLES - 1);
+        let bars = history_bars(
+            r,
+            &samples,
+            HISTORY_SAMPLES - 1,
+            &no_fades(HISTORY_SAMPLES),
+            0,
+        );
         assert_eq!(bars.len(), HISTORY_SAMPLES);
 
         let inner = 0.8 * r + inset;
@@ -1306,7 +1426,7 @@ mod tests {
             assert!(bar.fill_outer <= outer + 1e-4);
         }
         // Full usage reaches exactly the inset outer edge (r − inset).
-        let full = history_bars(r, &[1.0], 0);
+        let full = history_bars(r, &[1.0], 0, &no_fades(1), 0);
         assert!((full[0].fill_outer - outer).abs() < 1e-4);
         // …and the newest bar's mid-angle sits on slot 59 (just above 3
         // o'clock, one slot counter-clockwise of the head at slot 0).
@@ -1341,7 +1461,13 @@ mod tests {
         // exactly 60 pushes after it last wrote there.
         let samples = h.samples();
         assert_eq!(samples.len(), HISTORY_SAMPLES);
-        let bars = history_bars(100.0, &samples, h.newest_slot());
+        let bars = history_bars(
+            100.0,
+            &samples,
+            h.newest_slot(),
+            &no_fades(HISTORY_SAMPLES),
+            0,
+        );
         let slots: Vec<usize> = bars.iter().map(|b| b.slot).collect();
         let mut distinct = slots.clone();
         distinct.sort_unstable();
@@ -1357,21 +1483,37 @@ mod tests {
     }
 
     #[test]
-    fn fade_flags_the_slot_a_quarter_ahead_and_targets_zero() {
-        // T17 / v1 bars.tsx: beginFadeIndex = (numBars·0.25 + currentIndex)
+    fn history_fades_flag_a_quarter_ring_ahead_and_target_zero() {
+        // T17/T20 / v1 bars.tsx: beginFadeIndex = (numBars·0.25 + currentIndex)
         // % numBars — for the 60-slot ring, 15 slots ahead of the write head,
         // i.e. the slot holding the sample 45 samples old. FADE_KEEP is
-        // exactly that age.
+        // exactly that age; HIST_FADE_OFFSET the flag distance.
         assert_eq!(FADE_KEEP, HISTORY_SAMPLES - HISTORY_SAMPLES / 4);
         assert_eq!(FADE_KEEP, 45);
-        // The just-flagged bar still paints at full alpha (the v1 animation
+        assert_eq!(HIST_FADE_OFFSET, 15);
+
+        let mut anims = CpuAnims::new();
+        let zeroed = ott_core::SystemSnapshot::zeroed().cpu;
+        // Push on slot 7 at t=1000: slot 7 clears its fade (v1
+        // `fading: false`) and slot (7+15) % 60 = 22 starts its 5s fade.
+        anims.on_push(7, &zeroed, 1_000);
+        assert!(!anims.hist_fades[7].is_active(1_000));
+        assert_eq!(anims.hist_fades[7].alpha_at(1_000), 1.0);
+        assert!(anims.hist_fades[22].is_active(1_000));
+        // The just-flagged slot still paints at full alpha (the v1 animation
         // starts at opacity 1)…
-        assert_eq!(fade_alpha(FADE_KEEP), 1.0);
-        assert_eq!(fade_alpha(FADE_KEEP - 1), 1.0);
-        // …and the fade reaches EXACTLY 0.0 by the oldest visible slot — the
-        // pre-T17 ramp stalled at 1/15 ≈ 0.067, a visible ghost bar.
-        assert_eq!(fade_alpha(HISTORY_SAMPLES - 1), 0.0);
-        assert!(fade_alpha(HISTORY_SAMPLES - 2) > 0.0);
+        assert_eq!(anims.hist_fades[22].alpha_at(1_000), 1.0);
+        // …and reaches EXACTLY 0.0 at the 5s mark, then stays there
+        // (`forwards`) — no ghost floor.
+        assert_eq!(anims.hist_fades[22].alpha_at(1_000 + FADE_DURATION_MS), 0.0);
+        assert!(!anims.hist_fades[22].is_active(1_000 + FADE_DURATION_MS));
+        // Neighbors stay untouched.
+        assert!(!anims.hist_fades[21].is_active(1_000));
+        assert!(!anims.hist_fades[23].is_active(1_000));
+        // Rewriting the flagged slot clears its fade again.
+        anims.on_push(22, &zeroed, 2_000);
+        assert_eq!(anims.hist_fades[22].alpha_at(2_000), 1.0);
+        assert!(!anims.hist_fades[22].is_active(2_000));
     }
 
     #[test]
@@ -1420,23 +1562,40 @@ mod tests {
     }
 
     #[test]
-    fn fade_alpha_keeps_recent_samples_opaque_and_fades_older_ones() {
-        assert_eq!(fade_alpha(0), 1.0);
-        assert_eq!(fade_alpha(FADE_KEEP - 1), 1.0);
-        // The fade starts exactly at the first over-age sample (the slot a
-        // quarter of the ring ahead of the write head, T17) and ramps
-        // monotonically with age…
-        assert!((fade_alpha(FADE_KEEP) - 1.0).abs() < 1e-6);
-        let mut prev = f32::MAX;
-        for age in 0..HISTORY_SAMPLES {
-            let alpha = fade_alpha(age);
-            assert!(alpha <= prev + 1e-6);
-            assert!((0.0..=1.0).contains(&alpha));
-            prev = alpha;
+    fn headless_tick_keeps_recent_opaque_and_fades_the_quarter_to_zero() {
+        // T20: on the deterministic headless tick the 5s v1 fade spans
+        // exactly the 15-slot quarter-ring fade window: samples younger than
+        // FADE_KEEP stay fully opaque, flagged bars ramp linearly down to
+        // EXACTLY 0.0 at the oldest slot (the head never sees a ghost
+        // floor), and the whole ring is monotone oldest → newest.
+        let mut anims = CpuAnims::new();
+        let now = push_preseeded(&mut anims, HISTORY_SAMPLES);
+        let samples = vec![0.5; HISTORY_SAMPLES];
+        let bars = history_bars(100.0, &samples, HISTORY_SAMPLES - 1, &anims.hist_fades, now);
+
+        let mut prev = -1.0f32;
+        for (i, bar) in bars.iter().enumerate() {
+            let age = HISTORY_SAMPLES - 1 - i;
+            if age < FADE_KEEP {
+                assert_eq!(bar.alpha, 1.0, "age {age} must stay opaque");
+            } else {
+                // Flagged on push (age - FADE_KEEP) + FADE_KEEP - 1 = the
+                // push that aged it past FADE_KEEP; elapsed = (age - 44) ticks.
+                let elapsed = (age - (FADE_KEEP - 1)) as f32 * HEADLESS_TICK_MS as f32;
+                let expected = 1.0 - (elapsed / FADE_DURATION_MS as f32).clamp(0.0, 1.0);
+                assert!(
+                    (bar.alpha - expected).abs() < 1e-6,
+                    "age {age}: got {}",
+                    bar.alpha
+                );
+            }
+            assert!(bar.alpha >= prev - 1e-6, "ring must ramp oldest → newest");
+            prev = bar.alpha;
         }
-        // …reaching EXACTLY 0.0 at the oldest visible slot, just before the
-        // write head overwrites it — never a 1/15 ≈ 0.067 floor (T17).
-        assert_eq!(fade_alpha(HISTORY_SAMPLES - 1), 0.0);
+        // The oldest slot lands at EXACTLY 0.0 (15 ticks × 334ms = 5010ms >
+        // the 5s window) and the newest at full opacity.
+        assert_eq!(bars.first().unwrap().alpha, 0.0);
+        assert_eq!(bars.last().unwrap().alpha, 1.0);
     }
 
     #[test]
@@ -1444,7 +1603,7 @@ mod tests {
         let center = egui::pos2(10.0, 20.0);
         let r = 100.0;
         let inset = history_bar_inset(r);
-        let bar = history_bars(r, &[0.5], 0)[0];
+        let bar = history_bars(r, &[0.5], 0, &no_fades(1), 0)[0];
         let points = annulus_sector_points(center, &bar);
         assert_eq!(points.len(), 2 * (BAR_ARC_STEPS + 1));
         for p in &points {
@@ -1709,7 +1868,7 @@ mod tests {
         // sample (push 11) sits on slot 11 and every sample owns a distinct
         // fixed slot.
         let temps: Vec<Option<f32>> = (0..TEMP_SLOTS).map(|i| Some(50.0 + i as f32)).collect();
-        let dots = temp_dots(r, &temps, TEMP_SLOTS - 1);
+        let dots = temp_dots(r, &temps, TEMP_SLOTS - 1, &no_fades(TEMP_SLOTS), 0);
         assert_eq!(dots.len(), TEMP_SLOTS);
 
         let step = std::f32::consts::TAU / TEMP_SLOTS as f32;
@@ -1724,13 +1883,9 @@ mod tests {
             assert!((dot.radius - 0.3 * r).abs() < 1e-4);
             assert!((dot.radius - TEMP_ORBIT_FRACTION * r).abs() < 1e-6);
             assert!((dot.dot_radius - dot_radius).abs() < 1e-6);
-            // T18 fade: the newest half-orbit paints at full alpha; the
-            // oldest visible dot (age 11) is fully faded to 0.0.
-            if i == 0 {
-                assert_eq!(dot.alpha, 0.0);
-            } else {
-                assert!(dot.alpha > 0.0 && dot.alpha <= 1.0);
-            }
+            // T20: with no fade clocks flagged (headless default), every
+            // dot paints at full opacity.
+            assert_eq!(dot.alpha, 1.0);
         }
         // The oldest sample (age 11) trails 11 slots behind the newest: slot
         // 0 — exactly 3 o'clock, the orbit head's starting position.
@@ -1766,7 +1921,13 @@ mod tests {
         // exactly 12 pushes after it last wrote there.
         let temps = h.temps();
         assert_eq!(temps.len(), TEMP_SLOTS);
-        let dots = temp_dots(100.0, &temps, h.temp_newest_slot());
+        let dots = temp_dots(
+            100.0,
+            &temps,
+            h.temp_newest_slot(),
+            &no_fades(TEMP_SLOTS),
+            0,
+        );
         let slots: Vec<usize> = dots.iter().map(|d| d.slot).collect();
         let mut distinct = slots.clone();
         distinct.sort_unstable();
@@ -1801,7 +1962,7 @@ mod tests {
         // SPEC §5.1: "If TempReading::Unavailable, draw nothing (graceful
         // absence, no placeholder dot)" — None slots emit no dot at all.
         let none: Vec<Option<f32>> = vec![None; TEMP_SLOTS];
-        assert!(temp_dots(133.4, &none, 0).is_empty());
+        assert!(temp_dots(133.4, &none, 0, &no_fades(TEMP_SLOTS), 0).is_empty());
 
         // Mixed availability keeps only the available samples, each on its
         // fixed slot: with the head's previous slot at 11 (newest = push 11),
@@ -1811,7 +1972,7 @@ mod tests {
         let mut mixed: Vec<Option<f32>> = (0..TEMP_SLOTS).map(|_| Some(60.0)).collect();
         mixed[0] = None;
         mixed[5] = None;
-        let dots = temp_dots(133.4, &mixed, 11);
+        let dots = temp_dots(133.4, &mixed, 11, &no_fades(TEMP_SLOTS), 0);
         assert_eq!(dots.len(), TEMP_SLOTS - 2);
         assert!(dots.iter().all(|d| d.color == theme::PRIMARY));
         let slots: Vec<usize> = dots.iter().map(|d| d.slot).collect();
@@ -1827,7 +1988,7 @@ mod tests {
         // A non-finite reading is treated as unavailable, too.
         let mut nan = vec![Some(60.0); 3];
         nan[1] = Some(f32::NAN);
-        assert_eq!(temp_dots(133.4, &nan, 2).len(), 2);
+        assert_eq!(temp_dots(133.4, &nan, 2, &no_fades(TEMP_SLOTS), 0).len(), 2);
     }
 
     #[test]
@@ -1836,7 +1997,7 @@ mod tests {
         // ring's fixed slots, the newest on the head's previous slot (here
         // slot 2 after 3 pushes).
         let partial = vec![Some(55.0), None, Some(85.0)];
-        let dots = temp_dots(133.4, &partial, 2);
+        let dots = temp_dots(133.4, &partial, 2, &no_fades(TEMP_SLOTS), 0);
         assert_eq!(dots.len(), 2);
         assert!(dots.iter().all(|d| (d.radius - 0.3 * 133.4).abs() < 1e-4));
         // Oldest (age 2) trails to slot 0 (3 o'clock); the None (age 1)
@@ -1848,7 +2009,7 @@ mod tests {
         // placed on the 12 fixed slots by the head.
         let mut overflow: Vec<Option<f32>> = (0..30).map(|i| Some(50.0 + i as f32)).collect();
         overflow[29] = Some(100.0); // newest reading: hot
-        let dots = temp_dots(133.4, &overflow, 11);
+        let dots = temp_dots(133.4, &overflow, 11, &no_fades(TEMP_SLOTS), 0);
         assert_eq!(dots.len(), TEMP_SLOTS);
         assert_eq!(dots.last().unwrap().color, theme::TEMP_HOT);
         // Oldest retained reading is sample 18 (68°C) — white.
@@ -1862,42 +2023,59 @@ mod tests {
     }
 
     #[test]
-    fn temp_fade_flags_half_an_orbit_ahead_and_targets_zero() {
-        // T18 / v1 temperature/index.tsx: newFades[currentIndex + 0.5·numDots]
-        // flags the slot half an orbit (6 slots) ahead of the write head —
-        // the slot holding the sample 6 samples old. TEMP_FADE_KEEP is
-        // exactly that age.
+    fn temp_fades_flag_half_an_orbit_ahead_and_target_zero() {
+        // T18/T20 / v1 temperature/index.tsx: newFades[currentIndex +
+        // 0.5·numDots] flags the slot half an orbit (6 slots) ahead of the
+        // write head — the slot holding the sample 6 samples old.
+        // TEMP_FADE_KEEP is exactly that age; TEMP_FADE_OFFSET the flag
+        // distance.
         assert_eq!(TEMP_FADE_KEEP, TEMP_SLOTS / 2);
         assert_eq!(TEMP_FADE_KEEP, 6);
-        // The just-flagged dot still paints at full alpha (the v1 animation
-        // starts at opacity 1)…
-        assert_eq!(temp_fade_alpha(TEMP_FADE_KEEP), 1.0);
-        assert_eq!(temp_fade_alpha(TEMP_FADE_KEEP - 1), 1.0);
-        // …and the fade reaches EXACTLY 0.0 by the oldest visible slot —
-        // v1's `fadeOut` keyframe ends at opacity 0 (`forwards`), so the dot
-        // is fully transparent just before the head overwrites its slot.
-        assert_eq!(temp_fade_alpha(TEMP_SLOTS - 1), 0.0);
-        assert!(temp_fade_alpha(TEMP_SLOTS - 2) > 0.0);
+        assert_eq!(TEMP_FADE_OFFSET, 6);
+
+        let mut anims = CpuAnims::new();
+        let zeroed = ott_core::SystemSnapshot::zeroed().cpu;
+        // Push on orbit slot 3 at t=500: slot 3 clears its fade and slot
+        // (3+6) % 12 = 9 starts its 5s fade (opacity 1 → 0, `forwards`).
+        anims.on_push(3, &zeroed, 500);
+        assert!(!anims.temp_fades[3].is_active(500));
+        assert!(anims.temp_fades[9].is_active(500));
+        assert_eq!(anims.temp_fades[9].alpha_at(500), 1.0);
+        assert!((anims.temp_fades[9].alpha_at(500 + 2_500) - 0.5).abs() < 1e-6);
+        assert_eq!(anims.temp_fades[9].alpha_at(500 + FADE_DURATION_MS), 0.0);
+        assert!(!anims.temp_fades[9].is_active(500 + FADE_DURATION_MS));
+        // The history ring keeps its own, longer flag distance.
+        assert!(anims.hist_fades[(3 + HIST_FADE_OFFSET) % HISTORY_SAMPLES].is_active(500));
     }
 
     #[test]
-    fn temp_fade_alpha_holds_half_an_orbit_then_ramps_down() {
-        // v1 flags a dot half an orbit after its birth; the age ramp is the
-        // deterministic stand-in for the 5s `fadeOut`.
-        for age in 0..TEMP_FADE_KEEP {
-            assert_eq!(temp_fade_alpha(age), 1.0);
+    fn headless_tick_keeps_the_orbit_visible_with_a_faded_tail() {
+        // T20: on the headless tick the orbit's flagged dots (ages 6–11)
+        // stay partially visible at render time — v1's "half an orbit of
+        // dots, then fade" look — while the newest half-orbit paints at
+        // full opacity and nothing floors at a ghost alpha.
+        let mut anims = CpuAnims::new();
+        let now = push_preseeded(&mut anims, HISTORY_SAMPLES);
+        let temps: Vec<Option<f32>> = (0..TEMP_SLOTS).map(|i| Some(50.0 + i as f32)).collect();
+        let dots = temp_dots(133.4, &temps, TEMP_SLOTS - 1, &anims.temp_fades, now);
+        assert_eq!(dots.len(), TEMP_SLOTS);
+        for (i, dot) in dots.iter().enumerate() {
+            let age = TEMP_SLOTS - 1 - i;
+            if age < TEMP_FADE_KEEP {
+                assert_eq!(dot.alpha, 1.0, "age {age} must stay opaque");
+            } else {
+                // Flagged on the push that aged it past TEMP_FADE_KEEP;
+                // elapsed = (age - 5) headless ticks at render.
+                let elapsed = (age - (TEMP_FADE_KEEP - 1)) as f32 * HEADLESS_TICK_MS as f32;
+                let expected = 1.0 - (elapsed / FADE_DURATION_MS as f32).clamp(0.0, 1.0);
+                assert!(dot.alpha > 0.0 && dot.alpha < 1.0, "age {age}: mid-fade");
+                assert!(
+                    (dot.alpha - expected).abs() < 1e-6,
+                    "age {age}: got {}",
+                    dot.alpha
+                );
+            }
         }
-        let mut prev = f32::MAX;
-        for age in 0..TEMP_SLOTS {
-            let alpha = temp_fade_alpha(age);
-            assert!(alpha <= prev + 1e-6);
-            assert!((0.0..=1.0).contains(&alpha));
-            prev = alpha;
-        }
-        // The oldest retained dot is fully transparent (age 11): v1's
-        // `fadeOut` ends at opacity 0 (T18), just before the head overwrites
-        // the slot — never a 1/6 ≈ 0.167 ghost floor.
-        assert_eq!(temp_fade_alpha(TEMP_SLOTS - 1), 0.0);
     }
 
     #[test]
@@ -1911,7 +2089,13 @@ mod tests {
             let snapshot = mock.sample();
             history.push(snapshot.cpu.overall, snapshot.cpu.temp);
         }
-        let dots = temp_dots(133.4, &history.temps(), history.temp_newest_slot());
+        let dots = temp_dots(
+            133.4,
+            &history.temps(),
+            history.temp_newest_slot(),
+            &no_fades(TEMP_SLOTS),
+            0,
+        );
         assert_eq!(dots.len(), TEMP_SLOTS);
         assert!(
             dots.iter().any(|d| d.color == theme::PRIMARY),

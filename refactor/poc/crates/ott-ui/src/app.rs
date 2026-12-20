@@ -15,7 +15,13 @@ use std::time::{Duration, Instant};
 
 use eframe::egui;
 
+use crate::anim::HEADLESS_TICK_MS;
 use crate::{layout, theme, widgets};
+
+/// Live-mode animation repaint interval (~30fps): while any T20 primitive
+/// (speed interpolation, core ease, 5s fade) is still moving between polls,
+/// the UI re-arms itself so the motion actually advances on screen.
+const ANIM_REPAINT: Duration = Duration::from_millis(33);
 
 /// Shared, thread-safe handle to a telemetry source.
 pub type ProviderHandle = Arc<Mutex<Box<dyn ott_core::TelemetryProvider>>>;
@@ -151,6 +157,13 @@ pub struct OverTheTopApp {
     current: Option<ott_core::SystemSnapshot>,
     /// Rolling CPU usage history for the annulus widget.
     cpu_history: widgets::cpu::CpuHistory,
+    /// T20: dial motion state (lagged speed interpolation, 250ms per-core
+    /// ease, 5s per-slot fade clocks), advanced once per pushed sample.
+    cpu_anims: widgets::cpu::CpuAnims,
+    /// T20: deterministic virtual animation clock (ms) for non-live modes —
+    /// advances [`HEADLESS_TICK_MS`] per pushed sample so headless snapshots
+    /// stay byte-deterministic. Live mode ignores it and uses the wall clock.
+    anim_clock_ms: u64,
     /// T19: the memory block-matrix refreshes on its own calm cadence
     /// (`config.memory_poll_interval_ms`, default 5s) instead of churning on
     /// every telemetry poll.
@@ -230,6 +243,8 @@ impl OverTheTopApp {
             poller,
             current: None,
             cpu_history: widgets::cpu::CpuHistory::new(),
+            cpu_anims: widgets::cpu::CpuAnims::new(),
+            anim_clock_ms: 0,
             demo_repaint: None,
         }
     }
@@ -276,9 +291,30 @@ impl OverTheTopApp {
     /// Advance the rolling CPU history with one newly-arrived snapshot. The
     /// memory block-matrix renders from the cadence-gated
     /// [`memory_snapshot`](Self::memory_snapshot) instead (T19).
+    ///
+    /// Also feeds the T20 dial motion state once per sample (never on plain
+    /// repaints) and, outside live mode, advances the frozen virtual
+    /// animation clock so headless snapshots stay deterministic.
     fn push_history(&mut self, snapshot: &ott_core::SystemSnapshot) {
+        let write_slot = self.cpu_history.next_slot();
         self.cpu_history
             .push(snapshot.cpu.overall, snapshot.cpu.temp);
+        self.cpu_anims
+            .on_push(write_slot, &snapshot.cpu, self.anim_now_ms());
+        if self.poller.is_none() {
+            self.anim_clock_ms += HEADLESS_TICK_MS;
+        }
+    }
+
+    /// T20 animation clock for this frame: the wall clock in live mode (the
+    /// 250ms ease and 5s fades advance in real time between polls), the
+    /// deterministic virtual tick in direct/`--demo` modes.
+    fn anim_now_ms(&self) -> u64 {
+        if self.poller.is_some() {
+            self.started.elapsed().as_millis() as u64
+        } else {
+            self.anim_clock_ms
+        }
     }
 
     /// T19: refresh the widget-visible memory snapshot only when the calm
@@ -333,6 +369,15 @@ impl eframe::App for OverTheTopApp {
 
         let layout = layout::Layout::compute(screen_rect.size());
         let snapshot = self.take_frame_snapshot();
+        let now_ms = self.anim_now_ms();
+
+        // T20: in live mode, keep repainting while any dial primitive is
+        // still moving between polls (lagged speed interpolation, 250ms core
+        // ease, 5s fade clocks). Direct/headless modes repaint only when
+        // driven explicitly — their frozen clock makes frames deterministic.
+        if self.poller.is_some() && self.cpu_anims.animating(now_ms) {
+            ui.ctx().request_repaint_after(ANIM_REPAINT);
+        }
 
         for (panel, rect) in &layout.rects {
             // Borderless floating widgets (§3.3): no frames, title bars, or
@@ -347,6 +392,8 @@ impl eframe::App for OverTheTopApp {
                         *rect,
                         &snapshot.cpu,
                         &self.cpu_history,
+                        &self.cpu_anims,
+                        now_ms,
                     );
                 }
                 layout::Panel::Memory => {
@@ -549,5 +596,37 @@ mod tests {
             ..ott_core::Config::default()
         };
         assert_eq!(memory_poll_interval(&zero), Duration::from_millis(1));
+    }
+
+    /// T20: non-live modes advance the frozen virtual animation clock by
+    /// [`HEADLESS_TICK_MS`] per pushed sample, so headless snapshots stay
+    /// byte-deterministic (the clock is a pure function of the push count).
+    #[test]
+    fn virtual_animation_clock_advances_per_push_outside_live_mode() {
+        let provider: ProviderHandle =
+            Arc::new(Mutex::new(Box::new(ott_core::MockTelemetryProvider::new())));
+        let mut app = OverTheTopApp::assemble(provider, None, ott_core::Config::default());
+        assert_eq!(app.anim_clock_ms, 0);
+        for _ in 0..5 {
+            app.take_frame_snapshot();
+        }
+        assert_eq!(app.anim_clock_ms, 5 * HEADLESS_TICK_MS);
+    }
+
+    /// T20: a pushed sample starts the 5s fade + 250ms ease, so live mode
+    /// reports "animating" right after an arrival (and gates repaints on it);
+    /// a fresh app with no pushes animates nothing.
+    #[test]
+    fn live_mode_gates_repaints_on_active_animations() {
+        let (mut app, tx) = live_app();
+        let now = app.anim_now_ms();
+        assert!(!app.cpu_anims.animating(now), "fresh app: nothing moves");
+        let mut mock = ott_core::MockTelemetryProvider::new();
+        tx.send(mock.sample()).expect("send");
+        app.take_frame_snapshot();
+        assert!(
+            app.cpu_anims.animating(now),
+            "a fresh sample must keep the dial animating (fade + ease windows)"
+        );
     }
 }

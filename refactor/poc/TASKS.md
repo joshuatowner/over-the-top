@@ -286,7 +286,7 @@ Complete **exactly ONE unchecked task per fresh-context iteration**, strictly in
   * **Self-Verification Gate:**
     * `cargo fmt --all -- --check && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace`
 
-- [ ] **T36: End-to-End Live Verification, Release Build & README**
+- [x] **T36: End-to-End Live Verification, Release Build & README**
   * Run full `cargo fmt --all -- --check && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace && cargo build --release --workspace`.
   * Capture a short live Xvfb screenshot of the release binary (`--demo`) and visually compare against `refactor/poc/reference/v1_reference_full.png`.
   * Add concise `refactor/poc/README.md` with build, run (`--demo` + live), and test instructions.

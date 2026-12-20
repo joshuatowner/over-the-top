@@ -73,8 +73,9 @@ pub fn value_cell(geo: &ListGeometry, row_index: usize, is_mem: bool) -> Rect {
     )
 }
 
-/// Composite `white_alpha` over `base` (v1 rgba layering).
-fn over(base: Color32, white_alpha: f32) -> Color32 {
+/// Composite `white_alpha` over `base` (v1 rgba layering). Shared with the
+/// process-detail modal (T35 hover/selected-row tones).
+pub fn over(base: Color32, white_alpha: f32) -> Color32 {
     let f = |c: u8| (f32::from(c) * (1.0 - white_alpha) + 255.0 * white_alpha).round() as u8;
     Color32::from_rgb(f(base.r()), f(base.g()), f(base.b()))
 }
@@ -107,8 +108,8 @@ fn label_node(ctx: &egui::Context, text: &str) {
     });
 }
 
-/// Measure `text` in `font` (galley width in points).
-fn measure(ctx: &egui::Context, font: FontId, text: &str) -> f32 {
+/// Measure `text` in `font` (galley width in points). Shared (T35).
+pub fn measure(ctx: &egui::Context, font: FontId, text: &str) -> f32 {
     ctx.fonts_mut(|f| {
         let galley = f.layout_job(egui::text::LayoutJob::simple(
             text.to_owned(),
@@ -120,8 +121,8 @@ fn measure(ctx: &egui::Context, font: FontId, text: &str) -> f32 {
     })
 }
 
-/// Ellipsize `text` to fit `max_w` (v1 `text-overflow: ellipsis`).
-fn truncate(ctx: &egui::Context, font: &FontId, text: &str, max_w: f32) -> String {
+/// Ellipsize `text` to fit `max_w` (v1 `text-overflow: ellipsis`). Shared (T35).
+pub fn truncate(ctx: &egui::Context, font: &FontId, text: &str, max_w: f32) -> String {
     if measure(ctx, font.clone(), text) <= max_w {
         return text.to_owned();
     }
@@ -136,13 +137,14 @@ fn truncate(ctx: &egui::Context, font: &FontId, text: &str, max_w: f32) -> Strin
     format!("{kept}…")
 }
 
-/// Paint the whole processes widget into the allocated child ui.
+/// Paint the whole processes widget into the allocated child ui. Returns the
+/// name of the clicked process group (T35: opens the detail modal).
 pub fn paint(
     ui: &mut egui::Ui,
     groups: &[ProcessGroup],
     max_mem_bytes: u64,
     sort: &mut ProcessSort,
-) {
+) -> Option<String> {
     // `max_rect` (not `min_rect`) is the allocated widget rect on a fresh
     // top-level `Ui::new` — `min_rect` only spans the used area so far.
     let rect = ui.max_rect();
@@ -165,11 +167,13 @@ pub fn paint(
     paint_legend(ui, &geo, sort);
 
     // Scrollable row list (v1 OverlayScrollbars region).
-    egui::ScrollArea::vertical()
+    let clicked = egui::ScrollArea::vertical()
         .id_salt("processes_list")
         .content_margin(egui::Margin::ZERO)
-        .show(ui, |ui| paint_rows(ui, &geo, &rows, max_mem_bytes));
+        .show(ui, |ui| paint_rows(ui, &geo, &rows, max_mem_bytes))
+        .inner;
     ui.spacing_mut().item_spacing = prev_spacing;
+    clicked
 }
 
 /// The `PROCESS / CPU / MEM` legend: bold title left, two sort-toggle
@@ -254,20 +258,31 @@ fn paint_legend_button(ui: &mut egui::Ui, button: &Rect, is_mem: bool, sort: &mu
 /// separators, ellipsized name, right-aligned CPU / MEM values. All rects
 /// are absolute screen coordinates anchored at the scroll content origin
 /// (`ui.max_rect().min`, which the scroll area shifts while scrolling).
-fn paint_rows(ui: &mut egui::Ui, geo: &ListGeometry, rows: &[ProcessGroup], max_mem_bytes: u64) {
+/// Returns the name of the clicked row (T35: opens the detail modal).
+fn paint_rows(
+    ui: &mut egui::Ui,
+    geo: &ListGeometry,
+    rows: &[ProcessGroup],
+    max_mem_bytes: u64,
+) -> Option<String> {
     let origin = ui.max_rect().min;
     // Geometry deltas of the widget rect into content space.
     let dx = origin.x - geo.list.min.x;
     let entry_left = geo.name_x - 2.0 * ENTRY_PAD_X + dx;
     let entry_right = geo.value_right + ENTRY_PAD_X + dx;
     let value_right = geo.value_right + dx;
+    let mut clicked: Option<String> = None;
 
     for (i, group) in rows.iter().enumerate() {
         let row = Rect::from_min_size(
             origin + Vec2::new(0.0, i as f32 * ROW_HEIGHT),
             Vec2::new(geo.list.width(), ROW_HEIGHT),
         );
-        let hovered = ui.allocate_rect(row, Sense::hover()).hovered();
+        let resp = ui.allocate_rect(row, Sense::click());
+        let hovered = resp.hovered();
+        if resp.clicked() && clicked.is_none() {
+            clicked = Some(group.name.clone());
+        }
         let cpu_pct = group.cpu / 100.0;
         let mem_pct = if max_mem_bytes > 0 {
             group.mem as f32 / max_mem_bytes as f32
@@ -306,6 +321,7 @@ fn paint_rows(ui: &mut egui::Ui, geo: &ListGeometry, rows: &[ProcessGroup], max_
             Sense::hover(),
         );
     }
+    clicked
 }
 
 /// Name + two value runs of one row (absolute screen coordinates).

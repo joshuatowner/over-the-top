@@ -251,6 +251,20 @@ fn collect_texts(node: &egui_kittest::Node<'_>, out: &mut Vec<String>) {
     }
 }
 
+/// T35: queue a primary click at `pos` — hover + press + release, one frame
+/// per event, so egui's potential-click state advances correctly.
+fn click_at(harness: &mut Harness<OverTheTopApp>, pos: egui::Pos2) {
+    harness.hover_at(pos);
+    for pressed in [true, false] {
+        harness.event(egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        });
+    }
+}
+
 /// T15/T19: the memory header must expose the bold `MEMORY` title and the
 /// binary `active / total` value pair as `accesskit::Role::Label` nodes.
 /// Rendered for the pre-seed run; per T19 the calm 5s memory cadence pins
@@ -950,5 +964,237 @@ fn disk_blobs_tall_snapshot() {
     assert!(
         border > 200,
         "expected #4D4D4D disk borders in the blob chart, got {border}px"
+    );
+}
+
+/// All accessibility labels currently in the widget tree.
+fn texts_of(harness: &Harness<OverTheTopApp>) -> Vec<String> {
+    let mut found = Vec::new();
+    collect_texts(&harness.root(), &mut found);
+    found
+}
+
+/// T35 hit targets for the modal flow: the chrome process row plus the
+/// modal's PID row, Stop button, close ✕, banner band and table region —
+/// all derived from the same pure geometry fns the painter uses.
+struct DetailTargets {
+    chrome_row: egui::Pos2,
+    pid_row: egui::Rect,
+    stop: egui::Pos2,
+    close: egui::Pos2,
+    banner_band: egui::Rect,
+    table_region: egui::Rect,
+}
+
+fn detail_targets() -> DetailTargets {
+    let layout = ott_ui::layout::Layout::compute_with_options(
+        egui::vec2(1440.0, 900.0),
+        ott_ui::layout::LayoutOptions::default(),
+    );
+    let list = ott_ui::widgets::processes::geometry(
+        layout
+            .rect(ott_ui::layout::Panel::Processes)
+            .expect("processes rect at 1440x900"),
+    );
+    let rows = ott_ui::widgets::processes::sorted_rows(
+        &ott_core::reduce_by_name(&ott_core::mock_process_rows()),
+        ott_core::ProcessSort::default(),
+    );
+    let idx = rows
+        .iter()
+        .position(|g| g.name == "chrome")
+        .expect("chrome row in the mock table");
+    let chrome_row = egui::pos2(
+        list.name_x + 40.0,
+        list.list.min.y + (idx as f32 + 0.5) * ott_ui::widgets::processes::ROW_HEIGHT,
+    );
+
+    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1440.0, 900.0));
+    let geo = ott_ui::widgets::process_detail::modal_geometry(screen, false);
+    let geo_on = ott_ui::widgets::process_detail::modal_geometry(screen, true);
+    DetailTargets {
+        chrome_row,
+        pid_row: ott_ui::widgets::process_detail::pid_row_rect(&geo, 1),
+        stop: geo_on.buttons[0].center(),
+        close: geo_on.close.center(),
+        banner_band: geo_on.banner,
+        table_region: egui::Rect::from_min_max(
+            egui::pos2(geo.table_head.min.x, geo.table_head.min.y),
+            egui::pos2(geo.table_head.max.x, geo_on.table_body.max.y),
+        ),
+    }
+}
+
+/// Renders + saves the modal-open frame (`artifacts/process_detail_modal.png`)
+/// and probes the selected-row fill, the red no-op banner and the white
+/// table text.
+fn export_modal_artifact(harness: &mut Harness<OverTheTopApp>, t: &DetailTargets) {
+    let rendered = harness.render().expect("wgpu render failed");
+    let img: image::RgbImage = rendered.convert();
+    assert_eq!((img.width(), img.height()), (1440, 900));
+    let path = artifact_path("process_detail_modal.png");
+    std::fs::create_dir_all(path.parent().expect("artifacts dir")).expect("create artifacts dir");
+    image::save_buffer(
+        path,
+        img.as_raw(),
+        img.width(),
+        img.height(),
+        image::ColorType::Rgb8,
+    )
+    .expect("save PNG");
+
+    let near = |p: &image::Rgb<u8>, target: [u8; 3], tol: u8| {
+        (0..3).all(|c| p.0[c].abs_diff(target[c]) <= tol)
+    };
+    // Selected PID-row fill `over(BG, 0.1)` = rgb(58, 58, 58), sampled at an
+    // empty spot inside the row (between the PID and NAME columns).
+    let sel = img.get_pixel(t.pid_row.min.x as u32 + 60, t.pid_row.center().y as u32);
+    assert!(
+        near(sel, [58, 58, 58], 2),
+        "selected-row fill missing: {sel:?}"
+    );
+
+    let mut red = 0usize;
+    let mut white = 0usize;
+    for (x, y, p) in img.enumerate_pixels() {
+        let pos = egui::pos2(x as f32, y as f32);
+        let in_banner = t.banner_band.contains(pos);
+        let in_table = t.table_region.contains(pos);
+        if !in_banner && !in_table {
+            continue;
+        }
+        let (r, g, b) = (p.0[0] as i32, p.0[1] as i32, p.0[2] as i32);
+        if in_banner && r > 100 && r - g > 60 && r - b > 60 {
+            red += 1;
+        }
+        if in_table && near(p, [255, 255, 255], 30) {
+            white += 1;
+        }
+    }
+    assert!(red > 20, "red no-op banner missing, got {red}px");
+    assert!(white > 50, "white table text missing, got {white}px");
+}
+
+/// T35: the process-detail modal end-to-end — a process-row click opens the
+/// centered overlay (group header, per-PID table, STOP/FORCE STOP buttons);
+/// clicking a PID row selects it (labels switch to `STOP PID 1002`); Stop
+/// executes the safe no-op handler raising the "Kill disabled in POC" banner
+/// with zero side effects (the process list survives untouched); ✕ and
+/// Escape both close it. Exports the modal-open frame for the VLM check.
+#[test]
+fn process_detail_modal_open_select_kill_and_close() {
+    let _gpu = gpu_lock();
+    let mut harness = Harness::builder()
+        .wgpu()
+        .with_size(egui::Vec2::new(1440.0, 900.0))
+        .with_pixels_per_point(1.0)
+        .build_eframe(|cc| OverTheTopApp::with_direct_provider(cc, provider()));
+    while harness.state().cpu_history_len() < PRESEED_SAMPLES {
+        harness.step();
+    }
+
+    let t = detail_targets();
+    let found = texts_of(&harness);
+    assert!(
+        found.iter().any(|s| s == "chrome"),
+        "no process list: {found:?}"
+    );
+    assert!(
+        !found.iter().any(|s| s == "STOP ALL"),
+        "modal must start closed"
+    );
+
+    // 1. Row click opens the modal with the table head + ALL-target buttons.
+    click_at(&mut harness, t.chrome_row);
+    harness.step();
+    let found = texts_of(&harness);
+    for want in [
+        "PID",
+        "NAME",
+        "CMD",
+        "CPU",
+        "MEM",
+        "STOP ALL",
+        "FORCE STOP ALL",
+    ] {
+        assert!(
+            found.iter().any(|s| s == want),
+            "modal open missing {want:?}"
+        );
+    }
+
+    // 2. PID-row click selects (v1 toggle): buttons switch to the PID target.
+    //    The row paints after the buttons, so the new labels land a frame late.
+    click_at(&mut harness, t.pid_row.center());
+    harness.step();
+    harness.step();
+    let found = texts_of(&harness);
+    assert!(
+        found.iter().any(|s| s == "STOP PID 1002")
+            && found.iter().any(|s| s == "FORCE STOP PID 1002"),
+        "PID selection missing: {found:?}"
+    );
+    assert!(
+        !found.iter().any(|s| s == "STOP ALL"),
+        "selection replaces ALL"
+    );
+
+    // 3. Stop runs the no-op kill: banner appears, nothing else changes.
+    click_at(&mut harness, t.stop);
+    harness.step();
+    harness.step(); // one more frame: the banner paints after the click frame
+    let found = texts_of(&harness);
+    assert!(
+        found.iter().any(|s| s == "Kill disabled in POC"),
+        "no-op banner missing: {found:?}"
+    );
+    assert!(
+        found.iter().any(|s| s == "chrome"),
+        "the no-op kill must not touch the process list"
+    );
+
+    // 4. Export the selected+banner frame for the VLM self-check.
+    export_modal_artifact(&mut harness, &t);
+
+    // 5./6. ✕ closes, reopen is fresh, Escape closes again.
+    modal_closes(&mut harness, &t);
+}
+
+/// T35 close mechanics: ✕ drops the modal (and its kill feedback), a reopen
+/// starts fresh, and Escape closes it too.
+fn modal_closes(harness: &mut Harness<OverTheTopApp>, t: &DetailTargets) {
+    // ✕ closes the modal (state dropped → labels gone next frame).
+    click_at(harness, t.close);
+    harness.step();
+    harness.step();
+    let found = texts_of(harness);
+    assert!(
+        !found.iter().any(|s| s == "STOP ALL"),
+        "✕ must close the modal"
+    );
+    assert!(
+        !found.iter().any(|s| s == "Kill disabled in POC"),
+        "closing must reset the kill feedback"
+    );
+
+    // Reopen fresh, then Escape closes it.
+    click_at(harness, t.chrome_row);
+    harness.step();
+    assert!(
+        texts_of(harness).iter().any(|s| s == "STOP ALL"),
+        "modal must reopen"
+    );
+    harness.key_down(egui::Key::Escape);
+    harness.event(egui::Event::Key {
+        key: egui::Key::Escape,
+        pressed: false,
+        modifiers: egui::Modifiers::NONE,
+        repeat: false,
+        physical_key: None,
+    });
+    harness.step();
+    assert!(
+        !texts_of(harness).iter().any(|s| s == "STOP ALL"),
+        "Escape must close the modal"
     );
 }

@@ -6,6 +6,7 @@
 //! timed repaint; headless tests keep explicit deterministic stepping.
 
 mod cadence;
+mod panels;
 mod poller;
 mod probes;
 
@@ -66,6 +67,9 @@ pub struct OverTheTopApp {
     process_groups: Vec<ott_core::ProcessGroup>,
     /// T25: processes-list sort attribute (v1 default: CPU descending).
     process_sort: ott_core::ProcessSort,
+    /// T35: open process-detail modal (group + PID selection + kill feedback);
+    /// `None` when closed.
+    process_detail: Option<widgets::process_detail::ProcessDetailState>,
     /// T27: network dotflow state (per-lane interpolators + column ring).
     network: widgets::network::NetworkState,
     /// T27: live-mode network sampling cadence (v1 2s `bandwidthUpdateInterval`).
@@ -182,6 +186,7 @@ impl OverTheTopApp {
             memory_permutations: widgets::memory::PermutationCache::default(),
             process_groups: Vec::new(),
             process_sort: ott_core::ProcessSort::default(),
+            process_detail: None,
             network: widgets::network::NetworkState::new(),
             network_cadence: UpdateCadence::new(Duration::from_millis(
                 widgets::network::POLL_INTERVAL_MS,
@@ -389,7 +394,6 @@ impl eframe::App for OverTheTopApp {
         if let Some(interval) = self.demo_repaint {
             ui.ctx().request_repaint_after(interval);
         }
-
         // Dot-grid background covering the whole viewport.
         let screen_rect = ui.max_rect();
         widgets::dot_grid::paint(ui, screen_rect);
@@ -400,7 +404,6 @@ impl eframe::App for OverTheTopApp {
         let layout = layout::Layout::compute_with_options(screen_rect.size(), options);
         let snapshot = self.take_frame_snapshot();
         let now_ms = self.anim_now_ms();
-
         // T20: in live mode, keep repainting while any dial primitive is
         // still moving between polls (lagged speed interpolation, 250ms core
         // ease, 5s fade clocks). Direct/headless modes repaint only when
@@ -408,84 +411,10 @@ impl eframe::App for OverTheTopApp {
         if self.poller.is_some() && self.cpu_anims.animating(now_ms) {
             ui.ctx().request_repaint_after(ANIM_REPAINT);
         }
+        self.paint_panels(ui, &layout.rects, &snapshot, now_ms);
 
-        for (panel, rect) in &layout.rects {
-            // Borderless floating widgets (§3.3): no frames, title bars, or
-            // borders — each widget paints directly onto the dot-lattice
-            // canvas within its exact lattice rect.
-            let painter = ui.painter_at(*rect);
-            match panel {
-                layout::Panel::Cpu => {
-                    widgets::cpu::paint(widgets::cpu::CpuPaint {
-                        ctx: ui.ctx(),
-                        painter: &painter,
-                        rect: *rect,
-                        snapshot: &snapshot.cpu,
-                        history: &self.cpu_history,
-                        anims: &self.cpu_anims,
-                        now_ms,
-                    });
-                }
-                layout::Panel::Memory => {
-                    // T19: render the cadence-gated memory snapshot (refreshed
-                    // on the calm 5s cadence), never the per-poll one.
-                    let zeroed = ott_core::SystemSnapshot::zeroed();
-                    let memory = self.memory_snapshot.as_ref().unwrap_or(&zeroed.memory);
-                    widgets::memory::paint(
-                        ui.ctx(),
-                        &painter,
-                        *rect,
-                        memory,
-                        &mut self.memory_permutations,
-                    );
-                }
-                layout::Panel::Processes => {
-                    // T25: interactive list — needs a real child ui (scroll
-                    // area, hover, sort buttons), not a painter-at.
-                    let max_mem = self
-                        .memory_snapshot
-                        .as_ref()
-                        .map_or(snapshot.memory.total, |m| m.total);
-                    let mut child = egui::Ui::new(
-                        ui.ctx().clone(),
-                        egui::Id::unique("processes_panel"),
-                        egui::UiBuilder::new().max_rect(*rect),
-                    );
-                    widgets::processes::paint(
-                        &mut child,
-                        &self.process_groups,
-                        max_mem,
-                        &mut self.process_sort,
-                    );
-                }
-                layout::Panel::Network => {
-                    // T27: dotflow lanes + legend row (painter-only, no
-                    // interactivity — same never-block fetch as processes).
-                    widgets::network::paint(ui.ctx(), &painter, *rect, &mut self.network);
-                }
-                layout::Panel::PingWeb => {
-                    // T28: hexagon status badges (painter-only floater).
-                    let st = &mut self.net_status;
-                    widgets::net_status::paint(ui.ctx(), &painter, *rect, st, now_ms);
-                }
-                layout::Panel::Disk => {
-                    // T33: v1 `DiskDisplay` — blob chart + divider + list.
-                    self.disk_hovered = None;
-                    widgets::disk_blobs::paint_display(
-                        ui,
-                        *rect,
-                        &mut self.disk_blobs,
-                        &self.disk_partitions,
-                        &mut self.disk_hovered,
-                    );
-                }
-                layout::Panel::Gpu => {
-                    // T34: VRAM bar strip (`None` renders v1's pre-first-update
-                    // gray strip with no header).
-                    widgets::gpu::paint(ui.ctx(), &painter, *rect, self.gpu_snapshot.as_ref());
-                }
-            }
-        }
+        // T35: process-detail modal — topmost overlay.
+        self.paint_process_detail_modal(ui, screen_rect);
     }
 }
 

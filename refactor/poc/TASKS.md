@@ -279,7 +279,7 @@ Complete **exactly ONE unchecked task per fresh-context iteration**, strictly in
 
 ## Phase 5 — Process Detail Modal (No-Op Kill) & Final Sign-Off
 
-- [ ] **T35: Process Detail Modal Overlay (Kill Buttons = Safe No-Op)**
+- [x] **T35: Process Detail Modal Overlay (Kill Buttons = Safe No-Op)**
   * Clicking a process row opens an in-app modal overlay displaying the grouped header, per-PID table (PID, name, command, CPU, MEM), row selection, and **Stop / Force Stop** buttons wired to safe **no-op** handlers (clear feedback banner: `"Kill disabled in POC"` — no signals sent).
   * Add headless `egui_kittest` tests opening/closing the modal, selecting a PID row, and confirming the buttons execute cleanly with no OS side effects.
   * **Visual Self-Check:** Export and inspect a modal-open screenshot with `view_file` verifying readable table, clean centering, and zero clipping.

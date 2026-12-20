@@ -17,9 +17,8 @@ impl OverTheTopApp {
         now_ms: u64,
     ) {
         for (panel, rect) in rects {
-            // Borderless floating widgets (§3.3): no frames, title bars, or
-            // borders — each widget paints directly onto the dot-lattice
-            // canvas within its exact lattice rect.
+            // Borderless floating widgets (§3.3): paint directly onto the
+            // dot-lattice canvas within the exact lattice rect.
             let painter = ui.painter_at(*rect);
             match panel {
                 layout::Panel::Cpu => {

@@ -1,19 +1,12 @@
-//! Over-the-Top monochrome HUD theme: the exact v1 palette (`SPEC.md` §3.1),
-//! bundled Exo typography (§3.2), and matching borderless `egui::Visuals`.
-//!
-//! The v1 modern theme is white-on-charcoal: `#242424` background, pure
-//! `#FFFFFF` foreground, and gray guide tones only. There are **no** color
-//! accents — the pastel hues from earlier drafts are forbidden.
+//! Over-the-Top monochrome HUD theme (SPEC §3.1–§3.2): the exact v1 palette,
+//! bundled Exo typography, and matching borderless `egui::Visuals`.
+//! White-on-charcoal only — no color accents.
 
 use std::sync::Arc;
 
 use eframe::egui::{
     Color32, CornerRadius, FontData, FontDefinitions, FontFamily, FontId, Stroke, Visuals,
 };
-
-// ---------------------------------------------------------------------------
-// Palette (SPEC §3.1, derived from v1 `scss/theme/modern/main.scss`)
-// ---------------------------------------------------------------------------
 
 /// Window/body/annulus-separator background `#242424` (v1 `$background`).
 pub const BG: Color32 = Color32::from_rgb(0x24, 0x24, 0x24);
@@ -39,10 +32,6 @@ pub const USED_CELL: Color32 = PRIMARY;
 pub const TEMP_HOT: Color32 = Color32::from_rgb(0xFF, 0x00, 0x00);
 /// Error fill `#c40606` (v1 `$error`, `.network-hexagon-error` status badges).
 pub const ERROR: Color32 = Color32::from_rgb(0xC4, 0x06, 0x06);
-
-// ---------------------------------------------------------------------------
-// Exo typography (SPEC §3.2) — bundled from v1 `resources/fonts/exo/static/`
-// ---------------------------------------------------------------------------
 
 /// Exo Regular (weight 400) — the default proportional face.
 const EXO_REGULAR: &[u8] = include_bytes!("../fonts/Exo-Regular.ttf");
@@ -97,8 +86,6 @@ pub fn font_definitions() -> FontDefinitions {
             .insert(FontFamily::Name(name.into()), vec![name.to_owned()]);
     }
 
-    // Exo Regular becomes the default proportional face; the other weights
-    // follow as fallbacks so proportional text always renders in Exo.
     let proportional = fonts
         .families
         .get_mut(&FontFamily::Proportional)

@@ -23,16 +23,14 @@ pub const CORE_FRAME_STROKE: f32 = 4.0;
 /// Angular step for wedge arc sampling: keeps the chord sagitta of the
 /// annulus-sector sub-intervals sub-pixel at instrument scale (cf. T9 bars).
 const WEDGE_ARC_STEP: f32 = 0.05;
-/// Half-width of the wedge fill's anti-aliasing feather, mirroring epaint's
-/// filled-path feathering (`TessellationOptions::feathering_size_in_pixels`
-/// defaults to `1.0`, and `fill_closed_path` offsets each outline point by
-/// `0.5 · feathering` on either side).
+/// Half-width of the wedge fill's anti-aliasing feather: mirrors epaint's
+/// `fill_closed_path`, which offsets each outline point by
+/// `0.5 · feathering_size_in_pixels` on either side.
 const WEDGE_FEATHER: f32 = 0.5;
 
 /// One per-core annulus wedge: an angular slot on the `0.4r → 0.6r` band
 /// whose white fill grows radially with the core's usage (v1 scales a filled
-/// pie slice by `(inner + (outer-inner)·usage) / outer` about the center,
-/// which is exactly an annulus-sector bar from the inset inner edge outward).
+/// pie slice about the center — equivalent to an annulus-sector bar).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct CoreWedge {
     /// Slot angles (radians; v1 `getStartAngle`/`getEndAngle`: no rotation,
@@ -47,8 +45,7 @@ pub struct CoreWedge {
     pub usage: f32,
 }
 
-/// The ±2 viewBox-unit bar inset (SPEC §5.1: "bars inset ±2px"), scaled with
-/// the dial radius so proportions hold at any widget size.
+/// The ±2-unit bar inset, scaled with the dial radius.
 fn core_bar_inset(r: f32) -> f32 {
     CORE_BAR_INSET_VIEWBOX * r / VIEWBOX_RADIUS
 }
@@ -63,13 +60,9 @@ pub(super) fn clamp_usage(v: f32) -> f32 {
     }
 }
 
-/// The N per-core wedges for `per_core`, one wedge per core.
-///
-/// Wedge `i` owns the angular slot `[2π·i/N, 2π·(i+1)/N]` (v1
-/// `getStartAngle`/`getEndAngle`, no rotation) and its white fill grows from
-/// the inset inner edge (`0.4r + inset`) outward to `0.4r + inset +
-/// band·usage`, never past the inset outer edge (`0.6r - inset`) — the v1
-/// "radial bar per core" effect, strictly inside the `0.4r → 0.6r` band.
+/// The N per-core wedges for `per_core`, one wedge per core on v1's angular
+/// slots, fill growing from the inset inner edge by usage and never past the
+/// inset outer edge — the v1 "radial bar per core" effect.
 pub fn core_wedges(r: f32, per_core: &[f32]) -> Vec<CoreWedge> {
     let inset = core_bar_inset(r);
     let inner = CORE_INNER_FRACTION * r + inset;
@@ -92,13 +85,9 @@ pub fn core_wedges(r: f32, per_core: &[f32]) -> Vec<CoreWedge> {
         .collect()
 }
 
-/// Shared boundary vertices of one wedge's filled annulus sector: the inner
-/// arc (`start → end`) followed by the usage-scaled fill-outer arc
-/// (`end → start`), each arc sampled at ≤ [`WEDGE_ARC_STEP`] radians so the
-/// chord sagitta stays sub-pixel. Adjacent sub-intervals reference the *same*
-/// vertices, so the whole wedge rasterizes from a single mesh with zero
-/// internal anti-aliased edges — the per-quad `PathShape` hairline seams
-/// (epaint feathering each separate shape's shared edge) are gone.
+/// Shared boundary vertices of one wedge's annulus sector: the inner arc
+/// (`start → end`) then the usage-scaled fill-outer arc (`end → start`), each
+/// sampled at ≤ [`WEDGE_ARC_STEP`] radians (sub-pixel chord sagitta).
 fn wedge_outline(center: Pos2, wedge: &CoreWedge) -> Vec<Pos2> {
     let span = wedge.end - wedge.start;
     let steps = ((span / WEDGE_ARC_STEP).ceil() as usize).clamp(1, 256);
@@ -121,9 +110,9 @@ fn wedge_outline(center: Pos2, wedge: &CoreWedge) -> Vec<Pos2> {
 }
 
 /// Outward unit normal of the closed outline at vertex `i`: the miter-averaged
-/// perpendicular of the two adjacent edges, signed by the loop's winding so it
-/// always points out of the wedge (reflex inner-arc vertices included — the
-/// outward normal there points toward the dial center, into the hole).
+/// perpendicular of the two adjacent edges, signed by the loop's winding so
+/// it always points out of the wedge (at reflex inner-arc vertices that means
+/// toward the dial center).
 fn outline_normals(outline: &[Pos2]) -> Vec<Vec2> {
     let n = outline.len();
     let mut area = 0.0;
@@ -158,14 +147,13 @@ fn outline_normals(outline: &[Pos2]) -> Vec<Vec2> {
 }
 
 /// One seamless triangle mesh per wedge:
-/// 1. an exact annulus-sector triangle strip — two triangles per angular
-///    sub-interval over the shared [`wedge_outline`] vertices. Edges shared
-///    between triangles of a *single* mesh never anti-alias (the rasterizer's
-///    fill rule covers them once), so the internal sub-interval boundaries are
-///    pure coverage with no hairline seam;
-/// 2. epaint's filled-path feather ring (`fill_closed_path`: a `0.5px`
-///    opaque→transparent gradient band around the closed outline) so the
-///    usage edge keeps its anti-aliasing exactly as a `PathShape` fill would.
+/// 1. an exact annulus-sector triangle strip over the shared [`wedge_outline`]
+///    vertices — edges shared within a *single* mesh never anti-alias (the
+///    rasterizer's fill rule covers them once), so the per-quad `PathShape`
+///    hairline seams (epaint feathering each separate shape's shared edge)
+///    are gone;
+/// 2. epaint's `fill_closed_path` feather ring (a `0.5px` opaque→transparent
+///    gradient band) so the usage edge keeps its anti-aliasing.
 fn wedge_mesh(center: Pos2, wedge: &CoreWedge) -> Mesh {
     let outline = wedge_outline(center, wedge);
     let n = outline.len();
@@ -211,9 +199,8 @@ fn wedge_mesh(center: Pos2, wedge: &CoreWedge) -> Mesh {
 }
 
 /// Closed outline of one wedge's **full-band** annulus segment (v1
-/// `CpuCoreUsageGraphFrame`): inner arc `0.4r`, radial edge, outer arc
-/// `0.6r`, radial edge back to the start. Stroked with the 4px background
-/// color it becomes the negative-space separator between wedges.
+/// `CpuCoreUsageGraphFrame`): inner arc, radial edge, outer arc, radial edge
+/// back to the start.
 fn frame_outline_points(center: Pos2, radius: f32, wedge: &CoreWedge) -> Vec<Pos2> {
     let inner = CORE_INNER_FRACTION * radius;
     let outer = CORE_OUTER_FRACTION * radius;
@@ -244,17 +231,9 @@ fn usage_color(_fraction: f32) -> Color32 {
     theme::PRIMARY
 }
 
-/// Per-core annulus (SPEC §5.1 / v1 `CpuCoreUsageGraph`, draw order
-/// background → bars → frame):
-/// 1. the mid-radius guide circle (v1 `cpu-cores-background-guide`,
-///    `GUIDE_SECONDARY`) behind the wedges;
-/// 2. the N usage-scaled `PRIMARY` white wedges;
-/// 3. the 4px `BG`-colored frame strokes that cut the negative-space
-///    separators between wedges, then the inner/outer boundary circles
-///    (`GUIDE_SECONDARY` / `GUIDE_PRIMARY`) on top.
-///
-/// The band (0.4r → 0.6r) sits strictly between the temp orbit (0.3r) and
-/// the speed arc (0.65r): zero overlap on either side.
+/// Per-core annulus (v1 draw order background → bars → frame): mid-radius
+/// guide circle, usage-scaled white wedges, 4px `BG` negative-space frame
+/// strokes, then the inner/outer boundary circles on top.
 pub(super) fn paint_core_annulus(painter: &Painter, center: Pos2, radius: f32, per_core: &[f32]) {
     let wedges = core_wedges(radius, per_core);
     if wedges.is_empty() {
@@ -265,11 +244,7 @@ pub(super) fn paint_core_annulus(painter: &Painter, center: Pos2, radius: f32, p
     let mid = (CORE_INNER_FRACTION + CORE_OUTER_FRACTION) * 0.5 * radius;
     painter.circle_stroke(center, mid, Stroke::new(1.0, theme::GUIDE_SECONDARY));
 
-    // Usage-scaled white wedges (v1 `.cpu-cores-bar`: fill $primary, no
-    // stroke). One seamless mesh per wedge: the shared-vertex triangle strip
-    // has no internal anti-aliased edges (the per-quad `PathShape` fills
-    // feathered every sub-sector edge and left hairline seams between them),
-    // while the outline feather ring keeps the usage edge anti-aliased.
+    // Usage-scaled white wedges (v1 `.cpu-cores-bar`: fill $primary, no stroke).
     for wedge in &wedges {
         if wedge.fill_outer <= wedge.inner {
             continue; // Zero-usage core: nothing to paint.
@@ -277,8 +252,6 @@ pub(super) fn paint_core_annulus(painter: &Painter, center: Pos2, radius: f32, p
         painter.add(wedge_mesh(center, wedge));
     }
 
-    // 4px background-colored frame segments: negative-space separators, not
-    // borders (v1 `.cpu-cores-frame-segment`, §3.3).
     for wedge in &wedges {
         painter.add(PathShape::line(
             frame_outline_points(center, radius, wedge),

@@ -1,9 +1,7 @@
-//! 270° speed arc (SPEC §5.1 / v1 `CpuSpeedGraph` + `SpeedBar`) and the
-//! curved bottom GHz label (v1 `SpeedLabel`): 76 radial tick lines on the
-//! `0.65r → 0.75r` band — white up to the lagged interpolated avg/max
-//! frequency fraction, gray beyond — with the `"{cur:.2} GHz / {max:.2} GHz"`
-//! run per-glyph rotated along the `0.7r` bottom arc inside the arc's
-//! 6-o'clock gap.
+//! Speed arc and curved bottom GHz label (SPEC §5.1 / v1 `CpuSpeedGraph`,
+//! `SpeedBar`, `SpeedLabel`): 76 radial ticks on the `0.65r → 0.75r` band,
+//! white up to the lagged interpolated avg/max frequency fraction, with the
+//! `"{cur:.2} GHz / {max:.2} GHz"` run curved along the `0.7r` bottom arc.
 
 use eframe::egui::epaint::TextShape;
 use eframe::egui::{self, accesskit, FontId, Painter, Pos2, Stroke, Vec2};
@@ -22,17 +20,17 @@ pub const SPEED_TICKS: usize = SPEED_SEGMENTS + 1;
 /// remaining 90° gap sits at 6 o'clock, where the curved GHz label lands.
 pub const SPEED_START_ANGLE: f32 = 0.75 * std::f32::consts::PI;
 pub const SPEED_END_ANGLE: f32 = 2.25 * std::f32::consts::PI;
-/// Speed-label arc radius as a fraction of `r`: the speed band midpoint
-/// `(0.65r + 0.75r) / 2 = 0.7r` (SPEC §5.1 / v1 `SpeedLabel` path radius).
+/// Speed-label arc radius: the speed band midpoint `(0.65r + 0.75r) / 2`
+/// (v1 `SpeedLabel` path radius).
 pub const SPEED_LABEL_FRACTION: f32 = 0.7;
-/// v1 `.cpu-speed-label`: 12px Exo regular (weight normal) in the 300-unit
-/// viewBox, scaled with the dial like the other readout runs.
+/// v1 `.cpu-speed-label`: 12px Exo regular in the 300-unit viewBox, scaled
+/// with the dial like the other readout runs.
 const SPEED_LABEL_SIZE_VIEWBOX: f32 = 12.0;
 /// 6 o'clock (screen-down) in the y-down angle convention: the midpoint of
 /// the speed arc's 90° gap, where the curved label is centered.
 const LABEL_BOTTOM_ANGLE: f32 = 0.5 * std::f32::consts::PI;
 
-/// One radial tick line of the speed-arc band (SPEC §5.1 / v1 `SpeedBar`).
+/// One radial tick line of the speed-arc band (v1 `SpeedBar`).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct SpeedTick {
     /// Tick angle (radians; 0 = 3 o'clock, clockwise on screen).
@@ -46,10 +44,9 @@ pub struct SpeedTick {
     pub active: bool,
 }
 
-/// The 76 radial ticks of the speed arc (SPEC §5.1 / v1 `CpuSpeedGraph`):
-/// 75 segments evenly spaced over the 270° sweep from `0.75π` to `2.25π`,
-/// leaving the 90° gap centered at 6 o'clock. A tick is active (white) when
-/// its `percent` is at or below `fraction` (v1 `percent <= speed/maxSpeed`).
+/// The 76 speed-arc ticks: 75 segments evenly spaced over the 270° sweep,
+/// each active (white) when its `percent` is at or below `fraction` (v1
+/// `percent <= speed/maxSpeed`).
 pub fn speed_ticks(r: f32, fraction: f32) -> Vec<SpeedTick> {
     let inner = SPEED_INNER_FRACTION * r;
     let outer = SPEED_OUTER_FRACTION * r;
@@ -90,36 +87,28 @@ pub fn speed_label_text(current_ghz: f32, max_ghz: f32) -> String {
 /// One glyph placed on the curved bottom speed-label arc.
 #[derive(Debug, Clone, PartialEq)]
 pub struct SpeedGlyph {
-    /// The character this shape renders. Whitespace occupies arc length but
-    /// paints no ink (the paint loop skips it).
+    /// The character this shape renders; whitespace occupies arc length but
+    /// paints no ink.
     pub chr: char,
     /// Arc angle of the glyph's baseline center (radians; 0 = 3 o'clock,
     /// clockwise on screen). 6 o'clock (the bottom) is `π/2`.
     pub angle: f32,
-    /// `TextShape` rotation in clockwise radians: the arc tangent direction
-    /// at [`Self::angle`] (zero at 6 o'clock, so the bottom glyph is upright
-    /// and the run reads right-side-up around the bottom, like v1).
+    /// Arc tangent direction at [`Self::angle`] (zero at 6 o'clock, so the
+    /// bottom glyph is upright and the run reads right-side-up).
     pub rotation: f32,
-    /// The arc point the glyph's baseline center lands on (`0.7r` from the
-    /// dial center, on the speed band's mid-radius).
+    /// Arc point the glyph's baseline center lands on (`0.7r` from center).
     pub anchor: Pos2,
-    /// `TextShape` pivot (the rotation origin): placing the glyph's
-    /// galley-local baseline center here and rotating by [`Self::rotation`]
-    /// lands it exactly on [`Self::anchor`].
+    /// `TextShape` pivot (rotation origin) that lands the glyph's galley-local
+    /// baseline center exactly on [`Self::anchor`].
     pub pos: Pos2,
 }
 
-/// Place `text` along the bottom arc of radius [`SPEED_LABEL_FRACTION`]·`radius`
-/// centered at `center`, centered on 6 o'clock (SPEC §5.1 / v1 `SpeedLabel`:
-/// a `textPath` on the bottom half-circle with `startOffset: 50%`).
-///
-/// Each glyph rides the arc at the angle its advance midpoint maps to
-/// (`arc_length = radius · angle`, reading left→right along the bottom), and
-/// rotates to the arc tangent so the text stays right-side-up around 6
-/// o'clock — v1's bottom-half path `M cx-ρ cy A ρ ρ 0 0 0 cx+ρ cy` drawn
-/// per-glyph with `TextShape::angle`. Advances come from the laid-out galley,
-/// so the run is optically centered on 6 o'clock at any dial size (font size
-/// and `ρ` scale together with `r`).
+/// Place `text` along the bottom arc of radius [`SPEED_LABEL_FRACTION`]·`radius`,
+/// centered on 6 o'clock (v1 `SpeedLabel`: bottom-half `textPath`,
+/// `startOffset: 50%`). Each glyph rides the arc at its advance-midpoint
+/// angle and rotates to the arc tangent, so the run stays right-side-up;
+/// advances come from the laid-out galley, keeping it optically centered at
+/// any dial size.
 pub fn speed_label_glyphs(
     painter: &Painter,
     center: Pos2,
@@ -178,12 +167,9 @@ fn rotate_cw(angle: f32, v: Vec2) -> Vec2 {
     Vec2::new(c * v.x - s * v.y, s * v.x + c * v.y)
 }
 
-/// Speed arc (SPEC §5.1 / v1 `CpuSpeedGraph` + `SpeedBar`): 76 radial 1px
-/// tick lines on the `0.65r → 0.75r` band spanning 270° (`0.75π → 2.25π`,
-/// gap at 6 o'clock). Ticks at or below `fraction` (the lagged interpolated
-/// avg/max frequency, T20) are `PRIMARY` white; the rest stay `GUIDE_PRIMARY`
-/// gray (v1 `.cpu-speed-bar` inactive). The band sits strictly inside the
-/// history ring (0.8r) with no overlap.
+/// Speed arc: ticks at or below the lagged interpolated avg/max `fraction`
+/// (T20) are `PRIMARY` white; the rest stay `GUIDE_PRIMARY` gray (v1
+/// `.cpu-speed-bar` inactive).
 pub(super) fn paint_speed_arc(painter: &Painter, center: Pos2, radius: f32, fraction: f32) {
     for tick in speed_ticks(radius, fraction) {
         let color = if tick.active {
@@ -201,14 +187,10 @@ pub(super) fn paint_speed_arc(painter: &Painter, center: Pos2, radius: f32, frac
     }
 }
 
-/// Curved bottom GHz label (SPEC §5.1 / v1 `SpeedLabel`): the
-/// `"{cur:.2} GHz / {max:.2} GHz"` run in 12px Exo regular, curved along the
-/// `0.7r` bottom arc with per-glyph [`TextShape`] rotation, filling the
-/// speed arc's reserved 6-o'clock gap. v1 renders no label until both speeds
-/// exist (`CpuSpeedGraph` returns null without them), so missing or
-/// non-finite frequencies draw nothing. The run is also registered as an
-/// `accesskit::Role::Label` node (painter text never reaches the widget tree
-/// on its own — T4 API note).
+/// Curved bottom GHz label in the speed arc's 6-o'clock gap; draws nothing
+/// until both speeds exist (v1 `CpuSpeedGraph` returns null without them).
+/// The run registers an `accesskit::Role::Label` node (painter text alone
+/// never reaches the widget tree — T4 API note).
 pub(super) fn paint_speed_label(
     ctx: &egui::Context,
     painter: &Painter,
@@ -217,7 +199,7 @@ pub(super) fn paint_speed_label(
     snapshot: &ott_core::CpuSnapshot,
 ) {
     let (Some(cur), Some(max)) = (snapshot.avg_freq_ghz, snapshot.max_freq_ghz) else {
-        return; // v1: no label until both speeds exist.
+        return;
     };
     if !cur.is_finite() || !max.is_finite() {
         return;
@@ -232,7 +214,7 @@ pub(super) fn paint_speed_label(
 
     for glyph in speed_label_glyphs(painter, center, radius, &text, font.clone()) {
         if glyph.chr.is_whitespace() {
-            continue; // Occupies arc length; paints no ink.
+            continue;
         }
         let galley = painter.layout_no_wrap(glyph.chr.to_string(), font.clone(), theme::PRIMARY);
         let mut shape = TextShape::new(glyph.pos, galley, theme::PRIMARY);

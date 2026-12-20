@@ -26,14 +26,11 @@ const TEMP_GRADIENT_MAX_C: f32 = 100.0;
 /// v1 dot radius `r: 2` in viewBox units, scaled with the dial (like the
 /// core-bar inset) so proportions hold at any widget size.
 pub(super) const TEMP_DOT_RADIUS_VIEWBOX: f32 = 2.0;
-/// Half an orbit (v1 `temperature/index.tsx` flags the slot
-/// `currentIndex + 0.5·numDots` for `fadeOut`): dots aged this many samples
-/// or older are flagged and ramp toward 0 alpha as the write head approaches
-/// their slot.
+/// Half an orbit of dots stays bright: v1 `temperature/index.tsx` flags the
+/// slot `currentIndex + 0.5·numDots` for `fadeOut`.
 const TEMP_FADE_KEEP: usize = TEMP_SLOTS / 2;
-/// v1 `temperature/index.tsx` `newFades[currentIndex + 0.5·numDots]`: on
-/// every push the orbit slot that starts its 5s fade sits half an orbit
-/// ahead of the write head — `TEMP_FADE_KEEP` = 6 slots past it.
+/// The orbit slot starting its 5s fade sits [`TEMP_FADE_KEEP`] slots ahead
+/// of the write head.
 pub(super) const TEMP_FADE_OFFSET: usize = TEMP_FADE_KEEP;
 
 /// One temperature-orbit dot: a sample's reading placed on its fixed angular
@@ -53,16 +50,14 @@ pub struct TempDot {
     pub dot_radius: f32,
     /// `WHITE_RED_GRADIENT` color for the sample's temperature.
     pub color: Color32,
-    /// Fade alpha: 1.0 across the newest half-orbit, ramping down for older
-    /// dots (deterministic stand-in for v1's 5s `fadeOut`).
+    /// Fade alpha from the per-slot 5s fade clock (1.0 across the newest
+    /// half-orbit, ramping down for older dots).
     pub alpha: f32,
 }
 
-/// The `WHITE_RED_GRADIENT` dot color for a temperature reading (v1
-/// `getColorForPercentage` with `MIN_TEMP_RED`=80 / `MAX_TEMP_RED`=100):
-/// ≤80°C pure `PRIMARY` white, ≥100°C pure `TEMP_HOT` `#FF0000`, linear
-/// lerp between with v1's per-channel floor. Non-finite readings read as
-/// white instead of panicking.
+/// The `WHITE_RED_GRADIENT` dot color (v1 `getColorForPercentage`): ≤80°C
+/// pure white, ≥100°C pure `TEMP_HOT`, linear per-channel lerp between;
+/// non-finite readings read as white instead of panicking.
 pub fn temp_gradient_color(temp_c: f32) -> Color32 {
     if !temp_c.is_finite() {
         return theme::PRIMARY;
@@ -74,20 +69,11 @@ pub fn temp_gradient_color(temp_c: f32) -> Color32 {
     Color32::from_rgb(255, cool, cool)
 }
 
-/// The temperature-orbit dots for buffered per-sample temps (oldest →
-/// newest), one dot per *available* sample, placed on v1's fixed angular
-/// slots by the rotating orbit write head.
-///
-/// v1 `temperature/index.tsx` keeps `numDots` fixed slots — slot `i` at
-/// angle `2π·i/N` (slot 0 at 3 o'clock, slots advance clockwise) — and a
-/// write head that advances one slot clockwise per sample. `newest_slot` is
-/// the fixed slot the newest sample occupies (the head's previous position);
-/// older dots trail counter-clockwise one slot each. Dot alpha comes from
-/// the per-slot 5s fade clocks (T20): a slot flagged half an orbit ahead of
-/// the head ramps 1 → 0 over [`FADE_DURATION_MS`](crate::anim::FADE_DURATION_MS)
-/// of the caller's clock and stays at 0 (`forwards`) until the head rewrites
-/// the slot. `TempReading::Unavailable` (and non-finite) samples emit **no**
-/// dot — graceful absence, never a placeholder ring.
+/// Orbit dots for buffered per-sample temps (oldest → newest), one per
+/// *available* sample on v1's fixed angular slots: `newest_slot` holds the
+/// newest sample and older ones trail counter-clockwise; alpha comes from the
+/// per-slot 5s fade clocks. `TempReading::Unavailable` (and non-finite)
+/// samples emit **no** dot — graceful absence, never a placeholder ring.
 pub fn temp_dots(
     r: f32,
     temps: &[Option<f32>],
@@ -108,7 +94,7 @@ pub fn temp_dots(
         .filter_map(|(i, &temp)| {
             let temp = match temp {
                 Some(t) if t.is_finite() => t,
-                _ => return None, // Unavailable sample: no dot (graceful).
+                _ => return None,
             };
             let age = n - 1 - i;
             let slot =
@@ -125,13 +111,8 @@ pub fn temp_dots(
         .collect()
 }
 
-/// Temperature orbit (SPEC §5.1 / v1 `CpuTemperatureGraph` + T18 write head):
-/// one dot per available sample on its fixed angular slot of the `0.3r` ring
-/// — white below 80°C, lerping to `#FF0000` at 100°C — faded to **0 alpha**
-/// past half an orbit (v1 `fadeOut`: opacity 1 → 0, `forwards`).
-/// `TempReading::Unavailable` samples emit no dot: graceful absence, no
-/// placeholder ring (T12 removes the old muted-dash placeholder; v1 has no
-/// unavailable state to mirror).
+/// Paint the orbit: one dot per available sample, alpha from the per-slot
+/// 5s fade clocks; fully faded dots paint nothing.
 pub(super) fn paint_temp_orbit(ring: &SlotRing, temps: &[Option<f32>]) {
     for dot in temp_dots(
         ring.radius,
@@ -141,7 +122,7 @@ pub(super) fn paint_temp_orbit(ring: &SlotRing, temps: &[Option<f32>]) {
         ring.now_ms,
     ) {
         if dot.alpha <= 0.0 {
-            continue; // Fully faded out: nothing visible to paint.
+            continue;
         }
         ring.painter.add(CircleShape::filled(
             radial(ring.center, dot.angle, dot.radius),

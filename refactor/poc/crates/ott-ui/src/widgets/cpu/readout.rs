@@ -38,12 +38,9 @@ pub struct CenterReadout {
     pub label_font: FontId,
 }
 
-/// Build the center readout for an overall usage fraction (0.0..=1.0) at
-/// dial radius `r` (SPEC §5.1 / v1 `CpuUsageOverall`): the integer usage in
-/// 30px Exo Light at `(cx, cy - 5)` and the `CPU` title in 12px Exo Bold at
-/// `(cx, cy + 20)`, both centered. Offsets and font sizes scale with the
-/// dial (`r / 145`, the v1 viewBox ratio) so proportions hold at any widget
-/// size; out-of-range and non-finite samples clamp/degrade to `0`/`100`.
+/// Center readout for an overall usage fraction (0.0..=1.0): integer usage +
+/// `CPU` title at v1's viewBox offsets, scaled with the dial (`r / 145`);
+/// out-of-range and non-finite samples clamp/degrade to `0`/`100`.
 pub fn center_readout(r: f32, overall: f32) -> CenterReadout {
     let scale = r / VIEWBOX_RADIUS;
     let pct = if overall.is_finite() {
@@ -61,12 +58,9 @@ pub fn center_readout(r: f32, overall: f32) -> CenterReadout {
     }
 }
 
-/// Center readout (SPEC §5.1 / v1 `CpuUsageOverall`): the integer overall
-/// usage in 30px Exo Light at `(cx, cy - 5)` and the `CPU` title in 12px Exo
-/// Bold at `(cx, cy + 20)` — both centered, both `PRIMARY` white, breathing
-/// inside the `0.3r` temp orbit. Each run is registered as an
-/// `accesskit::Role::Label` node (egui painter text never reaches the widget
-/// tree on its own — T4 API note).
+/// Paint both runs centered and `PRIMARY` white, breathing inside the `0.3r`
+/// temp orbit. Each run registers an `accesskit::Role::Label` node (painter
+/// text alone never reaches the widget tree — T4 API note).
 pub(super) fn paint_readout(
     ctx: &egui::Context,
     painter: &Painter,

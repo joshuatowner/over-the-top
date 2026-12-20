@@ -291,7 +291,7 @@ Complete **exactly ONE unchecked task per fresh-context iteration**, strictly in
   * Capture a short live Xvfb screenshot of the release binary (`--demo`) and visually compare against `refactor/poc/reference/v1_reference_full.png`.
   * Add concise `refactor/poc/README.md` with build, run (`--demo` + live), and test instructions.
 
-- [ ] **T37: Trim Redundant Comments Across `refactor/poc/crates/`**
+- [x] **T37: Trim Redundant Comments Across `refactor/poc/crates/`**
   * Review the heaviest-commented files (`anim.rs`, `app.rs`, `theme.rs`, `memory.rs`, and the split `widgets/cpu/*.rs` files) and condense repetitive doc/inline comments down to concise 1–2 line notes that state non-obvious `why` and v1 source references **once** (no behavior or logic changes).
   * **Self-Verification Gate:**
     * `./scripts/check_file_len.sh && cargo fmt --all -- --check && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace`

@@ -3,11 +3,10 @@
 
 use std::time::Duration;
 
-/// Per-subsystem refresh cadence (T19): a subsystem (here, the memory block
-/// matrix) updates on its own calmer interval than the main telemetry stream,
-/// so memory never churns on every 1s poll. Time is injected as elapsed
-/// milliseconds by the caller, keeping the gate fully deterministic under
-/// test (no wall-clock dependency inside this type).
+/// Per-subsystem refresh cadence (T19): a subsystem updates on its own
+/// calmer interval than the main telemetry stream, so memory never churns on
+/// every 1s poll. Time is injected as elapsed milliseconds by the caller —
+/// no wall-clock dependency inside this type.
 #[derive(Debug, Clone)]
 pub struct UpdateCadence {
     interval: Duration,

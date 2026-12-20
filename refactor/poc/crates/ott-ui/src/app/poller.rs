@@ -18,8 +18,8 @@ pub struct TelemetryPoller {
 
 impl TelemetryPoller {
     /// Spawn a polling thread using `provider` at `interval`, requesting a
-    /// repaint on every new snapshot. `egui::Context` is internally
-    /// `Arc`-backed, so it is cheap and safe to move into the thread.
+    /// repaint on every new snapshot (`egui::Context` is `Arc`-backed, safe
+    /// to move into the thread).
     pub fn spawn(provider: ProviderHandle, interval: Duration, ctx: egui::Context) -> Self {
         let (tx, rx) = mpsc::channel();
         let (stop_tx, stop_rx) = mpsc::channel();
@@ -51,18 +51,14 @@ impl TelemetryPoller {
         }
     }
 
-    /// Build a poller around pre-built channels without spawning a thread.
-    ///
-    /// Test seam: behavioral tests deliver snapshots on demand through `rx`
-    /// and verify that history advances only for those deliveries.
+    /// Test seam: build around pre-built channels so tests deliver snapshots
+    /// on demand and verify history advances only for those deliveries.
     pub fn from_channels(rx: Receiver<ott_core::SystemSnapshot>, stop: Option<Sender<()>>) -> Self {
         Self { rx, stop }
     }
 
-    /// Take the newest snapshot that arrived **since the previous call**.
-    ///
-    /// Returns `None` when no new poll landed — plain UI repaints must never
-    /// be mistaken for fresh telemetry.
+    /// Take the newest snapshot that arrived **since the previous call**
+    /// (`None` on plain UI repaints — never mistaken for fresh telemetry).
     pub fn poll_new(&mut self) -> Option<ott_core::SystemSnapshot> {
         let mut newest = None;
         while let Ok(snapshot) = self.rx.try_recv() {

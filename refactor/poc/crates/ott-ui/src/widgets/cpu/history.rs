@@ -16,10 +16,8 @@ pub const COMPASS_TICKS: usize = 72;
 /// History samples kept at full opacity; older bars fade out (§5.1: bars
 /// older than the most recent 45 samples fade to transparent).
 pub const FADE_KEEP: usize = 45;
-/// v1 `bars.tsx` `beginFadeIndex = numBars·0.25 + currentIndex`: on every
-/// push the slot that starts its 5s fade sits a quarter of the ring ahead of
-/// the write head — i.e. `HISTORY_SAMPLES - FADE_KEEP` = 15 slots past it
-/// (the sample 45 samples old).
+/// v1 `bars.tsx` `beginFadeIndex = numBars·0.25 + currentIndex`: the slot
+/// starting its 5s fade sits a quarter ring ahead of the write head.
 pub(super) const HIST_FADE_OFFSET: usize = HISTORY_SAMPLES - FADE_KEEP;
 /// History-ring band as fractions of the dial radius (`0.8r → r`, §5.1).
 pub const HISTORY_INNER_FRACTION: f32 = 0.8;
@@ -53,18 +51,10 @@ pub struct HistoryBar {
     pub alpha: f32,
 }
 
-/// The history-bar sectors for `samples` (oldest → newest), one per sample,
-/// placed on v1's fixed angular slots by the rotating write head.
-///
-/// v1 `bars.tsx` keeps `numBars` fixed slots — slot `i` spans
-/// `[2πi/N, 2π(i+1)/N] ± anglePadding`, slot 0 at 3 o'clock — and a write
-/// head that advances one slot clockwise per sample. `newest_slot` is the
-/// fixed slot the newest sample occupies (the head's previous position);
-/// older samples trail counter-clockwise one slot each. Bar alpha comes from
-/// the per-slot 5s fade clocks (T20): a slot flagged a quarter ring ahead of
-/// the head ramps 1 → 0 over [`FADE_DURATION_MS`](crate::anim::FADE_DURATION_MS)
-/// of the caller's clock and stays at 0 (`forwards`) until the head rewrites
-/// the slot.
+/// History-bar sectors for `samples` (oldest → newest), one per sample, on
+/// v1's fixed angular slots: `newest_slot` holds the newest sample and older
+/// ones trail counter-clockwise; alpha comes from the per-slot 5s fade
+/// clocks, which hold at 0 (`forwards`) until the head rewrites the slot.
 pub fn history_bars(
     r: f32,
     samples: &[f32],
@@ -72,8 +62,6 @@ pub fn history_bars(
     fades: &[FadeOut],
     now_ms: u64,
 ) -> Vec<HistoryBar> {
-    // v1 insets the bars `padding = 3` viewBox units from BOTH band edges,
-    // so a 100% spike never overdraws the guide circles or CPU_DIVIDER.
     let inset = history_bar_inset(r);
     let inner = HISTORY_INNER_FRACTION * r + inset;
     let outer = HISTORY_OUTER_FRACTION * r - inset;
@@ -99,8 +87,8 @@ pub fn history_bars(
         .collect()
 }
 
-/// The ±3 viewBox-unit history-bar inset (v1 `bars.tsx` `padding = 3`),
-/// scaled with the dial radius so proportions hold at any widget size.
+/// The bar inset scaled with the dial radius so proportions hold at any
+/// widget size.
 fn history_bar_inset(r: f32) -> f32 {
     HISTORY_BAR_INSET_VIEWBOX * r / super::VIEWBOX_RADIUS
 }
@@ -117,9 +105,8 @@ pub struct CompassTick {
     pub major: bool,
 }
 
-/// The 72-tick compass backdrop (SPEC §5.1 / v1 `CpuHistoryGraphBackground`):
-/// a tick every 5°, every 3rd one a longer major tick starting at ¾ of the
-/// band (minor ticks at ⅞).
+/// The 72-tick compass backdrop: a tick every 5°, every 3rd a longer major
+/// starting at ¾ of the band (minors at ⅞).
 pub fn compass_ticks(r: f32) -> Vec<CompassTick> {
     let inner = HISTORY_INNER_FRACTION * r;
     let band = r - inner;
@@ -138,10 +125,9 @@ pub fn compass_ticks(r: f32) -> Vec<CompassTick> {
         .collect()
 }
 
-/// Concentric guide circles of the history ring (SPEC §5.1 / v1
-/// `CpuHistoryGraphBackground`): inner `CPU_DIVIDER` boundary plus the
-/// quarter- and half-band `GUIDE_SECONDARY` guides. The outer boundary
-/// circle is **hidden** — the active v1 `modern` theme sets
+/// Concentric guide circles: the inner `CPU_DIVIDER` boundary plus
+/// quarter-/half-band `GUIDE_SECONDARY` guides. The outer boundary circle is
+/// **hidden** — v1's active `modern` theme sets
 /// `.cpu-history-background-outer { display: none }` (T17).
 pub fn history_guide_circles(r: f32) -> [(f32, Color32); 3] {
     let inner = HISTORY_INNER_FRACTION * r;
@@ -153,15 +139,10 @@ pub fn history_guide_circles(r: f32) -> [(f32, Color32); 3] {
     ]
 }
 
-/// Outer history ring (SPEC §5.1 / v1 `CpuHistoryGraph` + `bars.tsx`): the
-/// 72-tick compass backdrop with its concentric guide circles first, then the
-/// 60 usage-scaled annulus-sector bars on top — v1 draws
-/// `CpuHistoryGraphBackground` before `CpuHistoryGraphBars`, so the backdrop
-/// sits behind the bars. Bars ride v1's fixed angular slots at the rotating
-/// write head position (`newest_slot`); fully faded bars paint nothing.
+/// Paint order mirrors v1: compass backdrop first, usage-scaled bars on top
+/// (`CpuHistoryGraphBackground` before `CpuHistoryGraphBars`); fully faded
+/// bars paint nothing.
 pub(super) fn paint_history_ring(ring: &SlotRing, samples: &[f32]) {
-    // Compass backdrop: a radial graduation every 5°, every 3rd one a longer
-    // major tick (1px SVG-default strokes, v1 SCSS).
     for tick in compass_ticks(ring.radius) {
         let color = if tick.major {
             theme::GUIDE_PRIMARY
@@ -177,16 +158,11 @@ pub(super) fn paint_history_ring(ring: &SlotRing, samples: &[f32]) {
         );
     }
 
-    // Concentric guides: inner boundary plus the quarter- and half-band
-    // circles (the outer boundary is hidden per v1's modern theme, T17).
     for (guide_radius, color) in history_guide_circles(ring.radius) {
         ring.painter
             .circle_stroke(ring.center, guide_radius, Stroke::new(1.0, color));
     }
 
-    // History bars: one annulus sector per sample on its fixed slot, filled
-    // outward by usage, white with older samples faded (v1
-    // `.cpu-history-bar` + `cpu-fade-out` to 0 alpha, T17).
     for bar in history_bars(
         ring.radius,
         samples,
@@ -206,11 +182,10 @@ pub(super) fn paint_history_ring(ring: &SlotRing, samples: &[f32]) {
     }
 }
 
-/// Closed polygon of one history-bar annulus sector: the inner arc
-/// (`start → end`), a radial jump, then the outer arc (`end → start`); the
-/// starting radial edge closes it. The arcs make the polygon very slightly
-/// concave, but the deviation is sub-pixel at bar scale (~0.01px at r=145),
-/// so epaint's convex fan tessellation is visually exact.
+/// Closed polygon of one bar's annulus sector: the inner arc (`start → end`),
+/// a radial jump, then the outer arc (`end → start`). The arcs make the
+/// polygon slightly concave, but the sub-pixel deviation keeps epaint's
+/// convex fan tessellation visually exact at bar scale.
 fn annulus_sector_points(center: Pos2, bar: &HistoryBar) -> Vec<Pos2> {
     let mut points = Vec::with_capacity(2 * (BAR_ARC_STEPS + 1));
     for i in 0..=BAR_ARC_STEPS {

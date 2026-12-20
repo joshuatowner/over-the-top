@@ -1,15 +1,8 @@
-//! CPU widget: the v1 concentric precision-instrument dial (`SPEC.md` §5.1).
-//!
-//! Ring modules, outside-in: [`history`] (60-sample radial history ring over a
-//! 72-tick compass backdrop), [`speed`] (270° GHz speed arc + curved bottom
-//! label), [`cores`] (per-core annulus wedges), [`temp`] (12-dot temperature
-//! orbit), and [`readout`] (center number + `CPU` title) — composed by
-//! [`paint`]. [`CpuHistory`] is the push-only sample state (the app pushes a
-//! sample only when a new telemetry snapshot arrives, never on plain
-//! repaints); [`CpuAnims`] carries the T20 motion layer (`crate::anim`)
-//! evaluated at the caller's `now_ms` — wall clock in live mode, frozen
-//! virtual tick in headless snapshots. Monochrome only (T7): `PRIMARY` white
-//! and gray guide tiers on the `#242424` canvas.
+//! CPU dial widget: v1's concentric precision instrument (`SPEC.md` §5.1),
+//! composed outside-in by [`paint`] from the ring modules [`history`],
+//! [`speed`], [`cores`], [`temp`], and [`readout`]. [`CpuHistory`] holds the
+//! push-only sample state; [`CpuAnims`] the T20 motion layer, evaluated at
+//! the caller's `now_ms` (wall clock live, frozen virtual tick headless).
 
 mod cores;
 mod history;
@@ -63,20 +56,16 @@ pub(super) fn radial(center: Pos2, angle: f32, radius: f32) -> Pos2 {
     center + Vec2::new(angle.cos(), angle.sin()) * radius
 }
 
-/// Rolling CPU usage + temperature history for the dial widget.
-///
-/// Kept outside the widget draw function so history persists across frames.
-/// The **app** pushes a sample only when a new telemetry snapshot arrives
-/// (never on plain repaints); painting is read-only.
+/// Rolling CPU usage + temperature history for the dial widget: lives
+/// outside the draw path so history persists across frames.
 #[derive(Debug, Clone)]
 pub struct CpuHistory {
     samples: RingBuffer<f32>,
     /// Per-sample temps for the orbit (newest replaces the oldest).
     temps: RingBuffer<Option<f32>>,
     /// Total samples pushed since creation — the v1 write-head counter
-    /// (`bars.tsx` `currentIndex`): the head writes slot
-    /// `push_count % HISTORY_SAMPLES`, starting at slot 0 (3 o'clock) and
-    /// advancing clockwise one slot per sample.
+    /// (`bars.tsx` `currentIndex`): slot 0 at 3 o'clock, the head advancing
+    /// clockwise one slot per sample.
     push_count: u64,
 }
 
@@ -104,8 +93,7 @@ impl CpuHistory {
     }
 
     /// Slot the **next** pushed sample will occupy (v1 `currentIndex` after
-    /// the advance): slot 0 sits at 3 o'clock and the head advances clockwise
-    /// one slot per sample, wrapping at [`HISTORY_SAMPLES`].
+    /// the advance), wrapping at [`HISTORY_SAMPLES`].
     pub fn next_slot(&self) -> usize {
         (self.push_count % HISTORY_SAMPLES as u64) as usize
     }
@@ -119,19 +107,15 @@ impl CpuHistory {
             .unwrap_or(0)
     }
 
-    /// Slot the **next** pushed temp sample will occupy (v1
-    /// `CpuTemperatureGraph.updateUsage` `currentIndex` after the advance):
-    /// slot 0 sits at 3 o'clock and the orbit head advances clockwise one
-    /// slot per sample, wrapping at [`TEMP_SLOTS`]. The orbit head shares the
-    /// history head's push count — v1's `bars.tsx` and `temperature/index.tsx`
-    /// both watch the same telemetry stream, one slot per sample.
+    /// Slot the **next** pushed temp sample will occupy: the orbit head shares
+    /// the history head's push count — v1's `bars.tsx` and
+    /// `temperature/index.tsx` both consume the same stream, one slot per
+    /// sample.
     pub fn temp_next_slot(&self) -> usize {
         (self.push_count % TEMP_SLOTS as u64) as usize
     }
 
-    /// Fixed angular slot the **newest** buffered temp sample occupies — one
-    /// slot behind the orbit head (v1 writes `temperatures[currentIndex]`
-    /// before advancing).
+    /// Slot the **newest** buffered temp sample occupies — one behind the head.
     pub fn temp_newest_slot(&self) -> usize {
         self.push_count
             .checked_sub(1)
@@ -155,18 +139,10 @@ impl CpuHistory {
     }
 }
 
-/// Wall-clock animation state for the dial (T20): v1's three motion
-/// primitives applied to the CPU instrument — the lagged linear speed
-/// interpolation ([`LinearInterpolator`], v1
-/// `linearInterpolatedObservable.ts`), the 250ms `ease-in-out` per-core
-/// bar easing ([`EaseValue`], v1 `.cpu-cores-bar`), and the per-slot 5s
-/// `fadeOut` clocks ([`FadeOut`], v1 `.cpu-fade-out`).
-///
-/// Updated **once per pushed sample** (never on plain repaints, mirroring
-/// v1's observable stream) and read at paint time through the caller's
-/// `now_ms`: the wall clock in live/demo-driven frames, the frozen
-/// [`HEADLESS_TICK_MS`](crate::anim::HEADLESS_TICK_MS) virtual tick in
-/// headless snapshots (deterministic).
+/// T20 motion state for the dial (lagged speed interpolation, 250ms per-core
+/// ease, per-slot 5s fade clocks), consumed **once per pushed sample** (never
+/// on plain repaints, mirroring v1's observable stream) and read at paint
+/// time via the caller's `now_ms`.
 #[derive(Debug, Clone)]
 pub struct CpuAnims {
     /// v1 `CpuSpeedGraph.speedLinear`: lagged linear speed interpolation.
@@ -197,11 +173,8 @@ impl CpuAnims {
     }
 
     /// Consume one pushed sample (v1's observable delivery): feed the speed
-    /// interpolator, retarget the per-core eases, and run v1's fade flagging
-    /// — the written slot clears its fade (`fading: false` in
-    /// `updateUsage`) and the slot [`HIST_FADE_OFFSET`] / [`TEMP_FADE_OFFSET`]
-    /// slots ahead of the head starts its 5s fade (`beginFadeIndex` /
-    /// `newFades[currentIndex + 0.5·numDots]`).
+    /// interpolator, retarget the core eases, and clear/flag the per-slot
+    /// fade clocks (v1 `updateUsage`).
     pub fn on_push(&mut self, write_slot: usize, cpu: &ott_core::CpuSnapshot, now_ms: u64) {
         // v1 interpolates the raw speed; unknown frequencies keep the last
         // interpolation state instead of poisoning the walk.
@@ -220,9 +193,8 @@ impl CpuAnims {
         self.temp_fades[(tslot + TEMP_FADE_OFFSET) % TEMP_SLOTS].start(now_ms);
     }
 
-    /// Speed-arc fraction for this frame: the lagged interpolated average
-    /// frequency over the max (v1 `currentSpeedLinear / maxSpeed`). Unknown
-    /// or non-finite inputs degrade to 0.0 like [`speed_fraction`].
+    /// This frame's speed-arc fraction: the lagged interpolated average
+    /// frequency over the max (v1 `currentSpeedLinear / maxSpeed`).
     pub fn speed_fraction(&self, max_freq_ghz: Option<f32>, now_ms: u64) -> f32 {
         speed_fraction(Some(self.speed.value_at(now_ms)), max_freq_ghz)
     }
@@ -236,8 +208,7 @@ impl CpuAnims {
     }
 
     /// `true` while any primitive is still moving at `now_ms` — gates the
-    /// live-mode `ctx.request_repaint_after` scheduling so the ease/fade/
-    /// interpolation actually advance between polls.
+    /// live-mode repaint scheduling so the motion advances between polls.
     pub fn animating(&self, now_ms: u64) -> bool {
         !self.speed.is_settled(now_ms)
             || self.cores.iter().any(|ease| !ease.is_settled(now_ms))
@@ -266,8 +237,8 @@ pub struct CpuPaint<'a> {
 }
 
 /// Shared paint inputs for the two slot-ring widgets (history bars + temp
-/// dots): canvas geometry plus the ring's write-head slot, per-slot 5s fade
-/// clocks, and the animation clock they evaluate at (T20).
+/// dots): canvas geometry, write-head slot, per-slot fade clocks, and the
+/// animation clock they evaluate at.
 pub(super) struct SlotRing<'a> {
     /// Painter clipped to the widget rect.
     pub painter: &'a Painter,
@@ -299,9 +270,6 @@ pub fn paint(frame: CpuPaint<'_>) {
     let center = dial.center;
     let radius = dial.radius;
 
-    // Outer history ring: 60 usage-scaled bars on v1's fixed angular slots
-    // over the compass backdrop, placed by the rotating write head; bar alpha
-    // from the 5s per-slot fade clocks.
     let history_ring = SlotRing {
         painter,
         center,
@@ -311,25 +279,14 @@ pub fn paint(frame: CpuPaint<'_>) {
         now_ms,
     };
     paint_history_ring(&history_ring, &history.samples());
-    // Speed arc: 76 radial ticks on the 0.65r → 0.75r band over the 270°
-    // sweep, white up to the lagged interpolated avg/max fraction.
     paint_speed_arc(
         painter,
         center,
         radius,
         anims.speed_fraction(snapshot.max_freq_ghz, now_ms),
     );
-    // Curved bottom GHz label: per-glyph rotated TextShapes riding the 0.7r
-    // bottom arc inside the speed arc's 6-o'clock gap (v1 `SpeedLabel`).
     paint_speed_label(ctx, painter, center, radius, snapshot);
-    // Per-core annulus: N usage-scaled white wedges on the 0.4r → 0.6r band
-    // (250ms ease-in-out values), cut apart by 4px background-colored frame
-    // strokes.
     paint_core_annulus(painter, center, radius, &anims.eased_cores(now_ms));
-    // Temp orbit: 12 dots on v1's fixed angular slots of the 0.3r ring
-    // (white→#FF0000 over 80–100°C), placed by the rotating write head; dot
-    // alpha from the 5s per-slot fade clocks; Unavailable samples emit no
-    // dot (graceful absence).
     let temp_ring = SlotRing {
         painter,
         center,
@@ -339,7 +296,6 @@ pub fn paint(frame: CpuPaint<'_>) {
         now_ms,
     };
     paint_temp_orbit(&temp_ring, &history.temps());
-    // Center readout: integer usage + `CPU` title at the dial center.
     paint_readout(ctx, painter, center, radius, snapshot);
 }
 
@@ -352,9 +308,8 @@ pub struct DialGeometry {
     pub radius: f32,
 }
 
-/// Dial canvas geometry for a widget rect: the dial draws inside the §4.2
-/// content box (pixel rect − 20px width / −24px height), centered, scaled by
-/// the v1 `r = 145 / viewBox 300` ratio.
+/// Dial canvas geometry for a widget rect: scaled by the v1 `r = 145 /
+/// viewBox 300` ratio inside the §4.2 content box.
 fn dial_geometry(rect: Rect) -> DialGeometry {
     let content = Rect::from_min_size(
         rect.min + CONTENT_INSET * 0.5,

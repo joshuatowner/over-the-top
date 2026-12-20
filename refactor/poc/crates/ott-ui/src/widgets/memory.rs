@@ -1,21 +1,11 @@
-//! Memory widget: the v1 2D block-matrix usage grid (`SPEC.md` §5.2, v1
-//! `src/ts/ui/memory/**`).
-//!
-//! The widget renders v1's `UsageGrid`: a centered matrix of 8×8px square
-//! cells on a 12px pitch (4px gaps), filled in a deterministic shuffled order
-//! under a header row carrying the bold `MEMORY` title (left) and the binary
-//! `active / total` readout (right). Cells have no strokes or borders (v1
+//! Memory widget: v1's 2D block-matrix usage grid (`SPEC.md` §5.2, v1
+//! `src/ts/ui/memory/**`) — a centered matrix of 8×8px square cells on a
+//! 12px pitch, filled in deterministic shuffled order under a header row
+//! carrying the bold `MEMORY` title (left) and the binary `active / total`
+//! readout (right). Cells have no strokes or borders (v1
 //! `.usage-grid-item { stroke: none }`), and the matrix never overflows its
 //! content box: when the body cannot fit a full cell the widget renders the
 //! header only.
-//!
-//! **T19 — strict 2-tier shading:** v1 `graph.tsx` maps ONLY
-//! `memoryActiveUsage` onto the grid (`getGridValues`; the buff/cache entry
-//! is commented out), so cells are binary: active `#FFFFFF`, free
-//! `rgb(50,50,50)` — no mid-gray buff/cache tier. The shuffled fill-order
-//! permutation depends only on the grid size, so it is cached per
-//! `(rows, cols)` ([`PermutationCache`]) and regenerated only on resize, not
-//! on every paint.
 
 use eframe::egui::accesskit;
 use eframe::egui::{self, Align2, Color32, Pos2, Rect, Vec2};
@@ -106,9 +96,8 @@ impl XorShift64 {
     }
 }
 
-/// Deterministic Fisher-Yates permutation of `cells` accessor indices
-/// (SPEC §5.2: v1 `shuffleArray` is seeded deterministically in v2 so
-/// headless snapshots stay stable run to run).
+/// Deterministic Fisher-Yates permutation of `cells` accessor indices,
+/// seeded per [`SHUFFLE_SEED`].
 pub fn shuffled_accessors(cells: usize) -> Vec<usize> {
     let mut perm: Vec<usize> = (0..cells).collect();
     let mut rng = XorShift64(SHUFFLE_SEED);
@@ -119,11 +108,8 @@ pub fn shuffled_accessors(cells: usize) -> Vec<usize> {
     perm
 }
 
-/// Per-cell fill states in accessor order — strictly 2-tier per v1
-/// `graph.tsx` (T19): the first `round(cells · active/total)` slots take the
-/// active white tier, the rest stay free. The v1 buff/cache grid entry is
-/// commented out (`// map.set(0.3, memUsage.memoryCacheUsage)`), so buff/cache
-/// bytes never tint a cell.
+/// Per-cell fill states in accessor order: the first `round(cells ·
+/// active/total)` slots take the active white tier, the rest stay free.
 pub fn cell_states(cells: usize, active: u64, total: u64) -> Vec<CellState> {
     let mut states = vec![CellState::Free; cells];
     if cells == 0 || total == 0 {
@@ -136,11 +122,9 @@ pub fn cell_states(cells: usize, active: u64, total: u64) -> Vec<CellState> {
     states
 }
 
-/// Cache of the deterministic fill-order permutation, keyed by grid size
-/// (T19): the shuffle depends only on `(rows, cols)`, so it is generated once
-/// per size and reused across paints — regenerated only on resize, mirroring
-/// v1 `UsageGrid.resetGrid`, which reshuffles `accessors` solely when the
-/// row/column count changes.
+/// Cache of the fill-order permutation keyed by `(rows, cols)` (T19): the
+/// shuffle depends only on grid size, so it regenerates on resize only —
+/// mirroring v1 `UsageGrid.resetGrid`.
 #[derive(Debug, Default)]
 pub struct PermutationCache {
     key: Option<(usize, usize)>,
@@ -148,8 +132,7 @@ pub struct PermutationCache {
 }
 
 impl PermutationCache {
-    /// The shuffled accessor permutation for a `(rows, cols)` grid, caching
-    /// the result until the grid size changes.
+    /// The shuffled accessor permutation for a `(rows, cols)` grid.
     pub fn accessors(&mut self, rows: usize, cols: usize) -> &[usize] {
         if self.key != Some((rows, cols)) {
             self.accessors = shuffled_accessors(rows * cols);
@@ -170,12 +153,9 @@ pub fn cell_gradient_color(value: f32) -> Color32 {
     Color32::from_rgb(mix(free.r(), 255), mix(free.g(), 255), mix(free.b(), 255))
 }
 
-/// Paint the memory block-matrix widget into `rect` (read-only: the matrix
-/// is a pure function of the snapshot). The rect is the widget's full lattice
-/// rect — v1 widgets are borderless floaters (§3.3), so no frame chrome is
-/// drawn around them; the header row and matrix draw inside the §4.2 content
-/// box (rect − 20px width / −24px height). `cache` holds the shuffled
-/// fill-order permutation, regenerated only when the grid size changes (T19).
+/// Paint the memory block-matrix into `rect` (read-only: a pure function of
+/// the snapshot). Borderless floater (§3.3); header + matrix draw inside the
+/// §4.2 content box. `cache` holds the shuffled fill order (T19).
 pub fn paint(
     ctx: &egui::Context,
     painter: &egui::Painter,
@@ -188,10 +168,9 @@ pub fn paint(
         (rect.size() - CONTENT_INSET).max(Vec2::ZERO),
     );
 
-    // Header row (v1 `.memory-info` + `label.tsx`): bold `MEMORY` left,
-    // binary `active / total` readout right, both registered as accessibility
-    // label nodes (egui painter text never reaches the widget tree on its own
-    // — T4 API note).
+    // Header (v1 `.memory-info` + `label.tsx`): bold `MEMORY` left, binary
+    // `active / total` right — registered as accesskit label nodes (painter
+    // text alone never reaches the widget tree — T4 API note).
     let title = "MEMORY".to_string();
     let values = format::format_binary_bytes(snapshot.active)
         + " / "
@@ -220,8 +199,7 @@ pub fn paint(
         theme::PRIMARY,
     );
 
-    // Body: the area below the header. The matrix never overflows the content
-    // box — when a full cell does not fit, the header renders alone (§5.2).
+    // Body below the header; header-only when no full cell fits (§5.2).
     let body = Rect::from_min_max(
         Pos2::new(content.min.x, content.min.y + HEADER_HEIGHT),
         content.max,

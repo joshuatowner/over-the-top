@@ -1,9 +1,7 @@
-//! Top-level `eframe::App` for the Over-the-Top dashboard.
-//!
-//! Live mode polls telemetry on a background thread (repaint-on-demand);
-//! history rings advance **only** when a new snapshot actually arrives.
-//! `--demo` mode samples a mock provider synchronously and animates on a
-//! timed repaint; headless tests keep explicit deterministic stepping.
+//! Top-level `eframe::App` for the Over-the-Top dashboard: live mode polls
+//! telemetry on a background thread (repaint-on-demand, history rings advance
+//! **only** on new snapshots); `--demo` samples a mock provider on a timed
+//! repaint; headless tests keep explicit deterministic stepping.
 
 mod cadence;
 mod panels;
@@ -21,9 +19,8 @@ use eframe::egui;
 use crate::anim::HEADLESS_TICK_MS;
 use crate::{layout, theme, widgets};
 
-/// Live-mode animation repaint interval (~30fps): while any T20 primitive
-/// (speed interpolation, core ease, 5s fade) is still moving between polls,
-/// the UI re-arms itself so the motion actually advances on screen.
+/// Live-mode animation repaint interval (~30fps): while any T20 primitive is
+/// still moving between polls, the UI re-arms itself so the motion advances.
 const ANIM_REPAINT: Duration = Duration::from_millis(33);
 
 /// Shared, thread-safe handle to a telemetry source.
@@ -31,9 +28,8 @@ pub type ProviderHandle = Arc<Mutex<Box<dyn ott_core::TelemetryProvider>>>;
 
 /// The Over-the-Top dashboard application.
 pub struct OverTheTopApp {
-    /// Loaded user config (`Config::load_default()` at startup). Drives the
-    /// poller and memory cadence intervals; widget-level settings arrive in
-    /// later phases.
+    /// Loaded user config (`Config::load_default()` at startup); drives the
+    /// poller and per-widget cadence intervals.
     #[allow(dead_code)]
     config: ott_core::Config,
     provider: ProviderHandle,
@@ -45,16 +41,15 @@ pub struct OverTheTopApp {
     current: Option<ott_core::SystemSnapshot>,
     /// Rolling CPU usage history for the annulus widget.
     cpu_history: widgets::cpu::CpuHistory,
-    /// T20: dial motion state (lagged speed interpolation, 250ms per-core
-    /// ease, 5s per-slot fade clocks), advanced once per pushed sample.
+    /// T20: dial motion state, advanced once per pushed sample.
     cpu_anims: widgets::cpu::CpuAnims,
     /// T20: deterministic virtual animation clock (ms) for non-live modes —
     /// advances [`HEADLESS_TICK_MS`] per pushed sample so headless snapshots
-    /// stay byte-deterministic. Live mode ignores it and uses the wall clock.
+    /// stay byte-deterministic.
     anim_clock_ms: u64,
     /// T19: the memory block-matrix refreshes on its own calm cadence
-    /// (`config.memory_poll_interval_ms`, default 5s) instead of churning on
-    /// every telemetry poll.
+    /// (`config.memory_poll_interval_ms`, default 5s), not every telemetry
+    /// poll.
     memory_cadence: UpdateCadence,
     /// The memory snapshot last handed to the widget (refreshed only when
     /// [`memory_cadence`](Self::memory_cadence) fires).
@@ -99,8 +94,7 @@ pub struct OverTheTopApp {
     /// Monotonic reference for the cadence clocks (elapsed since assembly).
     started: Instant,
     /// `Some(interval)` in `--demo` mode: each frame re-arms a timed repaint
-    /// so the mock data animates smoothly. `None` in live and headless modes
-    /// (tests keep explicit, deterministic stepping).
+    /// so the mock data animates. `None` in live and headless modes.
     demo_repaint: Option<Duration>,
 }
 
@@ -157,8 +151,7 @@ impl OverTheTopApp {
     }
 
     /// Construct the app for `--demo` mode: synchronous mock sampling with a
-    /// timed repaint (`request_repaint_after`) so the dashboard animates at
-    /// the configured poll rate.
+    /// timed repaint so the dashboard animates at the configured poll rate.
     pub fn with_demo_provider(cc: &eframe::CreationContext<'_>, provider: ProviderHandle) -> Self {
         theme::install(cc);
         let config = ott_core::Config::load_default();
@@ -214,12 +207,9 @@ impl OverTheTopApp {
 
     /// Pull the snapshot for the frame being drawn, advancing the rolling
     /// histories **only when a genuinely new snapshot arrives** — never on
-    /// plain repaints.
-    ///
-    /// Live mode drains the poller channel and never locks the provider
-    /// mutex on the UI thread (the background poller owns it), so startup
-    /// frames render instantly from the cached/zeroed snapshot. Direct mode
-    /// (tests, `--demo`) samples synchronously; every frame is a new sample.
+    /// plain repaints. Live mode drains the poller channel and never blocks
+    /// on the provider mutex (T6 never-block contract); direct mode (tests,
+    /// `--demo`) samples synchronously.
     fn take_frame_snapshot(&mut self) -> ott_core::SystemSnapshot {
         let snapshot = if self.poller.is_some() {
             let arrived = self.poller.as_mut().and_then(|poller| poller.poll_new());
@@ -241,8 +231,7 @@ impl OverTheTopApp {
             if let Ok(mut provider) = self.provider.try_lock() {
                 self.process_groups = provider.sample_processes();
             }
-            // T27: sample the network at the calm v1 cadence (same
-            // never-block contract as the process list).
+            // T27: network at the calm v1 cadence (same never-block contract).
             if self
                 .network_cadence
                 .due(self.started.elapsed().as_millis() as u64)
@@ -253,7 +242,7 @@ impl OverTheTopApp {
                     }
                 }
             }
-            // T29: partition list on the same calm cadence + never-block contract.
+            // T29: partitions on the same calm cadence + never-block contract.
             if self
                 .disk_cadence
                 .due(self.started.elapsed().as_millis() as u64)
@@ -262,8 +251,7 @@ impl OverTheTopApp {
                     self.disk_partitions = provider.sample_disks();
                 }
             }
-            // T34: GPU/VRAM sample at v1's calm 4s cadence (same never-block
-            // contract as the process/network/disk fetches).
+            // T34: GPU/VRAM at v1's calm 4s cadence (same never-block contract).
             if self.gpu_enabled
                 && self
                     .gpu_cadence
@@ -305,13 +293,10 @@ impl OverTheTopApp {
         snapshot
     }
 
-    /// Advance the rolling CPU history with one newly-arrived snapshot. The
-    /// memory block-matrix renders from the cadence-gated
-    /// [`memory_snapshot`](Self::memory_snapshot) instead (T19).
-    ///
-    /// Also feeds the T20 dial motion state once per sample (never on plain
-    /// repaints) and, outside live mode, advances the frozen virtual
-    /// animation clock so headless snapshots stay deterministic.
+    /// Advance the rolling CPU history with one newly-arrived snapshot and
+    /// feed the T20 dial motion state once per sample (never on plain
+    /// repaints); outside live mode the frozen virtual animation clock
+    /// advances here.
     fn push_history(&mut self, snapshot: &ott_core::SystemSnapshot) {
         let write_slot = self.cpu_history.next_slot();
         self.cpu_history
@@ -323,8 +308,7 @@ impl OverTheTopApp {
         }
     }
 
-    /// T20 animation clock for this frame: the wall clock in live mode (the
-    /// 250ms ease and 5s fades advance in real time between polls), the
+    /// T20 animation clock for this frame: the wall clock in live mode, the
     /// deterministic virtual tick in direct/`--demo` modes.
     fn anim_now_ms(&self) -> u64 {
         if self.poller.is_some() {
@@ -335,7 +319,7 @@ impl OverTheTopApp {
     }
 
     /// T19: refresh the widget-visible memory snapshot only when the calm
-    /// memory cadence fires (default: every 5s, first frame always fires).
+    /// memory cadence fires (the first frame always fires).
     fn refresh_memory_if_due(&mut self, snapshot: &ott_core::SystemSnapshot) {
         if self
             .memory_cadence
@@ -345,15 +329,14 @@ impl OverTheTopApp {
         }
     }
 
-    /// The memory snapshot the widget renders for this frame (T19: refreshed
-    /// only on the calm 5s cadence). Test seam.
+    /// The memory snapshot the widget renders for this frame (T19). Test seam.
     pub fn memory_snapshot(&self) -> Option<&ott_core::MemorySnapshot> {
         self.memory_snapshot.as_ref()
     }
 
-    /// Samples currently buffered in the CPU history ring. Test seam: SPEC
-    /// §6.2 snapshot tests step the app until the ring holds the full
-    /// 60-sample pre-seed run.
+    /// Samples buffered in the CPU history ring. Test seam: SPEC §6.2
+    /// snapshot tests step the app until the ring holds the full 60-sample
+    /// pre-seed run.
     pub fn cpu_history_len(&self) -> usize {
         self.cpu_history.sample_count()
     }
@@ -388,9 +371,7 @@ fn provider_gpu_available(provider: &ProviderHandle) -> bool {
 
 impl eframe::App for OverTheTopApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
-        // `--demo` mode: re-arm a timed repaint so the mock data animates on
-        // the poll cadence. Live mode repaints on demand from the poll thread;
-        // headless tests repaint only when driven explicitly.
+        // `--demo` mode: re-arm a timed repaint so the mock data animates.
         if let Some(interval) = self.demo_repaint {
             ui.ctx().request_repaint_after(interval);
         }
@@ -404,10 +385,8 @@ impl eframe::App for OverTheTopApp {
         let layout = layout::Layout::compute_with_options(screen_rect.size(), options);
         let snapshot = self.take_frame_snapshot();
         let now_ms = self.anim_now_ms();
-        // T20: in live mode, keep repainting while any dial primitive is
-        // still moving between polls (lagged speed interpolation, 250ms core
-        // ease, 5s fade clocks). Direct/headless modes repaint only when
-        // driven explicitly — their frozen clock makes frames deterministic.
+        // T20: live mode keeps repainting while any dial primitive is still
+        // moving between polls.
         if self.poller.is_some() && self.cpu_anims.animating(now_ms) {
             ui.ctx().request_repaint_after(ANIM_REPAINT);
         }

@@ -1,54 +1,25 @@
-//! Pure, deterministic, time-injected animation primitives (T20), mirroring
-//! v1's motion layer:
-//!
-//! - [`LinearInterpolator`] — port of
-//!   `src/ts/data/observable/linearInterpolatedObservable.ts`: tracks
-//!   `(old_value, old_time) → (new_value, new_time)` and returns the value
-//!   lagging one update period behind the source (`now - period`, clamped to
-//!   `new_time`). v1 feeds it the CPU speed so the speed arc sweeps smoothly
-//!   between polls instead of jumping.
-//! - [`EaseValue`] — the 250ms CSS `ease-in-out` (`src/scss/cpu.scss`:
-//!   `.cpu-cores-bar { transition: transform 250ms ease-in-out }`) applied to
-//!   the per-core radial bars.
-//! - [`FadeOut`] — the 5s wall-clock `1.0 → 0.0` fade (`src/scss/main.scss`:
-//!   `.cpu-fade-out, .fade-out { animation: fadeOut 5s forwards }`, keyframe
-//!   opacity 1 → 0, `forwards`).
-//!
-//! Every helper takes the current time (`now_ms`) as an argument — no
-//! wall-clock reads inside — so live mode can drive them from the system
-//! clock (with `ctx.request_repaint_after` scheduling) while headless
-//! snapshots stay byte-deterministic under the frozen/virtual
-//! [`HEADLESS_TICK_MS`] clock.
+//! Pure, deterministic, time-injected animation primitives (T20) mirroring
+//! v1's motion layer: every helper takes `now_ms` as an argument — no
+//! wall-clock reads inside — so live mode drives them from the system clock
+//! while headless snapshots stay byte-deterministic under the frozen
+//! [`HEADLESS_TICK_MS`] virtual clock.
 
-/// v1 `fadeOut` keyframe duration (`src/scss/main.scss:50-61`): opacity ramps
-/// 1 → 0 over 5s and **stays** at 0 (`forwards`).
+/// v1 `fadeOut` keyframe duration (`src/scss/main.scss:50-61`).
 pub const FADE_DURATION_MS: u64 = 5_000;
 /// v1 `.cpu-cores-bar` transition duration (`src/scss/cpu.scss:6-9`).
 pub const EASE_DURATION_MS: u64 = 250;
-/// Deterministic headless animation tick (ms per pushed sample). Chosen so
-/// the 5s v1 fade spans exactly the 15-slot quarter-ring fade window of the
-/// history ring — `ceil(FADE_DURATION_MS / 15)` — so frozen-time snapshots
-/// show the full 1 → 0 fade ramp (the oldest slot landing at **exactly** 0.0)
-/// instead of the truncated ramp a 1s-per-sample tick would produce. Live
-/// mode ignores this constant and uses the wall clock.
+/// Deterministic headless animation tick (ms per pushed sample):
+/// `ceil(FADE_DURATION_MS / 15)` makes the 5s v1 fade span exactly the
+/// 15-slot quarter-ring window, so frozen snapshots show the full 1 → 0 ramp
+/// (oldest slot at **exactly** 0.0). Live mode uses the wall clock instead.
 pub const HEADLESS_TICK_MS: u64 = 334;
 
-// ---------------------------------------------------------------------------
-// LinearInterpolator (v1 `LinearInterpolatedObservable`)
-// ---------------------------------------------------------------------------
-
 /// Lagged linear interpolation of a value stream (v1
-/// `linearInterpolatedObservable.ts`): keeps the previous `(value, time)`
-/// pair and linearly walks from the old value toward the new one over the
-/// **period between the last two updates**, evaluated at `now - period`
-/// (clamped to `new_time`) — the rendered value therefore trails the source
-/// by exactly one update period, which is what makes v1's speed arc sweep
-/// smoothly between 1s polls.
-///
-/// Faithful to the v1 degenerate branches: before the first update the value
-/// reads `0.0`; with only an old value (new cleared) it holds the old value;
-/// two updates at the same timestamp collapse the period to zero and jump
-/// straight to the new value (v1 would divide by zero here).
+/// `linearInterpolatedObservable.ts`): the rendered value trails the source
+/// by one update period, which is what makes v1's speed arc sweep smoothly
+/// between 1s polls. Degenerate branches mirror v1: no update reads `0.0`;
+/// an old-only value holds; a zero period collapses straight to the new
+/// value (v1 would divide by zero here).
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct LinearInterpolator {
     old_value: Option<f32>,
@@ -58,8 +29,7 @@ pub struct LinearInterpolator {
 }
 
 impl LinearInterpolator {
-    /// A fresh interpolator: nothing received yet, reads [`Self::value_at`]
-    /// as `0.0` (v1 `getUpdate` returns 0 with no old value).
+    /// A fresh interpolator: reads [`Self::value_at`] as `0.0` until fed.
     pub fn new() -> Self {
         Self::default()
     }
@@ -98,9 +68,8 @@ impl LinearInterpolator {
         }
     }
 
-    /// `true` once the walk has caught up to the newest sample (the value
-    /// will not change for any later `now`). Used to gate live-mode repaint
-    /// scheduling: while un-settled, animations still need frames.
+    /// `true` once the walk has caught up to the newest sample; gates
+    /// live-mode repaint scheduling (un-settled animations still need frames).
     pub fn is_settled(&self, now_ms: u64) -> bool {
         match (self.old_time, self.new_value, self.new_time) {
             (Some(old_t), Some(_), Some(new_t)) => {
@@ -112,14 +81,9 @@ impl LinearInterpolator {
     }
 }
 
-// ---------------------------------------------------------------------------
-// EaseValue (v1 `.cpu-cores-bar` 250ms ease-in-out transition)
-// ---------------------------------------------------------------------------
-
-/// A value easing from `from` to `to` over [`EASE_DURATION_MS`] with the CSS
-/// `ease-in-out` cubic-bezier(0.42, 0, 0.58, 1) timing curve (v1
-/// `cpu.scss`: `.cpu-cores-bar { transition: transform 250ms ease-in-out }`),
-/// which drives the per-core radial bar scales.
+/// A value easing `from → to` over [`EASE_DURATION_MS`] with the CSS
+/// `ease-in-out` curve (v1 `.cpu-cores-bar { transition: transform 250ms
+/// ease-in-out }`), driving the per-core radial bar scales.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct EaseValue {
     from: f32,
@@ -145,8 +109,8 @@ impl EaseValue {
     }
 
     /// Start easing toward `to` from the value held at `now_ms` (a CSS
-    /// transition retargets from the *current* animated value, so
-    /// mid-flight retargets stay continuous).
+    /// transition retargets from the *current* value, so mid-flight
+    /// retargets stay continuous).
     pub fn retarget(&mut self, to: f32, now_ms: u64) {
         self.from = self.value_at(now_ms);
         self.to = to;
@@ -154,8 +118,7 @@ impl EaseValue {
     }
 
     /// The eased value at `now_ms`: `from + (to - from) · ease(progress)`,
-    /// progress clamped into 0..=1 (before the start / after the end the
-    /// value holds its endpoints exactly).
+    /// progress clamped into 0..=1 (endpoints held exactly).
     pub fn value_at(&self, now_ms: u64) -> f32 {
         let progress =
             (now_ms.saturating_sub(self.start_ms) as f32 / EASE_DURATION_MS as f32).clamp(0.0, 1.0);
@@ -200,14 +163,9 @@ fn bezier_component(t: f32, c1: f32, c2: f32) -> f32 {
     3.0 * u * u * t * c1 + 3.0 * u * t * t * c2 + t * t * t
 }
 
-// ---------------------------------------------------------------------------
-// FadeOut (v1 `fadeOut 5s forwards`)
-// ---------------------------------------------------------------------------
-
-/// A wall-clock `1.0 → 0.0` fade (v1 `main.scss`: `animation: fadeOut 5s
-/// forwards`, keyframe opacity 1 → 0): fully visible until [`Self::start`],
-/// then linear to **exactly** 0.0 at `start + FADE_DURATION_MS` and held at
-/// 0 afterwards (`forwards`). `None` (never flagged) reads 1.0.
+/// Wall-clock `1.0 → 0.0` fade (v1 `main.scss`: `animation: fadeOut 5s
+/// forwards`): fully visible until [`Self::start`], then linear to **exactly**
+/// 0.0 at `start + FADE_DURATION_MS`, held at 0 afterwards. `None` reads 1.0.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct FadeOut(Option<u64>);
 
@@ -228,8 +186,7 @@ impl FadeOut {
         self.0 = None;
     }
 
-    /// Opacity at `now_ms`: 1.0 before/without a start, linear 1 → 0 across
-    /// [`FADE_DURATION_MS`], clamped to exactly 0.0 afterwards.
+    /// Opacity at `now_ms`.
     pub fn alpha_at(&self, now_ms: u64) -> f32 {
         match self.0 {
             None => 1.0,

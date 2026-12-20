@@ -7,10 +7,12 @@
 //! background, the `#444444` dot lattice, and — per T7 — strict monochrome
 //! enforcement: zero pixels of the retired pastel accents.
 //!
-//! Per T8, every snapshot run steps the app until both rolling history rings
-//! hold the full [`PRESEED_SAMPLES`]-sample pre-seed run (never near-empty).
-//! Per T12, the standard dashboard must also paint at least one
-//! `#FFFFFF→#FF0000` hot-range pixel inside the `0.3r` temp-orbit band.
+//! Per T8, every snapshot run steps the app until the rolling CPU history
+//! ring holds the full [`PRESEED_SAMPLES`]-sample pre-seed run (never
+//! near-empty). Per T12, the standard dashboard must also paint at least one
+//! `#FFFFFF→#FF0000` hot-range pixel inside the `0.3r` temp-orbit band. Per
+//! T15, the memory block-matrix must paint its free / buff-cache / active
+//! tiers inside the content box and never bleed outside it.
 
 use std::sync::{Arc, Mutex};
 
@@ -248,26 +250,106 @@ fn collect_texts(node: &egui_kittest::Node<'_>, out: &mut Vec<String>) {
     }
 }
 
-/// The Memory widget must expose `MEMORY` and `GiB` readouts semantically.
+/// T15: the memory header must expose the bold `MEMORY` title and the binary
+/// `active / total` value pair as `accesskit::Role::Label` nodes, rendered
+/// for pre-seed sample 59 exactly like the exported dashboards.
 #[test]
 fn memory_readout_semantic_text_present() {
-    // No `.wgpu()`: these tests only inspect the accesskit tree and never
-    // call `render()`, so the lazy renderer never creates a GPU device.
+    // No `.wgpu()`: this test only inspects the accesskit tree and never
+    // calls `render()`, so the lazy renderer never creates a GPU device.
     let mut harness = Harness::builder()
         .with_size(egui::Vec2::new(1440.0, 900.0))
         .with_pixels_per_point(1.0)
         .build_eframe(|cc| OverTheTopApp::with_direct_provider(cc, provider()));
-    harness.run();
+
+    // The harness builds with one frame; step until the ring holds the full
+    // 60-sample pre-seed run (same fill contract as `render_frame`).
+    while harness.state().cpu_history_len() < PRESEED_SAMPLES {
+        harness.step();
+    }
 
     let mut found = Vec::new();
     collect_texts(&harness.root(), &mut found);
-    let joined = found.join("|");
+
+    // The `MEMORY` title (SPEC §3.2: 15px Exo bold, header top-left).
     assert!(
-        joined.contains("MEMORY"),
-        "missing MEMORY title, got: {joined}"
+        found.iter().any(|t| t == "MEMORY"),
+        "missing MEMORY title, got: {found:?}"
     );
-    assert!(joined.contains("GiB"), "missing GiB readout, got: {joined}");
-    assert!(joined.contains('%'), "missing % readout, got: {joined}");
+
+    // The header value pair (SPEC §5.2: `formatBinaryBytes(active) /
+    // formatBinaryBytes(total)`) for pre-seed sample 59.
+    let mut probe = ott_core::MockTelemetryProvider::preseeded_60();
+    let mut memory = probe.sample().memory;
+    for _ in 1..PRESEED_SAMPLES {
+        memory = probe.sample().memory;
+    }
+    let expected = format!(
+        "{} / {}",
+        ott_ui::format::format_binary_bytes(memory.active),
+        ott_ui::format::format_binary_bytes(memory.total)
+    );
+    assert!(
+        found.iter().any(|t| t == &expected),
+        "missing memory header values {expected:?}, got: {found:?}"
+    );
+}
+
+/// T15: the block matrix must paint all three monochrome tiers (free
+/// `rgb(50,50,50)`, buff/cache `rgb(150,150,150)`, active `#FFFFFF`) inside
+/// the memory content box and never bleed outside it — the lattice gutter
+/// ring around the content box may only hold background and dot-lattice
+/// pixels (the `#444444` dots sit far outside every tier tolerance).
+#[test]
+fn memory_grid_tiers_and_containment() {
+    let img = render_frame(None, [1440, 900]);
+
+    // Standard 1440×900 memory lattice rect (SPEC §4.2): x∈[395,1395],
+    // y∈[25,325]; content box = rect − 20px width / 24px height →
+    // x∈[405,1385], y∈[37,313].
+    let lattice = (395.0f32, 25.0f32, 1395.0f32, 325.0f32);
+    let content = (405.0f32, 37.0f32, 1385.0f32, 313.0f32);
+    let near = |p: &image::Rgb<u8>, t: [u8; 3]| (0..3).all(|c| p.0[c].abs_diff(t[c]) <= 3);
+
+    let mut free = 0usize;
+    let mut cache = 0usize;
+    let mut active = 0usize;
+    let mut bleed = 0usize;
+    for (x, y, pixel) in img.enumerate_pixels() {
+        let (px, py) = (x as f32, y as f32);
+        if px < lattice.0 || px >= lattice.2 || py < lattice.1 || py >= lattice.3 {
+            continue;
+        }
+        let in_content = px >= content.0 && px < content.2 && py >= content.1 && py < content.3;
+        let is_free = near(pixel, [50, 50, 50]);
+        let is_cache = near(pixel, [150, 150, 150]);
+        let is_white = pixel.0.iter().all(|&c| c >= 250);
+        if is_free {
+            free += 1;
+        }
+        if is_cache {
+            cache += 1;
+        }
+        if is_white {
+            active += 1;
+        }
+        if (is_free || is_cache || is_white) && !in_content {
+            bleed += 1;
+        }
+    }
+    assert!(free > 1000, "expected free-cell pixels, got {free}");
+    assert!(
+        cache > 500,
+        "expected buff/cache mid-gray pixels, got {cache}"
+    );
+    assert!(
+        active > 5000,
+        "expected active white-cell pixels, got {active}"
+    );
+    assert_eq!(
+        bleed, 0,
+        "cell pixels leaked outside the content box ({bleed}px)"
+    );
 }
 
 /// T7 monochrome enforcement: neither dashboard may contain a single pixel of

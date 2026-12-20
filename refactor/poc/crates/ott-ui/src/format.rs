@@ -6,6 +6,32 @@ pub fn format_bytes_gib(bytes: u64) -> String {
     format!("{gib:.2} GiB")
 }
 
+/// Format a byte count with binary units (`B`/`KiB`/`MiB`/`GiB`/`TiB`) at 3
+/// significant digits with at least one decimal place (v1 `formatBinaryBytes`
+/// via `parseFloat(toPrecision(3))`, SPEC §3.2): e.g. `9.31 GiB`, `16.0 GiB`,
+/// `61.8 GiB`.
+pub fn format_binary_bytes(bytes: u64) -> String {
+    const UNITS: [&str; 5] = ["B", "KiB", "MiB", "GiB", "TiB"];
+    let mut value = bytes as f64;
+    let mut unit = 0;
+    while value >= 1024.0 && unit + 1 < UNITS.len() {
+        value /= 1024.0;
+        unit += 1;
+    }
+    // 3 significant digits, never fewer than one decimal place.
+    let int_digits = if value >= 1000.0 {
+        4
+    } else if value >= 100.0 {
+        3
+    } else if value >= 10.0 {
+        2
+    } else {
+        1
+    };
+    let places = (3 - int_digits).max(1) as usize;
+    format!("{value:.places$} {}", UNITS[unit])
+}
+
 /// Format a 0.0..=1.0 usage fraction as a whole-percent string, e.g. `42%`.
 pub fn format_percent(fraction: f32) -> String {
     format!("{:.0}%", (fraction * 100.0).clamp(0.0, 100.0))
@@ -45,6 +71,31 @@ mod tests {
             format_bytes_gib(8 * 1024 * 1024 * 1024 + 512 * 1024 * 1024),
             "8.50 GiB"
         );
+    }
+
+    #[test]
+    fn binary_bytes_use_three_significant_digits() {
+        assert_eq!(format_binary_bytes(0), "0.00 B");
+        assert_eq!(format_binary_bytes(512), "512.0 B");
+        assert_eq!(format_binary_bytes(1024), "1.00 KiB");
+        assert_eq!(format_binary_bytes(1536), "1.50 KiB");
+        assert_eq!(format_binary_bytes(1024 * 1024), "1.00 MiB");
+        // SPEC §3.2 / T15 header examples.
+        assert_eq!(format_binary_bytes(16 * 1024 * 1024 * 1024), "16.0 GiB");
+        assert_eq!(
+            format_binary_bytes((9.31 * 1024.0 * 1024.0 * 1024.0) as u64),
+            "9.31 GiB"
+        );
+        assert_eq!(
+            format_binary_bytes((61.8 * 1024.0 * 1024.0 * 1024.0) as u64),
+            "61.8 GiB"
+        );
+        // Values beyond the top unit keep it instead of overflowing.
+        assert_eq!(
+            format_binary_bytes(1024u64.pow(4) + 512 * 1024u64.pow(3)),
+            "1.50 TiB"
+        );
+        assert_eq!(format_binary_bytes(5 * 1024u64.pow(5)), "5120.0 TiB");
     }
 
     #[test]

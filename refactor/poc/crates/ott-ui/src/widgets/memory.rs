@@ -1,323 +1,330 @@
-//! Memory & Swap widget: segmented RAM / Swap usage bars, 60-sample rolling
-//! history bars, and `Used / Total GiB` + `%` readouts. Monochrome (T7):
-//! RAM renders in `PRIMARY` white, Swap in the `GUIDE_PRIMARY` gray tier;
-//! the full v1 block-matrix redesign lands in T9. When swap is absent
-//! (`swap_total == 0`) the swap row degrades gracefully to `No Swap` / `0%`.
+//! Memory widget: the v1 2D block-matrix usage grid (`SPEC.md` §5.2, v1
+//! `src/ts/ui/memory/**`).
+//!
+//! T15 replaces the old segmented RAM/Swap bars with v1's `UsageGrid`: a
+//! centered matrix of 8×8px square cells on a 12px pitch (4px gaps), filled
+//! in a deterministic shuffled order with three monochrome tiers — active
+//! `#FFFFFF`, buff/cache `rgb(150,150,150)`, free `rgb(50,50,50)` — under a
+//! header row carrying the bold `MEMORY` title (left) and the binary
+//! `active / total` readout (right). Cells have no strokes or borders (v1
+//! `.usage-grid-item { stroke: none }`), and the matrix never overflows its
+//! content box: when the body cannot fit a full cell the widget renders the
+//! header only.
 
 use eframe::egui::accesskit;
-use eframe::egui::{self, Color32, FontId, Rect, Vec2};
-use ott_core::{MemorySnapshot, RingBuffer};
+use eframe::egui::{self, Align2, Color32, Pos2, Rect, Vec2};
+use ott_core::MemorySnapshot;
 
 use crate::{format, theme};
 
-/// Number of samples retained in the history ring.
-pub const HISTORY_SAMPLES: usize = 60;
-/// Usage fraction considered "high". The v1 monochrome palette has no alert
-/// hue — the alert tier collapses to `PRIMARY` white until the T9 memory
-/// redesign restores v1's white/mid-gray/free-cell gradient tiers.
-pub const ALERT_THRESHOLD: f32 = 0.90;
-/// Track color behind the bars.
-const TRACK: Color32 = Color32::from_rgb(0x33, 0x33, 0x33);
+/// Cell edge length in px (v1 `gridSize = 8`).
+pub const CELL_SIZE: f32 = 8.0;
+/// Gap between neighbouring cells in px (v1 `spacing = 4`).
+pub const CELL_SPACING: f32 = 4.0;
+/// Cell pitch: cell edge + gap (v1 `gridSizePadding = 12`).
+pub const CELL_PITCH: f32 = CELL_SIZE + CELL_SPACING;
+/// Header row height in px (SPEC §5.2: a ~15–20px row for the 15px Exo
+/// `.memory-info` header).
+const HEADER_HEIGHT: f32 = 20.0;
+/// Side margins of the `.memory-info` header row (v1 SCSS: 6px per side).
+const HEADER_SIDE_MARGIN: f32 = 6.0;
+/// v1 `.memory-info` base font size: 15px Exo (bold title, regular value).
+const HEADER_FONT_SIZE: f32 = 15.0;
+/// §4.2 content inset (v1 `Widget.getContentSize`): the widget draws inside
+/// the pixel rect minus 20px width / 24px height.
+const CONTENT_INSET: Vec2 = Vec2::new(20.0, 24.0);
+/// Fixed seed of the deterministic fill-order shuffle (SPEC §5.2: the v1
+/// `shuffleArray` permutation is seeded in v2 so snapshots are stable).
+pub const SHUFFLE_SEED: u64 = 0x5EED;
 
-/// Rolling RAM + Swap usage history for the widget.
-///
-/// Kept outside the draw function so history persists across frames. The
-/// **app** pushes a sample only when a new telemetry snapshot arrives (never
-/// on plain repaints); painting is read-only.
-#[derive(Debug, Clone)]
-pub struct MemoryHistory {
-    ram: RingBuffer<f32>,
-    swap: RingBuffer<f32>,
+/// Cell fill tier (SPEC §5.2 state table).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CellState {
+    /// Free memory — `rgb(50,50,50)` (grey-white gradient stop 0).
+    Free,
+    /// Buff/cache — mid-gray `rgb(150,150,150)` tier, dimmer than active.
+    BuffCache,
+    /// Active memory — `#FFFFFF` (grey-white gradient stop 1).
+    Active,
 }
 
-impl Default for MemoryHistory {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-impl MemoryHistory {
-    /// Create an empty history.
-    pub fn new() -> Self {
-        Self {
-            ram: RingBuffer::with_capacity(HISTORY_SAMPLES),
-            swap: RingBuffer::with_capacity(HISTORY_SAMPLES),
+impl CellState {
+    /// Monochrome tier fill of this state.
+    pub fn color(self) -> Color32 {
+        match self {
+            CellState::Free => theme::FREE_CELL,
+            CellState::BuffCache => theme::BUFF_CACHE,
+            CellState::Active => theme::USED_CELL,
         }
     }
+}
 
-    /// RAM fraction (0.0..=1.0) of the latest snapshot.
-    pub fn ram_fraction(snapshot: &MemorySnapshot) -> f32 {
-        fraction(snapshot.used, snapshot.total)
-    }
+/// Centered grid geometry of a body rect (SPEC §5.2 / v1 `resetGrid`):
+/// `rows = floor(H / 12)`, `columns = floor(W / 12)`, and the matrix is
+/// centered via `offset = (body - (n * 12 - 4)) / 2` per axis.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct GridMetrics {
+    pub rows: usize,
+    pub columns: usize,
+    /// Top-left offset of the cell matrix inside the body.
+    pub offset: Vec2,
+}
 
-    /// Swap fraction (0.0..=1.0) of the latest snapshot (0 when no swap).
-    pub fn swap_fraction(snapshot: &MemorySnapshot) -> f32 {
-        fraction(snapshot.swap_used, snapshot.swap_total)
-    }
-
-    /// Push one RAM/Swap sample pair.
-    pub fn push(&mut self, snapshot: &MemorySnapshot) {
-        self.ram.push(Self::ram_fraction(snapshot).clamp(0.0, 1.0));
-        self.swap
-            .push(Self::swap_fraction(snapshot).clamp(0.0, 1.0));
-    }
-
-    /// Number of RAM samples currently buffered.
-    pub fn ram_sample_count(&self) -> usize {
-        self.ram.len()
-    }
-
-    /// Number of swap samples currently buffered.
-    pub fn swap_sample_count(&self) -> usize {
-        self.swap.len()
-    }
-
-    /// RAM history samples (oldest → newest). Copies out; cheap (≤60 f32).
-    pub fn ram_samples(&self) -> Vec<f32> {
-        self.ram.iter().copied().collect()
-    }
-
-    /// Swap history samples (oldest → newest). Copies out; cheap (≤60 f32).
-    pub fn swap_samples(&self) -> Vec<f32> {
-        self.swap.iter().copied().collect()
+/// Grid metrics for a body of `body` size (0 rows/cols when a full cell does
+/// not fit, so the caller can render the header only).
+pub fn grid_metrics(body: Vec2) -> GridMetrics {
+    let rows = (body.y / CELL_PITCH).floor().max(0.0) as usize;
+    let columns = (body.x / CELL_PITCH).floor().max(0.0) as usize;
+    let grid_w = columns as f32 * CELL_PITCH - CELL_SPACING;
+    let grid_h = rows as f32 * CELL_PITCH - CELL_SPACING;
+    GridMetrics {
+        rows,
+        columns,
+        offset: Vec2::new(
+            (body.x - grid_w).max(0.0) / 2.0,
+            (body.y - grid_h).max(0.0) / 2.0,
+        ),
     }
 }
 
-/// Safe used/total fraction (0 when total is 0).
-fn fraction(used: u64, total: u64) -> f32 {
-    if total == 0 {
-        0.0
-    } else {
-        (used as f32 / total as f32).clamp(0.0, 1.0)
+/// Tiny xorshift64 PRNG driving the deterministic fill shuffle.
+struct XorShift64(u64);
+
+impl XorShift64 {
+    fn next(&mut self) -> u64 {
+        let mut x = self.0;
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        self.0 = x;
+        x
     }
 }
 
-/// Bar fill color: above the alert threshold the accent collapses to
-/// `PRIMARY` white — the monochrome palette has no alert hue (T7).
-fn usage_color(fraction: f32, accent: Color32) -> Color32 {
-    if fraction > ALERT_THRESHOLD {
-        theme::PRIMARY
-    } else {
-        accent
+/// Deterministic Fisher-Yates permutation of `cells` accessor indices
+/// (SPEC §5.2: v1 `shuffleArray` is seeded deterministically in v2 so
+/// headless snapshots stay stable run to run).
+pub fn shuffled_accessors(cells: usize) -> Vec<usize> {
+    let mut perm: Vec<usize> = (0..cells).collect();
+    let mut rng = XorShift64(SHUFFLE_SEED);
+    for i in (1..cells).rev() {
+        let j = (rng.next() % (i as u64 + 1)) as usize;
+        perm.swap(i, j);
     }
+    perm
 }
 
-/// Paint the Memory & Swap widget content into `rect`. The rect is the
-/// widget's full lattice rect — v1 widgets are borderless floaters (§3.3),
-/// so no frame chrome is drawn around them. Read-only w.r.t. history: the
-/// caller pushes new samples when fresh telemetry arrives.
-pub fn paint(
-    ctx: &egui::Context,
-    painter: &egui::Painter,
-    rect: Rect,
-    snapshot: &MemorySnapshot,
-    history: &MemoryHistory,
-) {
-    let ram_frac = MemoryHistory::ram_fraction(snapshot);
-    let swap_frac = MemoryHistory::swap_fraction(snapshot);
-    let ram_text = readout_text(snapshot);
+/// Per-cell fill states in accessor order (v1 `onUpdate`: the first
+/// `round(cells · active/total)` slots take the active tier, the next
+/// `round(cells · buffcache/total)` the buff/cache tier, the rest stay free).
+pub fn cell_states(cells: usize, active: u64, buffcache: u64, total: u64) -> Vec<CellState> {
+    let mut states = vec![CellState::Free; cells];
+    if cells == 0 || total == 0 {
+        return states;
+    }
+    let n_active = (cells as f32 * (active as f32 / total as f32).clamp(0.0, 1.0)).round() as usize;
+    let n_cache =
+        (cells as f32 * (buffcache as f32 / total as f32).clamp(0.0, 1.0)).round() as usize;
+    let n_active = n_active.min(cells);
+    for state in states.iter_mut().take(n_active) {
+        *state = CellState::Active;
+    }
+    for state in states
+        .iter_mut()
+        .skip(n_active)
+        .take(n_cache.min(cells - n_active))
+    {
+        *state = CellState::BuffCache;
+    }
+    states
+}
 
-    // Register the whole readout as one labeled node so headless semantic
-    // assertions and assistive tech see it.
-    ctx.accesskit_node_builder(egui::Id::unique("memory_readout"), |node| {
+/// v1 `GREY_WHITE_GRADIENT` / `getColorForPercentage`: linear lerp of each
+/// channel from `FREE_CELL` (value 0.0) to `PRIMARY` (value 1.0); partial
+/// (edge) cells use the intermediate gray tones (SPEC §5.2 state table).
+pub fn cell_gradient_color(value: f32) -> Color32 {
+    let t = value.clamp(0.0, 1.0);
+    let free = theme::FREE_CELL;
+    let mix =
+        |from: u8, to: u8| (f32::from(from) + (f32::from(to) - f32::from(from)) * t).round() as u8;
+    Color32::from_rgb(mix(free.r(), 255), mix(free.g(), 255), mix(free.b(), 255))
+}
+
+/// Paint the memory block-matrix widget into `rect` (read-only: the matrix
+/// is a pure function of the snapshot). The rect is the widget's full lattice
+/// rect — v1 widgets are borderless floaters (§3.3), so no frame chrome is
+/// drawn around them; the header row and matrix draw inside the §4.2 content
+/// box (rect − 20px width / −24px height).
+pub fn paint(ctx: &egui::Context, painter: &egui::Painter, rect: Rect, snapshot: &MemorySnapshot) {
+    let content = Rect::from_min_size(
+        rect.min + CONTENT_INSET * 0.5,
+        (rect.size() - CONTENT_INSET).max(Vec2::ZERO),
+    );
+
+    // Header row (v1 `.memory-info` + `label.tsx`): bold `MEMORY` left,
+    // binary `active / total` readout right, both registered as accessibility
+    // label nodes (egui painter text never reaches the widget tree on its own
+    // — T4 API note).
+    let title = "MEMORY".to_string();
+    let values = format::format_binary_bytes(snapshot.active)
+        + " / "
+        + &format::format_binary_bytes(snapshot.total);
+    ctx.accesskit_node_builder(egui::Id::unique(("memory_title", &title)), |node| {
         node.set_role(accesskit::Role::Label);
-        node.set_label(ram_text.clone());
+        node.set_label(&title);
     });
-
-    let pad = 12.0;
-    let mut y = rect.min.y + pad;
-
-    // RAM section: label + % line, segmented bar, then history bars.
-    y = paint_section(
-        ctx,
-        painter,
-        rect,
-        y,
-        "RAM",
-        ram_frac,
+    ctx.accesskit_node_builder(egui::Id::unique(("memory_values", &values)), |node| {
+        node.set_role(accesskit::Role::Label);
+        node.set_label(&values);
+    });
+    let header_cy = content.min.y + HEADER_HEIGHT * 0.5;
+    painter.text(
+        Pos2::new(content.min.x + HEADER_SIDE_MARGIN, header_cy),
+        Align2::LEFT_CENTER,
+        &title,
+        theme::exo_bold(HEADER_FONT_SIZE),
         theme::PRIMARY,
-        snapshot,
-        &history.ram_samples(),
     );
-    y += 6.0;
-    paint_section(
-        ctx,
-        painter,
-        rect,
-        y,
-        "SWAP",
-        swap_frac,
-        theme::GUIDE_PRIMARY,
-        snapshot,
-        &history.swap_samples(),
-    );
-}
-
-/// Paint one RAM or SWAP section starting at `y`; returns the y after it.
-#[allow(clippy::too_many_arguments)]
-fn paint_section(
-    ctx: &egui::Context,
-    painter: &egui::Painter,
-    rect: Rect,
-    mut y: f32,
-    label: &str,
-    fraction: f32,
-    accent: Color32,
-    snapshot: &MemorySnapshot,
-    samples: &[f32],
-) -> f32 {
-    let pad = 12.0;
-    let row_width = (rect.width() - 2.0 * pad).max(1.0);
-
-    let (used_text, total_text) = section_bytes(label, snapshot);
-    let pct = format::format_percent(fraction);
-
-    // Label (left) + used/total GiB and % (right).
-    let label_color = if label == "SWAP" && snapshot.swap_total == 0 {
-        Color32::from_rgb(0x66, 0x66, 0x66)
-    } else {
-        theme::PRIMARY
-    };
     painter.text(
-        egui::pos2(rect.min.x + pad, y),
-        egui::Align2::LEFT_CENTER,
-        label.to_string(),
-        FontId::proportional(13.0),
-        accent,
-    );
-    let right = format!("{used_text} / {total_text}  {pct}");
-    painter.text(
-        egui::pos2(rect.max.x - pad, y),
-        egui::Align2::RIGHT_CENTER,
-        right,
-        FontId::proportional(13.0),
-        label_color,
+        Pos2::new(content.max.x - HEADER_SIDE_MARGIN, header_cy),
+        Align2::RIGHT_CENTER,
+        &values,
+        theme::exo(HEADER_FONT_SIZE),
+        theme::PRIMARY,
     );
 
-    y += 12.0;
-
-    // Segmented usage bar: one cell per 1% (max 100 cells) with 2px gaps.
-    const CELLS: usize = 100;
-    let cell_w = (row_width - (CELLS as f32 - 1.0) * 2.0) / CELLS as f32;
-    let filled = (fraction * CELLS as f32).round() as usize;
-    let bar_color = usage_color(fraction, accent);
-    for i in 0..CELLS {
-        let x0 = rect.min.x + pad + i as f32 * (cell_w + 2.0);
-        let cell = Rect::from_min_size(egui::pos2(x0, y), Vec2::new(cell_w.max(1.0), 10.0));
-        painter.rect_filled(cell, 0.0, if i < filled { bar_color } else { TRACK });
+    // Body: the area below the header. The matrix never overflows the content
+    // box — when a full cell does not fit, the header renders alone (§5.2).
+    let body = Rect::from_min_max(
+        Pos2::new(content.min.x, content.min.y + HEADER_HEIGHT),
+        content.max,
+    );
+    let metrics = grid_metrics(body.size());
+    if metrics.rows == 0 || metrics.columns == 0 {
+        return;
     }
 
-    y += 10.0 + 6.0;
-
-    // History bars: newest on the right, height ∝ usage fraction.
-    let hist_height = (rect.max.y - y - pad).max(4.0);
-    let n = samples.len().max(HISTORY_SAMPLES);
-    let bar_w = (row_width / n as f32).max(1.0);
-    for (i, s) in samples.iter().enumerate() {
-        // Anchor right so the newest sample ends at the right edge.
-        let x0 = rect.max.x - pad - (samples.len() - i) as f32 * bar_w;
-        let h = (*s * hist_height).max(1.0);
-        let cell = Rect::from_min_size(
-            egui::pos2(x0, y + hist_height - h),
-            Vec2::new((bar_w - 1.0).max(1.0), h),
-        );
-        painter.rect_filled(cell, 0.0, usage_color(*s, accent).gamma_multiply(0.8));
-    }
-
-    // Per-section a11y label.
-    let id = egui::Id::unique(("memory_section_readout", label, pct.clone()));
-    ctx.accesskit_node_builder(id, |node| {
-        node.set_role(accesskit::Role::Label);
-        node.set_label(format!("{label} {used_text} / {total_text} {pct}"));
-    });
-
-    y + hist_height
-}
-
-/// `(used, total)` GiB strings for a section; `0.00 GiB` for absent swap.
-fn section_bytes(label: &str, snapshot: &MemorySnapshot) -> (String, String) {
-    match label {
-        "RAM" => (
-            format::format_bytes_gib(snapshot.used),
-            format::format_bytes_gib(snapshot.total),
-        ),
-        _ if snapshot.swap_total == 0 => (format::format_bytes_gib(0), "No Swap".to_string()),
-        _ => (
-            format::format_bytes_gib(snapshot.swap_used),
-            format::format_bytes_gib(snapshot.swap_total),
-        ),
-    }
-}
-
-/// The full human-readable RAM readout line (used for the a11y summary node).
-fn readout_text(snapshot: &MemorySnapshot) -> String {
-    let ram_frac = MemoryHistory::ram_fraction(snapshot);
-    let swap_frac = MemoryHistory::swap_fraction(snapshot);
-    let (ram_used, ram_total) = section_bytes("RAM", snapshot);
-    let (swap_used, swap_total) = section_bytes("SWAP", snapshot);
-    format!(
-        "MEMORY RAM {ram_used} / {ram_total} {} SWAP {swap_used} / {swap_total} {}",
-        format::format_percent(ram_frac),
-        if snapshot.swap_total == 0 {
-            "No Swap 0%".to_string()
-        } else {
-            format::format_percent(swap_frac)
+    let cells = metrics.rows * metrics.columns;
+    let states = cell_states(cells, snapshot.active, snapshot.buffcache, snapshot.total);
+    let accessors = shuffled_accessors(cells);
+    let origin = body.min + metrics.offset;
+    // v1 render order: column-major (`i` = column, `j` = row), with the fill
+    // value taken through the shuffled accessor permutation.
+    for col in 0..metrics.columns {
+        for row in 0..metrics.rows {
+            let value = states[accessors[col * metrics.rows + row]];
+            let pos = origin + Vec2::new(col as f32, row as f32) * CELL_PITCH;
+            painter.rect_filled(
+                Rect::from_min_size(pos, Vec2::splat(CELL_SIZE)),
+                0.0,
+                value.color(),
+            );
         }
-    )
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn snap(used: u64, total: u64, swap_used: u64, swap_total: u64) -> MemorySnapshot {
-        MemorySnapshot {
-            total,
-            used,
-            available: total.saturating_sub(used),
-            active: used / 2,
-            buffcache: used / 4,
-            swap_total,
-            swap_used,
-        }
-    }
-
     const GIB: u64 = 1024 * 1024 * 1024;
 
     #[test]
-    fn fractions_and_history_order() {
-        let mut h = MemoryHistory::new();
-        h.push(&snap(8 * GIB, 16 * GIB, GIB, 4 * GIB));
-        h.push(&snap(4 * GIB, 16 * GIB, 2 * GIB, 4 * GIB));
-        assert_eq!(h.ram_samples(), vec![0.5, 0.25]);
-        assert_eq!(h.swap_samples(), vec![0.25, 0.5]);
+    fn grid_math_matches_v1_reset_grid() {
+        // SPEC §5.2: rows = floor(H/12), columns = floor(W/12), centered via
+        // (body - (n*12 - 4)) / 2. The 1440×900 memory body is 980×256.
+        let m = grid_metrics(Vec2::new(980.0, 256.0));
+        assert_eq!(m.rows, 21);
+        assert_eq!(m.columns, 81);
+        assert_eq!(m.offset.x, (980.0 - (81 * 12 - 4) as f32) / 2.0);
+        assert_eq!(m.offset.y, (256.0 - (21 * 12 - 4) as f32) / 2.0);
+        assert_eq!(m.offset.x, 6.0);
+        assert_eq!(m.offset.y, 4.0);
     }
 
     #[test]
-    fn zero_swap_reads_as_zero() {
-        let s = snap(GIB, 16 * GIB, 0, 0);
-        assert_eq!(MemoryHistory::swap_fraction(&s), 0.0);
-        let (used, total) = section_bytes("SWAP", &s);
-        assert_eq!(used, "0.00 GiB");
-        assert_eq!(total, "No Swap");
-        assert!(readout_text(&s).contains("No Swap"));
+    fn grid_metrics_center_the_matrix_on_odd_remainders() {
+        let m = grid_metrics(Vec2::new(100.0, 100.0));
+        assert_eq!((m.rows, m.columns), (8, 8));
+        let grid_w = (8 * 12 - 4) as f32;
+        assert!((m.offset.x - (100.0 - grid_w) / 2.0).abs() < 1e-3);
+        assert!((m.offset.y - (100.0 - grid_w) / 2.0).abs() < 1e-3);
+        // The grid always fits inside the body with non-negative margins.
+        assert!(m.offset.x >= 0.0 && m.offset.y >= 0.0);
+        assert!(m.offset.x + grid_w <= 100.0 && m.offset.y + grid_w <= 100.0);
     }
 
     #[test]
-    fn history_caps_at_sixty_samples() {
-        let mut h = MemoryHistory::new();
-        for i in 0..100 {
-            h.push(&snap((i % 16) * GIB, 16 * GIB, 0, 4 * GIB));
-        }
-        assert_eq!(h.ram_samples().len(), HISTORY_SAMPLES);
-        assert_eq!(h.swap_samples().len(), HISTORY_SAMPLES);
+    fn tiny_rects_fit_no_cells_and_render_header_only() {
+        // Less than one 12px pitch on either axis: no cells at all.
+        assert_eq!(grid_metrics(Vec2::new(11.0, 11.0)).rows, 0);
+        assert_eq!(grid_metrics(Vec2::new(11.0, 11.0)).columns, 0);
+        assert_eq!(grid_metrics(Vec2::new(0.0, 500.0)).columns, 0);
+        assert_eq!(grid_metrics(Vec2::new(500.0, 0.0)).rows, 0);
+        // Exactly one pitch on both axes fits a single cell.
+        let m = grid_metrics(Vec2::new(12.0, 12.0));
+        assert_eq!((m.rows, m.columns), (1, 1));
+        assert_eq!(m.offset, Vec2::new(2.0, 2.0));
     }
 
     #[test]
-    fn usage_color_collapses_alert_to_white() {
-        assert_eq!(usage_color(0.5, theme::PRIMARY), theme::PRIMARY);
-        assert_eq!(usage_color(0.90, theme::PRIMARY), theme::PRIMARY);
-        // Above the alert threshold the accent is overridden by PRIMARY.
-        assert_eq!(usage_color(0.95, theme::GUIDE_PRIMARY), theme::PRIMARY);
+    fn shuffle_is_a_deterministic_permutation() {
+        let a = shuffled_accessors(60);
+        let b = shuffled_accessors(60);
+        assert_eq!(a, b, "the fixed seed must replay identically");
+        let mut sorted = a.clone();
+        sorted.sort_unstable();
+        assert_eq!(sorted, (0..60).collect::<Vec<_>>(), "must be a permutation");
+        assert_ne!(a, (0..60).collect::<Vec<_>>(), "the shuffle must scramble");
+        assert!(shuffled_accessors(0).is_empty());
+        assert_eq!(shuffled_accessors(1), vec![0]);
+    }
+
+    #[test]
+    fn cell_states_partition_into_the_three_tiers() {
+        let states = cell_states(100, 50 * GIB, 25 * GIB, 100 * GIB);
+        assert_eq!(
+            states.iter().filter(|s| **s == CellState::Active).count(),
+            50
+        );
+        assert_eq!(
+            states
+                .iter()
+                .filter(|s| **s == CellState::BuffCache)
+                .count(),
+            25
+        );
+        assert_eq!(states.iter().filter(|s| **s == CellState::Free).count(), 25);
+        // Tiers fill in accessor order: active first, free last (v1 onUpdate).
+        assert_eq!(states[0], CellState::Active);
+        assert_eq!(states[99], CellState::Free);
+
+        // Degenerate inputs never panic or overflow.
+        assert!(cell_states(0, 0, 0, 0).is_empty());
+        assert!(cell_states(10, 0, 0, 0)
+            .iter()
+            .all(|s| *s == CellState::Free));
+        // Over-filled snapshots clamp to the grid.
+        let full = cell_states(10, 10 * GIB, 10 * GIB, 10 * GIB);
+        assert!(full.iter().all(|s| *s == CellState::Active));
+    }
+
+    #[test]
+    fn tier_colors_are_monochrome_and_distinct() {
+        assert_eq!(CellState::Free.color(), Color32::from_rgb(50, 50, 50));
+        assert_eq!(CellState::Active.color(), Color32::from_rgb(255, 255, 255));
+        assert_eq!(
+            CellState::BuffCache.color(),
+            Color32::from_rgb(150, 150, 150)
+        );
+        // Buff/cache reads as a distinct dimmer tier than active (§5.2).
+        assert!(CellState::BuffCache.color().r() < CellState::Active.color().r());
+        // Grey-white gradient endpoints and partial (edge) cells.
+        assert_eq!(cell_gradient_color(0.0), Color32::from_rgb(50, 50, 50));
+        assert_eq!(cell_gradient_color(1.0), Color32::from_rgb(255, 255, 255));
+        let mid = cell_gradient_color(0.5);
+        assert!((140..=165).contains(&mid.r()), "mid lerp got {mid:?}");
+        assert_eq!(cell_gradient_color(-1.0), Color32::from_rgb(50, 50, 50));
+        assert_eq!(cell_gradient_color(2.0), Color32::from_rgb(255, 255, 255));
     }
 }

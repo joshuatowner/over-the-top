@@ -103,8 +103,6 @@ pub struct OverTheTopApp {
     current: Option<ott_core::SystemSnapshot>,
     /// Rolling CPU usage history for the annulus widget.
     cpu_history: widgets::cpu::CpuHistory,
-    /// Rolling RAM/Swap usage history for the memory widget.
-    mem_history: widgets::memory::MemoryHistory,
     /// `Some(interval)` in `--demo` mode: each frame re-arms a timed repaint
     /// so the mock data animates smoothly. `None` in live and headless modes
     /// (tests keep explicit, deterministic stepping).
@@ -168,7 +166,6 @@ impl OverTheTopApp {
             poller,
             current: None,
             cpu_history: widgets::cpu::CpuHistory::new(),
-            mem_history: widgets::memory::MemoryHistory::new(),
             demo_repaint: None,
         }
     }
@@ -208,16 +205,17 @@ impl OverTheTopApp {
         snapshot
     }
 
-    /// Advance both rolling histories with one newly-arrived snapshot.
+    /// Advance the rolling CPU history with one newly-arrived snapshot. The
+    /// T15 memory block-matrix renders from the current snapshot only and
+    /// keeps no history ring.
     fn push_history(&mut self, snapshot: &ott_core::SystemSnapshot) {
         self.cpu_history
             .push(snapshot.cpu.overall, snapshot.cpu.temp);
-        self.mem_history.push(&snapshot.memory);
     }
 
-    /// Samples currently buffered in the CPU history ring (the memory ring
-    /// advances in lockstep). Test seam: SPEC §6.2 snapshot tests step the
-    /// app until the ring holds the full 60-sample pre-seed run.
+    /// Samples currently buffered in the CPU history ring. Test seam: SPEC
+    /// §6.2 snapshot tests step the app until the ring holds the full
+    /// 60-sample pre-seed run.
     pub fn cpu_history_len(&self) -> usize {
         self.cpu_history.sample_count()
     }
@@ -261,13 +259,7 @@ impl eframe::App for OverTheTopApp {
                     );
                 }
                 layout::Panel::Memory => {
-                    widgets::memory::paint(
-                        ui.ctx(),
-                        &painter,
-                        *rect,
-                        &snapshot.memory,
-                        &self.mem_history,
-                    );
+                    widgets::memory::paint(ui.ctx(), &painter, *rect, &snapshot.memory);
                 }
             }
         }
@@ -305,7 +297,6 @@ mod tests {
         tx.send(mock.sample()).expect("send");
         let first = app.take_frame_snapshot();
         assert_eq!(app.cpu_history.sample_count(), 1);
-        assert_eq!(app.mem_history.ram_sample_count(), 1);
 
         // Frames 2..=11: plain repaints, no new poll → no duplicate pushes,
         // and the cached snapshot is redrawn unchanged.
@@ -313,7 +304,6 @@ mod tests {
             let redrawn = app.take_frame_snapshot();
             assert_eq!(redrawn, first, "repaints must reuse the last snapshot");
             assert_eq!(app.cpu_history.sample_count(), 1);
-            assert_eq!(app.mem_history.ram_sample_count(), 1);
         }
 
         // A second genuine arrival pushes exactly one more sample.
@@ -321,7 +311,6 @@ mod tests {
         let second = app.take_frame_snapshot();
         assert_ne!(second, first, "mock frames must differ");
         assert_eq!(app.cpu_history.sample_count(), 2);
-        assert_eq!(app.mem_history.ram_sample_count(), 2);
     }
 
     /// Before the first poll lands, live mode renders a zeroed snapshot
@@ -332,7 +321,6 @@ mod tests {
         let snapshot = app.take_frame_snapshot();
         assert_eq!(snapshot, ott_core::SystemSnapshot::zeroed());
         assert_eq!(app.cpu_history.sample_count(), 0);
-        assert_eq!(app.mem_history.ram_sample_count(), 0);
     }
 
     /// Direct mode (headless tests / `--demo`): every frame samples the
@@ -350,7 +338,6 @@ mod tests {
             app.take_frame_snapshot();
         }
         assert_eq!(app.cpu_history.sample_count(), 10);
-        assert_eq!(app.mem_history.ram_sample_count(), 10);
     }
 
     /// Live mode must never lock the provider mutex on the UI thread: the

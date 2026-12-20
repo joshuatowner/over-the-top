@@ -35,6 +35,9 @@ pub const GUIDE_TERTIARY: Color32 = Color32::from_rgb(0x2B, 0x2B, 0x2B);
 pub const FREE_CELL: Color32 = Color32::from_rgb(50, 50, 50);
 /// Memory grid fully-used cell fill — the `PRIMARY` white tier.
 pub const USED_CELL: Color32 = PRIMARY;
+/// Memory grid buff/cache cell fill `rgb(150,150,150)` (SPEC §5.2: the
+/// mid-gray tier, distinctly dimmer than the active white tier).
+pub const BUFF_CACHE: Color32 = Color32::from_rgb(150, 150, 150);
 /// Hot-temperature dot at ≥100°C `#FF0000` (white→red lerp over 80–100°C).
 pub const TEMP_HOT: Color32 = Color32::from_rgb(0xFF, 0x00, 0x00);
 

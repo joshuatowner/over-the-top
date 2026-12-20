@@ -129,7 +129,7 @@ Complete **exactly ONE unchecked task per fresh-context iteration**, strictly in
   * **Self-Verification Gate:**
     * `cargo fmt --all -- --check && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace`
 
-- [ ] **T15: Memory 2D Block-Matrix Widget (`widgets/memory.rs`)**
+- [x] **T15: Memory 2D Block-Matrix Widget (`widgets/memory.rs`)**
   * Rewrite `crates/ott-ui/src/widgets/memory.rs` to match `SPEC.md` §5.2:
     * Top header row (15px Exo): bold `MEMORY` top-left, regular binary-formatted `Used / Total GiB` (e.g. `9.31 GiB / 16.0 GiB`) top-right (`accesskit::Role::Label` nodes).
     * Centered 2D square-cell matrix (`8×8px` cells, `4px` gap → `12px` pitch, `columns = floor(W/12)`, `rows = floor(H/12)`), deterministic shuffled fill order, active (`#FFFFFF`), buff/cache (`rgb(150,150,150)`), free (`rgb(50,50,50)`), zero cell strokes/borders, strictly contained inside content rect.

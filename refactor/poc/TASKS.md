@@ -258,7 +258,7 @@ Complete **exactly ONE unchecked task per fresh-context iteration**, strictly in
   * **Self-Verification Gate:**
     * `cargo fmt --all -- --check && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace`
 
-- [ ] **T32: Voronoi Core — Disk Assigner Chain & Border Tracing (`ott-core::voronoi`)**
+- [x] **T32: Voronoi Core — Disk Assigner Chain & Border Tracing (`ott-core::voronoi`)**
   * Port the 3-stage assigner (`EdgeProportional → ErodingRiver → Optimizing`) + disk capacity-proportional cell counts + used-cell count (`floor(n·pct)`) + border/centroid tracing with pure unit tests.
   * **Self-Verification Gate:**
     * `cargo fmt --all -- --check && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace`

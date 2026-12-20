@@ -15,6 +15,7 @@ You are an autonomous Principal Rust & Graphics Engineer executing ONE iteration
    - `crates/ott-core` MUST have zero UI dependencies.
    - Zero shell-spawning for telemetry.
    - Any Linux-only code must be behind `#[cfg(target_os = "linux")]` with a cross-platform fallback.
+   - Keep doc comments concise (1–2 lines): state non-obvious `why` and v1 source refs **once**, never restating the same explanation across module header, struct doc, method doc, and inline comments.
 7. **Run the full verification gate inside `refactor/poc/`:**
    ```bash
    export PATH="$HOME/.cargo/bin:$PATH"

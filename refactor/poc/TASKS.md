@@ -183,7 +183,7 @@ Complete **exactly ONE unchecked task per fresh-context iteration**, strictly in
   * **Self-Verification Gate:**
     * `cargo fmt --all -- --check && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace`
 
-- [ ] **T21: Layout Engine Extension (All Widgets & Conditional Hiding)**
+- [x] **T21: Layout Engine Extension (All Widgets & Conditional Hiding)**
   * Extend `crates/ott-ui/src/layout.rs` with v1 rects for Processes & Disk (standard layout) and Network, Ping/Web, GPU, & Processes (ultra-wide row layout), including v1 conditional hiding rules (net `<14×6`, pingweb `<6`).
   * Add exact `±0px` unit tests at `1800×1000`, `1440×900`, and `2400×600` plus non-overlap (`≥40px`) and in-bounds (`≥15px`) assertions.
   * **Self-Verification Gate:**
@@ -279,3 +279,8 @@ Complete **exactly ONE unchecked task per fresh-context iteration**, strictly in
   * Run full `cargo fmt --all -- --check && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace && cargo build --release --workspace`.
   * Capture a short live Xvfb screenshot of the release binary (`--demo`) and visually compare against `refactor/poc/reference/v1_reference_full.png`.
   * Add concise `refactor/poc/README.md` with build, run (`--demo` + live), and test instructions.
+
+- [ ] **T35: Trim Redundant Comments Across `refactor/poc/crates/`**
+  * Review the heaviest-commented files (especially `cpu.rs`, `anim.rs`, `app.rs`, `theme.rs`, `memory.rs`) and condense repetitive doc/inline comments down to concise 1–2 line notes that state non-obvious `why` and v1 source references **once** (no behavior or logic changes).
+  * **Self-Verification Gate:**
+    * `cargo fmt --all -- --check && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace`

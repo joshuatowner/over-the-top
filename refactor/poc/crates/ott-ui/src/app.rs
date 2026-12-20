@@ -409,6 +409,13 @@ impl eframe::App for OverTheTopApp {
                         &mut self.memory_permutations,
                     );
                 }
+                // T21 reserves these lattice rects; their widgets land in T23+
+                // and must not paint placeholder content in the meantime.
+                layout::Panel::Network
+                | layout::Panel::PingWeb
+                | layout::Panel::Processes
+                | layout::Panel::Disk
+                | layout::Panel::Gpu => {}
             }
         }
     }

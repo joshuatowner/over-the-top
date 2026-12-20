@@ -4,12 +4,12 @@
 //! by the T20 per-slot 5s clocks.
 
 use eframe::egui::epaint::{PathShape, PathStroke};
-use eframe::egui::{Color32, Painter, Pos2, Stroke};
+use eframe::egui::{Color32, Pos2, Stroke};
 
 use crate::anim::FadeOut;
 use crate::theme;
 
-use super::{radial, HISTORY_SAMPLES};
+use super::{radial, SlotRing, HISTORY_SAMPLES};
 
 /// Radial graduation ticks behind the history ring (every 5°, §5.1).
 pub const COMPASS_TICKS: usize = 72;
@@ -159,27 +159,19 @@ pub fn history_guide_circles(r: f32) -> [(f32, Color32); 3] {
 /// `CpuHistoryGraphBackground` before `CpuHistoryGraphBars`, so the backdrop
 /// sits behind the bars. Bars ride v1's fixed angular slots at the rotating
 /// write head position (`newest_slot`); fully faded bars paint nothing.
-pub(super) fn paint_history_ring(
-    painter: &Painter,
-    center: Pos2,
-    radius: f32,
-    samples: &[f32],
-    newest_slot: usize,
-    fades: &[FadeOut],
-    now_ms: u64,
-) {
+pub(super) fn paint_history_ring(ring: &SlotRing, samples: &[f32]) {
     // Compass backdrop: a radial graduation every 5°, every 3rd one a longer
     // major tick (1px SVG-default strokes, v1 SCSS).
-    for tick in compass_ticks(radius) {
+    for tick in compass_ticks(ring.radius) {
         let color = if tick.major {
             theme::GUIDE_PRIMARY
         } else {
             theme::GUIDE_SECONDARY
         };
-        painter.line_segment(
+        ring.painter.line_segment(
             [
-                radial(center, tick.angle, tick.inner),
-                radial(center, tick.angle, tick.outer),
+                radial(ring.center, tick.angle, tick.inner),
+                radial(ring.center, tick.angle, tick.outer),
             ],
             Stroke::new(1.0, color),
         );
@@ -187,20 +179,27 @@ pub(super) fn paint_history_ring(
 
     // Concentric guides: inner boundary plus the quarter- and half-band
     // circles (the outer boundary is hidden per v1's modern theme, T17).
-    for (guide_radius, color) in history_guide_circles(radius) {
-        painter.circle_stroke(center, guide_radius, Stroke::new(1.0, color));
+    for (guide_radius, color) in history_guide_circles(ring.radius) {
+        ring.painter
+            .circle_stroke(ring.center, guide_radius, Stroke::new(1.0, color));
     }
 
     // History bars: one annulus sector per sample on its fixed slot, filled
     // outward by usage, white with older samples faded (v1
     // `.cpu-history-bar` + `cpu-fade-out` to 0 alpha, T17).
-    for bar in history_bars(radius, samples, newest_slot, fades, now_ms) {
+    for bar in history_bars(
+        ring.radius,
+        samples,
+        ring.newest_slot,
+        ring.fades,
+        ring.now_ms,
+    ) {
         if bar.fill_outer <= bar.inner || bar.alpha <= 0.0 {
             continue; // Zero-usage sample or fully faded bar: nothing to paint.
         }
         let color = theme::PRIMARY.gamma_multiply(bar.alpha);
-        painter.add(PathShape::convex_polygon(
-            annulus_sector_points(center, &bar),
+        ring.painter.add(PathShape::convex_polygon(
+            annulus_sector_points(ring.center, &bar),
             color,
             PathStroke::NONE,
         ));

@@ -7,6 +7,13 @@ edition = "2021"
 version = "0.1.0"
 license = "MIT"
 
+# T24: complexity/length lints (thresholds live in clippy.toml). `missing_docs_in_private_items`
+# is deliberately NOT enabled; the CI gate escalates these warnings via `-D warnings`.
+[workspace.lints.clippy]
+too_many_lines = "warn"
+cognitive_complexity = "warn"
+too_many_arguments = "warn"
+
 [workspace.dependencies]
 ott-core = { path = "crates/ott-core" }
 egui = "0.38"

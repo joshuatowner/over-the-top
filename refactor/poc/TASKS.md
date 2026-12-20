@@ -205,7 +205,7 @@ Complete **exactly ONE unchecked task per fresh-context iteration**, strictly in
   * **Self-Verification Gate:**
     * `cargo fmt --all -- --check && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace`
 
-- [ ] **T24: Add `clippy.toml` Complexity/Length Lints & File-Size Gate**
+- [x] **T24: Add `clippy.toml` Complexity/Length Lints & File-Size Gate**
   * Add `refactor/poc/clippy.toml` (`too-many-lines-threshold = 80`, `cognitive-complexity-threshold = 15`, `too-many-arguments-threshold = 5`) and enable `clippy::too_many_lines`, `clippy::cognitive_complexity`, and `clippy::too_many_arguments` in workspace lints (do NOT enable `missing_docs_in_private_items`).
   * Add a tiny `refactor/poc/scripts/check_file_len.sh` checking non-test `.rs` files ≤500 lines and fix any violations triggered by the new lints (no behavior changes).
   * **Self-Verification Gate:**

@@ -301,9 +301,10 @@ mod tests {
         }
     }
 
-    /// SPEC §6.2: the pre-seed run must stay in realistic bounds.
+    /// SPEC §6.2: the pre-seed run must stay in realistic bounds — CPU
+    /// overall stays in the 20–70% band with a couple of ≥90% spikes.
     #[test]
-    fn preseed_sequence_matches_spec_bounds() {
+    fn preseed_sequence_cpu_stays_in_band_with_spikes() {
         let seq = preseed_sequence();
         assert_eq!(seq.len(), PRESEED_SAMPLES);
 
@@ -319,14 +320,26 @@ mod tests {
             } else {
                 assert!(s.cpu.overall <= 0.75, "sample {i} left the 20–70% band");
             }
-            // Mid-range speed against the rated max (≈61% of the sweep).
+        }
+        assert!(spikes >= 2, "expected spikes above 90%, got {spikes}");
+    }
+
+    /// SPEC §6.2: mid-range speed against the rated max (≈61% of the sweep).
+    #[test]
+    fn preseed_sequence_speed_is_mid_range_against_the_rated_max() {
+        for (i, s) in preseed_sequence().iter().enumerate() {
             let max = s.cpu.max_freq_ghz.expect("rated max");
             let cur = s.cpu.avg_freq_ghz.expect("avg freq");
             assert!((1.9..=2.5).contains(&cur), "sample {i} freq {cur}");
             assert!((cur / max - 0.61).abs() < 0.15);
             assert_eq!(max, MOCK_MAX_FREQ_GHZ);
+        }
+    }
 
-            // Memory: 16 GiB total, ≈9.3 GiB active, ≈2 GiB buff/cache.
+    /// SPEC §6.2: 16 GiB total, ≈9.3 GiB active, ≈2 GiB buff/cache.
+    #[test]
+    fn preseed_sequence_memory_matches_the_spec_gib_budget() {
+        for (i, s) in preseed_sequence().iter().enumerate() {
             assert_eq!(s.memory.total, MOCK_TOTAL_BYTES);
             let gib = |b: u64| b as f64 / GIB as f64;
             assert!(
@@ -341,10 +354,12 @@ mod tests {
             );
             assert!(s.memory.used <= s.memory.total);
         }
-        assert!(spikes >= 2, "expected spikes above 90%, got {spikes}");
+    }
 
-        // Per-core usages must be non-uniform (wedge scales differ).
-        let non_uniform = seq.iter().any(|s| {
+    /// SPEC §6.2: per-core usages must be non-uniform (wedge scales differ).
+    #[test]
+    fn preseed_sequence_per_core_usages_are_non_uniform() {
+        let non_uniform = preseed_sequence().iter().any(|s| {
             let max = s
                 .cpu
                 .per_core
@@ -358,9 +373,13 @@ mod tests {
             max - min > 0.2
         });
         assert!(non_uniform, "per-core usages must differ within a sample");
+    }
 
-        // The last 12 samples (the temp orbit's dots) must mix white dots
-        // with at least one dot in the 80–100°C gradient band (SPEC §6.2).
+    /// SPEC §6.2: the last 12 samples (the temp orbit's dots) must mix white
+    /// dots with at least one dot in the 80–100°C gradient band.
+    #[test]
+    fn preseed_sequence_temp_orbit_mixes_the_gradient_band() {
+        let seq = preseed_sequence();
         let tail = &seq[PRESEED_SAMPLES - TEMP_ORBIT_SAMPLES..];
         assert!(
             tail.iter()

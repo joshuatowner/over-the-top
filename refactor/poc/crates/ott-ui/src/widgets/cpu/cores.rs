@@ -380,7 +380,7 @@ mod tests {
     }
 
     #[test]
-    fn core_wedge_outline_and_mesh_are_seamless_and_stay_within_the_band() {
+    fn core_wedge_outline_is_a_shared_vertex_loop_within_the_band() {
         let center = egui::pos2(5.0, -5.0);
         let r = 133.4;
         for usage in [0.0, 0.5, 1.0] {
@@ -401,7 +401,19 @@ mod tests {
                 assert!((*p - center).length() - w.fill_outer < 1e-3);
             }
             assert_ne!(outline[half - 1], outline[half]); // radial edge closes the loop
+        }
+    }
 
+    #[test]
+    fn core_wedge_mesh_feather_ring_straddles_the_outline() {
+        let center = egui::pos2(5.0, -5.0);
+        let r = 133.4;
+        for usage in [0.0, 0.5, 1.0] {
+            let w = &core_wedges(r, &[usage])[0];
+            if w.fill_outer <= w.inner {
+                continue;
+            }
+            let outline = wedge_outline(center, w);
             // The mesh: a feather ring (2n vertices, 2n triangles) around the
             // outline plus an exact interior strip reusing the same n outline
             // vertices (2·steps triangles). Every interior triangle corner is
@@ -409,11 +421,8 @@ mod tests {
             // the per-quad hairline seams.
             let mesh = wedge_mesh(center, w);
             let n = outline.len();
-            let steps = n / 2 - 1;
             assert_eq!(mesh.vertices.len(), 3 * n);
-            assert_eq!(mesh.indices.len(), 3 * (2 * n + 2 * steps));
             let ring = &mesh.vertices[..2 * n];
-            let interior = &mesh.vertices[2 * n..];
             // Ring layout: opaque/transparent pairs straddling each outline
             // point at the epaint feather half-width.
             for (i, &p) in outline.iter().enumerate() {
@@ -424,6 +433,24 @@ mod tests {
                 assert!((p - outer.pos).length() < WEDGE_FEATHER + 1e-3);
                 assert!((inner.pos - p).length() + (p - outer.pos).length() > WEDGE_FEATHER);
             }
+        }
+    }
+
+    #[test]
+    fn core_wedge_mesh_interior_strip_reuses_the_outline_vertices() {
+        let center = egui::pos2(5.0, -5.0);
+        let r = 133.4;
+        for usage in [0.0, 0.5, 1.0] {
+            let w = &core_wedges(r, &[usage])[0];
+            if w.fill_outer <= w.inner {
+                continue;
+            }
+            let outline = wedge_outline(center, w);
+            let mesh = wedge_mesh(center, w);
+            let n = outline.len();
+            let steps = n / 2 - 1;
+            assert_eq!(mesh.indices.len(), 3 * (2 * n + 2 * steps));
+            let interior = &mesh.vertices[2 * n..];
             // Interior corners reference the outline positions exactly.
             let ring_verts = 2 * n as u32;
             for tri in mesh.indices[6 * n..].chunks(3) {

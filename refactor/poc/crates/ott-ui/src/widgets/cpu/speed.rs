@@ -271,7 +271,12 @@ mod tests {
             assert!((tick.angle - expected).abs() < 1e-4);
             assert!((tick.percent - i as f32 / SPEED_SEGMENTS as f32).abs() < 1e-6);
         }
+        assert!((step - 0.02 * std::f32::consts::PI).abs() < 1e-6); // 3.6° per tick
+    }
 
+    #[test]
+    fn speed_tick_sweep_bounded_by_the_v1_end_angles_with_a_clear_6_oclock_gap() {
+        let ticks = speed_ticks(100.0, 0.5);
         // The 90° gap is centered at 6 o'clock (screen-down, π/2 in the
         // y-down SVG convention): no tick may fall strictly inside the gap.
         for tick in &ticks {
@@ -283,7 +288,6 @@ mod tests {
         assert!((ticks[0].angle - SPEED_START_ANGLE).abs() < 1e-6);
         let last = *ticks.last().unwrap();
         assert!((last.angle - SPEED_END_ANGLE).abs() < 1e-4);
-        assert!((step - 0.02 * std::f32::consts::PI).abs() < 1e-6); // 3.6° per tick
     }
 
     #[test]

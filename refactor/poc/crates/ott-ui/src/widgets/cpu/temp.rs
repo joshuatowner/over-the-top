@@ -4,12 +4,12 @@
 //! an orbit by the T20 per-slot 5s clocks.
 
 use eframe::egui::epaint::CircleShape;
-use eframe::egui::{Color32, Painter, Pos2};
+use eframe::egui::Color32;
 
 use crate::anim::FadeOut;
 use crate::theme;
 
-use super::{radial, TEMP_SLOTS, VIEWBOX_RADIUS};
+use super::{radial, SlotRing, TEMP_SLOTS, VIEWBOX_RADIUS};
 
 /// Temperature-orbit band as fractions of the dial radius. v1 passes the
 /// band *inverted* (`innerRadius: r * 0.4, outerRadius: r * 0.2` —
@@ -132,21 +132,19 @@ pub fn temp_dots(
 /// `TempReading::Unavailable` samples emit no dot: graceful absence, no
 /// placeholder ring (T12 removes the old muted-dash placeholder; v1 has no
 /// unavailable state to mirror).
-pub(super) fn paint_temp_orbit(
-    painter: &Painter,
-    center: Pos2,
-    radius: f32,
-    temps: &[Option<f32>],
-    newest_slot: usize,
-    fades: &[FadeOut],
-    now_ms: u64,
-) {
-    for dot in temp_dots(radius, temps, newest_slot, fades, now_ms) {
+pub(super) fn paint_temp_orbit(ring: &SlotRing, temps: &[Option<f32>]) {
+    for dot in temp_dots(
+        ring.radius,
+        temps,
+        ring.newest_slot,
+        ring.fades,
+        ring.now_ms,
+    ) {
         if dot.alpha <= 0.0 {
             continue; // Fully faded out: nothing visible to paint.
         }
-        painter.add(CircleShape::filled(
-            radial(center, dot.angle, dot.radius),
+        ring.painter.add(CircleShape::filled(
+            radial(ring.center, dot.angle, dot.radius),
             dot.dot_radius,
             dot.color.gamma_multiply(dot.alpha),
         ));

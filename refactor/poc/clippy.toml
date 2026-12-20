@@ -1,0 +1,13 @@
+# Clippy configuration for the Over-the-Top v2 POC workspace (T24).
+# Thresholds are intentionally stricter than clippy defaults so complexity
+# stays reviewable; enforced via [workspace.lints.clippy] in Cargo.toml and
+# the `cargo clippy -- -D warnings` gate.
+
+# clippy::too_many_lines (default 100)
+too-many-lines-threshold = 80
+
+# clippy::cognitive_complexity (default 25)
+cognitive-complexity-threshold = 15
+
+# clippy::too_many_arguments (default 7)
+too-many-arguments-threshold = 5

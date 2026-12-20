@@ -35,7 +35,7 @@ pub use temp::{
     TEMP_ORBIT_OUTER_FRACTION,
 };
 
-use eframe::egui::{self, Pos2, Rect, Vec2};
+use eframe::egui::{self, Painter, Pos2, Rect, Vec2};
 use ott_core::{RingBuffer, TempReading};
 
 use crate::anim::{EaseValue, FadeOut, LinearInterpolator};
@@ -246,22 +246,55 @@ impl CpuAnims {
     }
 }
 
+/// Per-frame inputs for the CPU dial paint, bundled as a struct to keep
+/// [`paint`] under the workspace `too_many_arguments` lint (T24).
+pub struct CpuPaint<'a> {
+    /// egui context for text layout (readout + curved GHz label).
+    pub ctx: &'a egui::Context,
+    /// Painter clipped to the widget rect.
+    pub painter: &'a Painter,
+    /// Widget rect on the lattice.
+    pub rect: Rect,
+    /// The frame's CPU telemetry sample.
+    pub snapshot: &'a ott_core::CpuSnapshot,
+    /// Rolling history state (samples + write-head slots).
+    pub history: &'a CpuHistory,
+    /// T20 motion state (speed interpolation, core ease, fade clocks).
+    pub anims: &'a CpuAnims,
+    /// Animation clock for this frame (wall clock live, virtual headless).
+    pub now_ms: u64,
+}
+
+/// Shared paint inputs for the two slot-ring widgets (history bars + temp
+/// dots): canvas geometry plus the ring's write-head slot, per-slot 5s fade
+/// clocks, and the animation clock they evaluate at (T20).
+pub(super) struct SlotRing<'a> {
+    /// Painter clipped to the widget rect.
+    pub painter: &'a Painter,
+    /// Dial center.
+    pub center: Pos2,
+    /// Dial radius `r`.
+    pub radius: f32,
+    /// Fixed slot the rotating write head last wrote (v1 `newestSlot`).
+    pub newest_slot: usize,
+    /// Per-slot fade clocks, indexed like ring slots.
+    pub fades: &'a [FadeOut],
+    /// Animation clock for this frame.
+    pub now_ms: u64,
+}
+
 /// Paint the CPU annulus into `rect` (read-only w.r.t. history: the caller
 /// pushes new samples when fresh telemetry arrives, not on repaints).
-///
-/// `anims` carries the T20 motion state (lagged speed interpolation, eased
-/// per-core wedges, 5s fade clocks) and `now_ms` is the animation clock the
-/// caller evaluates it at — the wall clock in live mode, the frozen virtual
-/// tick in headless snapshots.
-pub fn paint(
-    ctx: &egui::Context,
-    painter: &egui::Painter,
-    rect: Rect,
-    snapshot: &ott_core::CpuSnapshot,
-    history: &CpuHistory,
-    anims: &CpuAnims,
-    now_ms: u64,
-) {
+pub fn paint(frame: CpuPaint<'_>) {
+    let CpuPaint {
+        ctx,
+        painter,
+        rect,
+        snapshot,
+        history,
+        anims,
+        now_ms,
+    } = frame;
     let dial = dial_geometry(rect);
     let center = dial.center;
     let radius = dial.radius;
@@ -269,15 +302,15 @@ pub fn paint(
     // Outer history ring: 60 usage-scaled bars on v1's fixed angular slots
     // over the compass backdrop, placed by the rotating write head; bar alpha
     // from the 5s per-slot fade clocks.
-    paint_history_ring(
+    let history_ring = SlotRing {
         painter,
         center,
         radius,
-        &history.samples(),
-        history.newest_slot(),
-        &anims.hist_fades,
+        newest_slot: history.newest_slot(),
+        fades: &anims.hist_fades,
         now_ms,
-    );
+    };
+    paint_history_ring(&history_ring, &history.samples());
     // Speed arc: 76 radial ticks on the 0.65r → 0.75r band over the 270°
     // sweep, white up to the lagged interpolated avg/max fraction.
     paint_speed_arc(
@@ -297,15 +330,15 @@ pub fn paint(
     // (white→#FF0000 over 80–100°C), placed by the rotating write head; dot
     // alpha from the 5s per-slot fade clocks; Unavailable samples emit no
     // dot (graceful absence).
-    paint_temp_orbit(
+    let temp_ring = SlotRing {
         painter,
         center,
         radius,
-        &history.temps(),
-        history.temp_newest_slot(),
-        &anims.temp_fades,
+        newest_slot: history.temp_newest_slot(),
+        fades: &anims.temp_fades,
         now_ms,
-    );
+    };
+    paint_temp_orbit(&temp_ring, &history.temps());
     // Center readout: integer usage + `CPU` title at the dial center.
     paint_readout(ctx, painter, center, radius, snapshot);
 }

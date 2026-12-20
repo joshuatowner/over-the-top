@@ -10,6 +10,11 @@ use serde::{Deserialize, Serialize};
 /// Milliseconds between telemetry polls.
 const DEFAULT_POLL_INTERVAL_MS: u64 = 1_000;
 
+/// Milliseconds between memory-grid refreshes. The memory block-matrix keeps
+/// its own calm cadence (v1 polls memory separately from the CPU stream)
+/// instead of churning on every 1s telemetry poll (T19).
+const DEFAULT_MEMORY_POLL_INTERVAL_MS: u64 = 5_000;
+
 /// Samples retained in each rolling history ring buffer.
 const DEFAULT_HISTORY_SAMPLES: usize = 60;
 
@@ -19,6 +24,9 @@ const DEFAULT_HISTORY_SAMPLES: usize = 60;
 pub struct Config {
     /// Telemetry poll interval in milliseconds.
     pub poll_interval_ms: u64,
+    /// Memory block-matrix refresh interval in milliseconds (T19: the memory
+    /// widget updates on its own calmer 5s cadence, not every telemetry poll).
+    pub memory_poll_interval_ms: u64,
     /// Number of samples kept per rolling history ring.
     pub history_samples: usize,
 }
@@ -27,6 +35,7 @@ impl Default for Config {
     fn default() -> Self {
         Self {
             poll_interval_ms: DEFAULT_POLL_INTERVAL_MS,
+            memory_poll_interval_ms: DEFAULT_MEMORY_POLL_INTERVAL_MS,
             history_samples: DEFAULT_HISTORY_SAMPLES,
         }
     }
@@ -71,6 +80,8 @@ mod tests {
     fn defaults_are_applied() {
         let cfg = Config::default();
         assert_eq!(cfg.poll_interval_ms, 1_000);
+        // T19: the memory grid keeps its own calm 5s cadence.
+        assert_eq!(cfg.memory_poll_interval_ms, 5_000);
         assert_eq!(cfg.history_samples, 60);
     }
 
@@ -78,6 +89,7 @@ mod tests {
     fn partial_toml_fills_in_defaults() {
         let cfg: Config = toml::from_str("poll_interval_ms = 500").unwrap();
         assert_eq!(cfg.poll_interval_ms, 500);
+        assert_eq!(cfg.memory_poll_interval_ms, DEFAULT_MEMORY_POLL_INTERVAL_MS);
         assert_eq!(cfg.history_samples, DEFAULT_HISTORY_SAMPLES);
     }
 
@@ -85,6 +97,7 @@ mod tests {
     fn round_trips_through_toml() {
         let cfg = Config {
             poll_interval_ms: 250,
+            memory_poll_interval_ms: 7_500,
             history_samples: 120,
         };
         let text = cfg.to_toml().unwrap();

@@ -1,15 +1,21 @@
 //! Memory widget: the v1 2D block-matrix usage grid (`SPEC.md` §5.2, v1
 //! `src/ts/ui/memory/**`).
 //!
-//! T15 replaces the old segmented RAM/Swap bars with v1's `UsageGrid`: a
-//! centered matrix of 8×8px square cells on a 12px pitch (4px gaps), filled
-//! in a deterministic shuffled order with three monochrome tiers — active
-//! `#FFFFFF`, buff/cache `rgb(150,150,150)`, free `rgb(50,50,50)` — under a
-//! header row carrying the bold `MEMORY` title (left) and the binary
+//! The widget renders v1's `UsageGrid`: a centered matrix of 8×8px square
+//! cells on a 12px pitch (4px gaps), filled in a deterministic shuffled order
+//! under a header row carrying the bold `MEMORY` title (left) and the binary
 //! `active / total` readout (right). Cells have no strokes or borders (v1
 //! `.usage-grid-item { stroke: none }`), and the matrix never overflows its
 //! content box: when the body cannot fit a full cell the widget renders the
 //! header only.
+//!
+//! **T19 — strict 2-tier shading:** v1 `graph.tsx` maps ONLY
+//! `memoryActiveUsage` onto the grid (`getGridValues`; the buff/cache entry
+//! is commented out), so cells are binary: active `#FFFFFF`, free
+//! `rgb(50,50,50)` — no mid-gray buff/cache tier. The shuffled fill-order
+//! permutation depends only on the grid size, so it is cached per
+//! `(rows, cols)` ([`PermutationCache`]) and regenerated only on resize, not
+//! on every paint.
 
 use eframe::egui::accesskit;
 use eframe::egui::{self, Align2, Color32, Pos2, Rect, Vec2};
@@ -37,13 +43,13 @@ const CONTENT_INSET: Vec2 = Vec2::new(20.0, 24.0);
 /// `shuffleArray` permutation is seeded in v2 so snapshots are stable).
 pub const SHUFFLE_SEED: u64 = 0x5EED;
 
-/// Cell fill tier (SPEC §5.2 state table).
+/// Cell fill tier — strictly binary per v1 `graph.tsx` (T19): active memory
+/// paints the white tier, everything else stays free. The v1 buff/cache grid
+/// entry is commented out, so there is NO mid-gray tier.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CellState {
     /// Free memory — `rgb(50,50,50)` (grey-white gradient stop 0).
     Free,
-    /// Buff/cache — mid-gray `rgb(150,150,150)` tier, dimmer than active.
-    BuffCache,
     /// Active memory — `#FFFFFF` (grey-white gradient stop 1).
     Active,
 }
@@ -53,7 +59,6 @@ impl CellState {
     pub fn color(self) -> Color32 {
         match self {
             CellState::Free => theme::FREE_CELL,
-            CellState::BuffCache => theme::BUFF_CACHE,
             CellState::Active => theme::USED_CELL,
         }
     }
@@ -114,29 +119,44 @@ pub fn shuffled_accessors(cells: usize) -> Vec<usize> {
     perm
 }
 
-/// Per-cell fill states in accessor order (v1 `onUpdate`: the first
-/// `round(cells · active/total)` slots take the active tier, the next
-/// `round(cells · buffcache/total)` the buff/cache tier, the rest stay free).
-pub fn cell_states(cells: usize, active: u64, buffcache: u64, total: u64) -> Vec<CellState> {
+/// Per-cell fill states in accessor order — strictly 2-tier per v1
+/// `graph.tsx` (T19): the first `round(cells · active/total)` slots take the
+/// active white tier, the rest stay free. The v1 buff/cache grid entry is
+/// commented out (`// map.set(0.3, memUsage.memoryCacheUsage)`), so buff/cache
+/// bytes never tint a cell.
+pub fn cell_states(cells: usize, active: u64, total: u64) -> Vec<CellState> {
     let mut states = vec![CellState::Free; cells];
     if cells == 0 || total == 0 {
         return states;
     }
     let n_active = (cells as f32 * (active as f32 / total as f32).clamp(0.0, 1.0)).round() as usize;
-    let n_cache =
-        (cells as f32 * (buffcache as f32 / total as f32).clamp(0.0, 1.0)).round() as usize;
-    let n_active = n_active.min(cells);
-    for state in states.iter_mut().take(n_active) {
+    for state in states.iter_mut().take(n_active.min(cells)) {
         *state = CellState::Active;
     }
-    for state in states
-        .iter_mut()
-        .skip(n_active)
-        .take(n_cache.min(cells - n_active))
-    {
-        *state = CellState::BuffCache;
-    }
     states
+}
+
+/// Cache of the deterministic fill-order permutation, keyed by grid size
+/// (T19): the shuffle depends only on `(rows, cols)`, so it is generated once
+/// per size and reused across paints — regenerated only on resize, mirroring
+/// v1 `UsageGrid.resetGrid`, which reshuffles `accessors` solely when the
+/// row/column count changes.
+#[derive(Debug, Default)]
+pub struct PermutationCache {
+    key: Option<(usize, usize)>,
+    accessors: Vec<usize>,
+}
+
+impl PermutationCache {
+    /// The shuffled accessor permutation for a `(rows, cols)` grid, caching
+    /// the result until the grid size changes.
+    pub fn accessors(&mut self, rows: usize, cols: usize) -> &[usize] {
+        if self.key != Some((rows, cols)) {
+            self.accessors = shuffled_accessors(rows * cols);
+            self.key = Some((rows, cols));
+        }
+        &self.accessors
+    }
 }
 
 /// v1 `GREY_WHITE_GRADIENT` / `getColorForPercentage`: linear lerp of each
@@ -154,8 +174,15 @@ pub fn cell_gradient_color(value: f32) -> Color32 {
 /// is a pure function of the snapshot). The rect is the widget's full lattice
 /// rect — v1 widgets are borderless floaters (§3.3), so no frame chrome is
 /// drawn around them; the header row and matrix draw inside the §4.2 content
-/// box (rect − 20px width / −24px height).
-pub fn paint(ctx: &egui::Context, painter: &egui::Painter, rect: Rect, snapshot: &MemorySnapshot) {
+/// box (rect − 20px width / −24px height). `cache` holds the shuffled
+/// fill-order permutation, regenerated only when the grid size changes (T19).
+pub fn paint(
+    ctx: &egui::Context,
+    painter: &egui::Painter,
+    rect: Rect,
+    snapshot: &MemorySnapshot,
+    cache: &mut PermutationCache,
+) {
     let content = Rect::from_min_size(
         rect.min + CONTENT_INSET * 0.5,
         (rect.size() - CONTENT_INSET).max(Vec2::ZERO),
@@ -205,8 +232,8 @@ pub fn paint(ctx: &egui::Context, painter: &egui::Painter, rect: Rect, snapshot:
     }
 
     let cells = metrics.rows * metrics.columns;
-    let states = cell_states(cells, snapshot.active, snapshot.buffcache, snapshot.total);
-    let accessors = shuffled_accessors(cells);
+    let states = cell_states(cells, snapshot.active, snapshot.total);
+    let accessors = cache.accessors(metrics.rows, metrics.columns);
     let origin = body.min + metrics.offset;
     // v1 render order: column-major (`i` = column, `j` = row), with the fill
     // value taken through the shuffled accessor permutation.
@@ -281,44 +308,49 @@ mod tests {
     }
 
     #[test]
-    fn cell_states_partition_into_the_three_tiers() {
-        let states = cell_states(100, 50 * GIB, 25 * GIB, 100 * GIB);
+    fn cell_states_partition_into_two_tiers() {
+        // T19 / v1 graph.tsx: strictly binary shading — active white, free
+        // dark gray. buff/cache bytes never tint a cell (the v1 cache entry
+        // is commented out), so a 25%-cache snapshot paints ZERO mid-gray
+        // cells: 50 active + 50 free, nothing in between.
+        let states = cell_states(100, 50 * GIB, 100 * GIB);
         assert_eq!(
             states.iter().filter(|s| **s == CellState::Active).count(),
             50
         );
-        assert_eq!(
-            states
-                .iter()
-                .filter(|s| **s == CellState::BuffCache)
-                .count(),
-            25
-        );
-        assert_eq!(states.iter().filter(|s| **s == CellState::Free).count(), 25);
+        assert_eq!(states.iter().filter(|s| **s == CellState::Free).count(), 50);
         // Tiers fill in accessor order: active first, free last (v1 onUpdate).
         assert_eq!(states[0], CellState::Active);
         assert_eq!(states[99], CellState::Free);
 
+        // buffcache is not even a parameter any more: the fill follows
+        // `active / total` alone (v1 `getGridValues` maps only active).
+        assert_eq!(
+            cell_states(10, 9 * GIB, 10 * GIB)
+                .iter()
+                .filter(|s| **s == CellState::Active)
+                .count(),
+            9
+        );
+
         // Degenerate inputs never panic or overflow.
-        assert!(cell_states(0, 0, 0, 0).is_empty());
-        assert!(cell_states(10, 0, 0, 0)
-            .iter()
-            .all(|s| *s == CellState::Free));
+        assert!(cell_states(0, 0, 0).is_empty());
+        assert!(cell_states(10, 0, 0).iter().all(|s| *s == CellState::Free));
         // Over-filled snapshots clamp to the grid.
-        let full = cell_states(10, 10 * GIB, 10 * GIB, 10 * GIB);
+        let full = cell_states(10, 10 * GIB, 10 * GIB);
         assert!(full.iter().all(|s| *s == CellState::Active));
+        // The active fraction rounds: 0.56 of 100 cells → 56 white.
+        let states = cell_states(100, 56, 100);
+        assert_eq!(
+            states.iter().filter(|s| **s == CellState::Active).count(),
+            56
+        );
     }
 
     #[test]
-    fn tier_colors_are_monochrome_and_distinct() {
+    fn tier_colors_are_monochrome_two_tier() {
         assert_eq!(CellState::Free.color(), Color32::from_rgb(50, 50, 50));
         assert_eq!(CellState::Active.color(), Color32::from_rgb(255, 255, 255));
-        assert_eq!(
-            CellState::BuffCache.color(),
-            Color32::from_rgb(150, 150, 150)
-        );
-        // Buff/cache reads as a distinct dimmer tier than active (§5.2).
-        assert!(CellState::BuffCache.color().r() < CellState::Active.color().r());
         // Grey-white gradient endpoints and partial (edge) cells.
         assert_eq!(cell_gradient_color(0.0), Color32::from_rgb(50, 50, 50));
         assert_eq!(cell_gradient_color(1.0), Color32::from_rgb(255, 255, 255));
@@ -326,5 +358,34 @@ mod tests {
         assert!((140..=165).contains(&mid.r()), "mid lerp got {mid:?}");
         assert_eq!(cell_gradient_color(-1.0), Color32::from_rgb(50, 50, 50));
         assert_eq!(cell_gradient_color(2.0), Color32::from_rgb(255, 255, 255));
+    }
+
+    #[test]
+    fn permutation_cache_regenerates_only_on_resize() {
+        let mut cache = PermutationCache::default();
+
+        // First request generates the permutation for the grid size.
+        let first: Vec<usize> = cache.accessors(21, 81).to_vec();
+        assert_eq!(first, shuffled_accessors(21 * 81));
+
+        // Repeated paints at the SAME (rows, cols) reuse the cached slice —
+        // pointer-identical, so no per-paint regeneration (T19).
+        let p1 = cache.accessors(21, 81).as_ptr();
+        let p2 = cache.accessors(21, 81).as_ptr();
+        assert_eq!(p1, p2, "same grid size must reuse the cached permutation");
+
+        // A different grid size regenerates (resize).
+        let resized: Vec<usize> = cache.accessors(10, 10).to_vec();
+        assert_eq!(resized, shuffled_accessors(100));
+        assert_eq!(resized.len(), 100);
+
+        // Back to the original size regenerates again (cache is single-slot).
+        let restored: Vec<usize> = cache.accessors(21, 81).to_vec();
+        assert_eq!(restored, first);
+
+        // The cached permutation is always a valid shuffle of the cell count.
+        let mut sorted = restored;
+        sorted.sort_unstable();
+        assert_eq!(sorted, (0..21 * 81).collect::<Vec<_>>());
     }
 }

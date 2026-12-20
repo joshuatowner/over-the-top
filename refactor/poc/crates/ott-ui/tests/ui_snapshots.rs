@@ -11,8 +11,9 @@
 //! ring holds the full [`PRESEED_SAMPLES`]-sample pre-seed run (never
 //! near-empty). Per T12, the standard dashboard must also paint at least one
 //! `#FFFFFF→#FF0000` hot-range pixel inside the `0.3r` temp-orbit band. Per
-//! T15, the memory block-matrix must paint its free / buff-cache / active
-//! tiers inside the content box and never bleed outside it.
+//! T19, the memory block-matrix is strictly 2-tier (active `#FFFFFF` / free
+//! `rgb(50,50,50)`, matching v1 `graph.tsx` where buff/cache is commented
+//! out) and must never paint mid-gray buff/cache cells.
 
 use std::sync::{Arc, Mutex};
 
@@ -250,9 +251,10 @@ fn collect_texts(node: &egui_kittest::Node<'_>, out: &mut Vec<String>) {
     }
 }
 
-/// T15: the memory header must expose the bold `MEMORY` title and the binary
-/// `active / total` value pair as `accesskit::Role::Label` nodes, rendered
-/// for pre-seed sample 59 exactly like the exported dashboards.
+/// T15/T19: the memory header must expose the bold `MEMORY` title and the
+/// binary `active / total` value pair as `accesskit::Role::Label` nodes.
+/// Rendered for the pre-seed run; per T19 the calm 5s memory cadence pins
+/// the header to the first pre-seed sample in this fast headless run.
 #[test]
 fn memory_readout_semantic_text_present() {
     // No `.wgpu()`: this test only inspects the accesskit tree and never
@@ -278,12 +280,12 @@ fn memory_readout_semantic_text_present() {
     );
 
     // The header value pair (SPEC §5.2: `formatBinaryBytes(active) /
-    // formatBinaryBytes(total)`) for pre-seed sample 59.
+    // formatBinaryBytes(total)`). Per T19 the memory widget refreshes on its
+    // own calm 5s cadence, and this headless run completes in microseconds —
+    // so the header shows the FIRST pre-seed sample (the one that seeded the
+    // cadence), exactly like a freshly launched dashboard's first 5 seconds.
     let mut probe = ott_core::MockTelemetryProvider::preseeded_60();
-    let mut memory = probe.sample().memory;
-    for _ in 1..PRESEED_SAMPLES {
-        memory = probe.sample().memory;
-    }
+    let memory = probe.sample().memory;
     let expected = format!(
         "{} / {}",
         ott_ui::format::format_binary_bytes(memory.active),
@@ -295,20 +297,25 @@ fn memory_readout_semantic_text_present() {
     );
 }
 
-/// T15: the block matrix must paint all three monochrome tiers (free
-/// `rgb(50,50,50)`, buff/cache `rgb(150,150,150)`, active `#FFFFFF`) inside
-/// the memory content box and never bleed outside it — the lattice gutter
-/// ring around the content box may only hold background and dot-lattice
-/// pixels (the `#444444` dots sit far outside every tier tolerance).
+/// T19: the block matrix is strictly 2-tier (v1 `graph.tsx` maps only
+/// `memoryActiveUsage`; the buff/cache entry is commented out): active
+/// `#FFFFFF` and free `rgb(50,50,50)` cells inside the memory content box,
+/// zero mid-gray buff/cache cells in the grid body, and zero bleed outside
+/// the content box — the lattice gutter ring around the content box may only
+/// hold background and dot-lattice pixels (the `#444444` dots sit far outside
+/// every tier tolerance).
 #[test]
-fn memory_grid_tiers_and_containment() {
+fn memory_grid_two_tier_and_containment() {
     let img = render_frame(None, [1440, 900]);
 
     // Standard 1440×900 memory lattice rect (SPEC §4.2): x∈[395,1395],
     // y∈[25,325]; content box = rect − 20px width / 24px height →
-    // x∈[405,1385], y∈[37,313].
+    // x∈[405,1385], y∈[37,313]; the grid body starts below the 20px header
+    // row at y=57 (the header's antialiased text glyphs may pass through
+    // mid-gray tones, so the no-gray gate only covers the cell body).
     let lattice = (395.0f32, 25.0f32, 1395.0f32, 325.0f32);
     let content = (405.0f32, 37.0f32, 1385.0f32, 313.0f32);
+    let body_top = 57.0f32;
     let near = |p: &image::Rgb<u8>, t: [u8; 3]| (0..3).all(|c| p.0[c].abs_diff(t[c]) <= 3);
 
     let mut free = 0usize;
@@ -321,26 +328,29 @@ fn memory_grid_tiers_and_containment() {
             continue;
         }
         let in_content = px >= content.0 && px < content.2 && py >= content.1 && py < content.3;
+        let in_body = in_content && py >= body_top;
         let is_free = near(pixel, [50, 50, 50]);
         let is_cache = near(pixel, [150, 150, 150]);
         let is_white = pixel.0.iter().all(|&c| c >= 250);
-        if is_free {
-            free += 1;
-        }
-        if is_cache {
-            cache += 1;
-        }
-        if is_white {
-            active += 1;
+        if in_body {
+            if is_free {
+                free += 1;
+            }
+            if is_cache {
+                cache += 1;
+            }
+            if is_white {
+                active += 1;
+            }
         }
         if (is_free || is_cache || is_white) && !in_content {
             bleed += 1;
         }
     }
     assert!(free > 1000, "expected free-cell pixels, got {free}");
-    assert!(
-        cache > 500,
-        "expected buff/cache mid-gray pixels, got {cache}"
+    assert_eq!(
+        cache, 0,
+        "T19: no mid-gray buff/cache cells allowed in the grid body, got {cache}px"
     );
     assert!(
         active > 5000,

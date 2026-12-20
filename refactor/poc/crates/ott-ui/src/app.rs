@@ -4,10 +4,14 @@
 //! history rings advance **only** when a new snapshot actually arrives.
 //! `--demo` mode samples a mock provider synchronously and animates on a
 //! timed repaint; headless tests keep explicit deterministic stepping.
+//!
+//! Per T19, the memory block-matrix refreshes on its own calm cadence
+//! ([`ott_core::Config::memory_poll_interval_ms`], default 5s) instead of
+//! churning on every 1s telemetry poll.
 
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use eframe::egui;
 
@@ -88,10 +92,54 @@ impl Drop for TelemetryPoller {
     }
 }
 
+/// Per-subsystem refresh cadence (T19): a subsystem (here, the memory block
+/// matrix) updates on its own calmer interval than the main telemetry stream,
+/// so memory never churns on every 1s poll. Time is injected as elapsed
+/// milliseconds by the caller, keeping the gate fully deterministic under
+/// test (no wall-clock dependency inside this type).
+#[derive(Debug, Clone)]
+pub struct UpdateCadence {
+    interval: Duration,
+    last_update_ms: Option<u64>,
+}
+
+impl UpdateCadence {
+    /// A cadence that refreshes at most once per `interval`.
+    pub fn new(interval: Duration) -> Self {
+        Self {
+            interval,
+            last_update_ms: None,
+        }
+    }
+
+    /// Refresh interval of this gate.
+    pub fn interval(&self) -> Duration {
+        self.interval
+    }
+
+    /// `true` (and stamps `now_ms`) when at least `interval` has elapsed
+    /// since the last update; the very first call always fires so the
+    /// subsystem renders immediately at startup.
+    pub fn due(&mut self, now_ms: u64) -> bool {
+        match self.last_update_ms {
+            None => {
+                self.last_update_ms = Some(now_ms);
+                true
+            }
+            Some(last) if now_ms.saturating_sub(last) >= self.interval.as_millis() as u64 => {
+                self.last_update_ms = Some(now_ms);
+                true
+            }
+            Some(_) => false,
+        }
+    }
+}
+
 /// The Over-the-Top dashboard application.
 pub struct OverTheTopApp {
     /// Loaded user config (`Config::load_default()` at startup). Drives the
-    /// poller interval now; widget-level settings arrive in later phases.
+    /// poller and memory cadence intervals; widget-level settings arrive in
+    /// later phases.
     #[allow(dead_code)]
     config: ott_core::Config,
     provider: ProviderHandle,
@@ -103,6 +151,18 @@ pub struct OverTheTopApp {
     current: Option<ott_core::SystemSnapshot>,
     /// Rolling CPU usage history for the annulus widget.
     cpu_history: widgets::cpu::CpuHistory,
+    /// T19: the memory block-matrix refreshes on its own calm cadence
+    /// (`config.memory_poll_interval_ms`, default 5s) instead of churning on
+    /// every telemetry poll.
+    memory_cadence: UpdateCadence,
+    /// The memory snapshot last handed to the widget (refreshed only when
+    /// [`memory_cadence`](Self::memory_cadence) fires).
+    memory_snapshot: Option<ott_core::MemorySnapshot>,
+    /// T19: shuffled fill-order permutation, cached per grid size and
+    /// regenerated only on resize.
+    memory_permutations: widgets::memory::PermutationCache,
+    /// Monotonic reference for the cadence clocks (elapsed since assembly).
+    started: Instant,
     /// `Some(interval)` in `--demo` mode: each frame re-arms a timed repaint
     /// so the mock data animates smoothly. `None` in live and headless modes
     /// (tests keep explicit, deterministic stepping).
@@ -161,6 +221,10 @@ impl OverTheTopApp {
         config: ott_core::Config,
     ) -> Self {
         Self {
+            memory_cadence: UpdateCadence::new(memory_poll_interval(&config)),
+            memory_snapshot: None,
+            memory_permutations: widgets::memory::PermutationCache::default(),
+            started: Instant::now(),
             config,
             provider,
             poller,
@@ -179,38 +243,59 @@ impl OverTheTopApp {
     /// frames render instantly from the cached/zeroed snapshot. Direct mode
     /// (tests, `--demo`) samples synchronously; every frame is a new sample.
     fn take_frame_snapshot(&mut self) -> ott_core::SystemSnapshot {
-        if self.poller.is_some() {
+        let snapshot = if self.poller.is_some() {
             let arrived = self.poller.as_mut().and_then(|poller| poller.poll_new());
-            if let Some(snapshot) = arrived {
-                self.current = Some(snapshot.clone());
-                self.push_history(&snapshot);
-                return snapshot;
+            match arrived {
+                Some(snapshot) => {
+                    self.current = Some(snapshot.clone());
+                    self.push_history(&snapshot);
+                    snapshot
+                }
+                // No new telemetry: redraw the last snapshot (or a zeroed one
+                // before the first poll lands) WITHOUT touching history or the
+                // provider mutex.
+                None => self
+                    .current
+                    .clone()
+                    .unwrap_or_else(ott_core::SystemSnapshot::zeroed),
             }
-            // No new telemetry: redraw the last snapshot (or a zeroed one
-            // before the first poll lands) WITHOUT touching history or the
-            // provider mutex.
-            return self
-                .current
-                .clone()
-                .unwrap_or_else(ott_core::SystemSnapshot::zeroed);
-        }
-
-        // Direct mode: synchronous sample; each frame is a new snapshot.
-        // Poison-safe: telemetry snapshots are plain data.
-        let snapshot = {
-            let mut provider = self.provider.lock().unwrap_or_else(|e| e.into_inner());
-            provider.sample()
+        } else {
+            // Direct mode: synchronous sample; each frame is a new snapshot.
+            // Poison-safe: telemetry snapshots are plain data.
+            let snapshot = {
+                let mut provider = self.provider.lock().unwrap_or_else(|e| e.into_inner());
+                provider.sample()
+            };
+            self.push_history(&snapshot);
+            snapshot
         };
-        self.push_history(&snapshot);
+        self.refresh_memory_if_due(&snapshot);
         snapshot
     }
 
     /// Advance the rolling CPU history with one newly-arrived snapshot. The
-    /// T15 memory block-matrix renders from the current snapshot only and
-    /// keeps no history ring.
+    /// memory block-matrix renders from the cadence-gated
+    /// [`memory_snapshot`](Self::memory_snapshot) instead (T19).
     fn push_history(&mut self, snapshot: &ott_core::SystemSnapshot) {
         self.cpu_history
             .push(snapshot.cpu.overall, snapshot.cpu.temp);
+    }
+
+    /// T19: refresh the widget-visible memory snapshot only when the calm
+    /// memory cadence fires (default: every 5s, first frame always fires).
+    fn refresh_memory_if_due(&mut self, snapshot: &ott_core::SystemSnapshot) {
+        if self
+            .memory_cadence
+            .due(self.started.elapsed().as_millis() as u64)
+        {
+            self.memory_snapshot = Some(snapshot.memory.clone());
+        }
+    }
+
+    /// The memory snapshot the widget renders for this frame (T19: refreshed
+    /// only on the calm 5s cadence). Test seam.
+    pub fn memory_snapshot(&self) -> Option<&ott_core::MemorySnapshot> {
+        self.memory_snapshot.as_ref()
     }
 
     /// Samples currently buffered in the CPU history ring. Test seam: SPEC
@@ -225,6 +310,12 @@ impl OverTheTopApp {
 /// the poll thread into a busy loop).
 fn poll_interval(config: &ott_core::Config) -> Duration {
     Duration::from_millis(config.poll_interval_ms.max(1))
+}
+
+/// T19: memory refresh interval from config, clamped to ≥1ms (a 0ms value
+/// would refresh memory on every frame — the opposite of the calm cadence).
+fn memory_poll_interval(config: &ott_core::Config) -> Duration {
+    Duration::from_millis(config.memory_poll_interval_ms.max(1))
 }
 
 impl eframe::App for OverTheTopApp {
@@ -259,7 +350,17 @@ impl eframe::App for OverTheTopApp {
                     );
                 }
                 layout::Panel::Memory => {
-                    widgets::memory::paint(ui.ctx(), &painter, *rect, &snapshot.memory);
+                    // T19: render the cadence-gated memory snapshot (refreshed
+                    // on the calm 5s cadence), never the per-poll one.
+                    let zeroed = ott_core::SystemSnapshot::zeroed();
+                    let memory = self.memory_snapshot.as_ref().unwrap_or(&zeroed.memory);
+                    widgets::memory::paint(
+                        ui.ctx(),
+                        &painter,
+                        *rect,
+                        memory,
+                        &mut self.memory_permutations,
+                    );
                 }
             }
         }
@@ -383,5 +484,70 @@ mod tests {
             ..ott_core::Config::default()
         };
         assert_eq!(poll_interval(&zero), Duration::from_millis(1));
+    }
+
+    /// T19: the memory cadence gate fires on the first call, then at most
+    /// once per interval (injected elapsed-ms keeps it deterministic).
+    #[test]
+    fn update_cadence_fires_first_then_on_interval() {
+        let mut cadence = UpdateCadence::new(Duration::from_millis(5_000));
+        assert!(cadence.due(0), "the first call must fire immediately");
+        assert!(!cadence.due(1_000), "inside the interval: no refresh");
+        assert!(!cadence.due(4_999));
+        assert!(cadence.due(5_000), "exactly at the interval: refresh");
+        assert!(!cadence.due(5_001), "re-stamped by the 5s fire");
+        assert!(cadence.due(10_000));
+    }
+
+    /// T19: the memory widget snapshot refreshes only on the calm 5s
+    /// cadence — the CPU stream keeps advancing every frame while memory
+    /// stays pinned to the first sample.
+    #[test]
+    fn memory_refreshes_only_on_the_calm_cadence() {
+        let provider: ProviderHandle =
+            Arc::new(Mutex::new(Box::new(ott_core::MockTelemetryProvider::new())));
+        let mut app = OverTheTopApp::assemble(provider, None, ott_core::Config::default());
+        assert_eq!(
+            app.memory_cadence.interval(),
+            Duration::from_millis(5_000),
+            "default config: calm 5s memory cadence"
+        );
+
+        // Frame 1: the cadence fires → memory seeds with sample 0.
+        let first = app.take_frame_snapshot();
+        let seeded = app
+            .memory_snapshot()
+            .cloned()
+            .expect("first frame seeds memory");
+        assert_eq!(seeded, first.memory);
+
+        // Frames 2..=11 (microseconds apart, far inside 5s): the mock's
+        // memory moves every frame, but the widget snapshot stays pinned.
+        for _ in 0..10 {
+            let snapshot = app.take_frame_snapshot();
+            assert_ne!(snapshot.memory, seeded, "mock memory must evolve");
+            assert_eq!(
+                app.memory_snapshot(),
+                Some(&seeded),
+                "memory must not churn between cadence fires"
+            );
+        }
+    }
+
+    /// T19: the memory cadence interval comes from the config and clamps to
+    /// ≥1ms like the poll interval.
+    #[test]
+    fn memory_poll_interval_follows_config_and_clamps() {
+        let config = ott_core::Config {
+            memory_poll_interval_ms: 7_500,
+            ..ott_core::Config::default()
+        };
+        assert_eq!(memory_poll_interval(&config), Duration::from_millis(7_500));
+
+        let zero = ott_core::Config {
+            memory_poll_interval_ms: 0,
+            ..ott_core::Config::default()
+        };
+        assert_eq!(memory_poll_interval(&zero), Duration::from_millis(1));
     }
 }

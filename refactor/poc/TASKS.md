@@ -165,7 +165,7 @@ Complete **exactly ONE unchecked task per fresh-context iteration**, strictly in
   * **Self-Verification Gate:**
     * `cargo fmt --all -- --check && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace`
 
-- [ ] **T19: Memory Matrix — Match v1 2-Tier Behavior (No Gray Buff/Cache Squares)**
+- [x] **T19: Memory Matrix — Match v1 2-Tier Behavior (No Gray Buff/Cache Squares)**
   * Update `crates/ott-ui/src/widgets/memory.rs` to match v1 (`src/ts/ui/memory/graph.tsx:16-21`, where `buff/cache` is commented out): strictly **2-tier** binary shading (`active = #FFFFFF`, `free = rgb(50,50,50)`), no mid-gray `rgb(150,150,150)` squares.
   * Cache the shuffled permutation per `(rows, cols)` (regenerated only on resize, not every paint) and keep memory polling calm on its own **5s** interval (`config.memory_poll_interval_ms` or per-subsystem timer) rather than churning every 1s.
   * Update unit & snapshot tests for 2-tier coloring, cached permutation, and 5s cadence.

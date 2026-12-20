@@ -200,7 +200,7 @@ Complete **exactly ONE unchecked task per fresh-context iteration**, strictly in
   * **Self-Verification Gate:**
     * `cargo fmt --all -- --check && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace`
 
-- [ ] **T23: Split Oversized `widgets/cpu.rs` into Focused Submodules**
+- [x] **T23: Split Oversized `widgets/cpu.rs` into Focused Submodules**
   * Split `crates/ott-ui/src/widgets/cpu.rs` (~2,300 lines) into focused submodules under `crates/ott-ui/src/widgets/cpu/` (`mod.rs`, `history.rs`, `speed.rs`, `cores.rs`, `temp.rs`, `readout.rs`, and `tests.rs` or inline `#[cfg(test)]` per file) so every non-test file is well under 500 lines. Zero behavior or visual changes.
   * **Self-Verification Gate:**
     * `cargo fmt --all -- --check && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace`

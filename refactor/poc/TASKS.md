@@ -143,3 +143,139 @@ Complete **exactly ONE unchecked task per fresh-context iteration**, strictly in
   * **Visual Self-Check:** Open `refactor/poc/reference/v1_reference_full.png`, `refactor/poc/artifacts/dashboard_standard.png`, AND `refactor/poc/artifacts/dashboard_ultrawide.png` with `view_file`. Verify both layouts (especially ultra-wide proportions, dot-lattice visibility, and borderless composition) match v1 cleanly with zero overlaps/clipping. Fix any remaining defects before checking off.
   * **Self-Verification Gate:**
     * `cargo fmt --all -- --check && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace && cargo build --workspace`
+
+---
+
+## Phase 2 — v1 Parity Polish, Smooth Interpolation & Write-Head Fixes
+
+- [x] **T17: CPU Dial — Outer History Ring Inset, Guides & Write-Head**
+  * Update `crates/ott-ui/src/widgets/cpu.rs` outer history ring to match v1 (`src/ts/ui/cpu/graph/history/bars.tsx`):
+    * Add `3·r/145`-scaled inset on **both** band edges (`inner = 0.8r + inset`, `outer = r - inset`) so 100% spikes never overdraw the guide circles or `CPU_DIVIDER`.
+    * Hide the outer guide circle (matches active `modern` theme `.cpu-history-background-outer { display: none }`).
+    * Switch from scrolling-at-12-o'clock to v1's **fixed angular slots + rotating write head** advancing clockwise from 3 o'clock (flagging the slot 25% ahead to fade out to `0` alpha, never flooring at `0.067`).
+  * Update unit tests for inset radii, write-head advance/overwrite order, and fade target `0.0`.
+  * **Visual Self-Check:** Run `cargo test` and inspect `refactor/poc/reference/cpu_dial.png` AND `refactor/poc/artifacts/dashboard_standard.png` with `view_file`.
+  * **Self-Verification Gate:**
+    * `cargo fmt --all -- --check && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace`
+
+- [ ] **T18: CPU Dial — Temperature Orbit Write-Head**
+  * Update `crates/ott-ui/src/widgets/cpu.rs` temp orbit to match v1 (`src/ts/ui/cpu/graph/temperature/index.tsx`): 12 fixed angular slots starting at 3 o'clock with a rotating write head advancing clockwise, flagging the slot 6 slots ahead (half orbit) to fade out to `0` alpha.
+  * Update unit tests for slot advance, half-orbit fade trigger, and `TempReading::Unavailable` handling.
+  * **Visual Self-Check:** Run `cargo test` and inspect `refactor/poc/reference/cpu_dial.png` AND `refactor/poc/artifacts/dashboard_standard.png` with `view_file`.
+  * **Self-Verification Gate:**
+    * `cargo fmt --all -- --check && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace`
+
+- [ ] **T19: Memory Matrix — Match v1 2-Tier Behavior (No Gray Buff/Cache Squares)**
+  * Update `crates/ott-ui/src/widgets/memory.rs` to match v1 (`src/ts/ui/memory/graph.tsx:16-21`, where `buff/cache` is commented out): strictly **2-tier** binary shading (`active = #FFFFFF`, `free = rgb(50,50,50)`), no mid-gray `rgb(150,150,150)` squares.
+  * Cache the shuffled permutation per `(rows, cols)` (regenerated only on resize, not every paint) and keep memory polling calm on its own **5s** interval (`config.memory_poll_interval_ms` or per-subsystem timer) rather than churning every 1s.
+  * Update unit & snapshot tests for 2-tier coloring, cached permutation, and 5s cadence.
+  * **Visual Self-Check:** Run `cargo test` and inspect `refactor/poc/reference/memory_matrix.png` AND `refactor/poc/artifacts/dashboard_standard.png` with `view_file`.
+  * **Self-Verification Gate:**
+    * `cargo fmt --all -- --check && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace`
+
+- [ ] **T20: Live Interpolation, Easing & Fade-Out Primitives (`ott-ui/src/anim.rs`)**
+  * Implement pure, deterministic time-based animation helpers mirroring v1:
+    * `LinearInterpolator`: tracks `(old_val, old_t) → (new_val, new_t)` and returns lagged linear interpolation (`now - period`), matching `src/ts/data/observable/linearInterpolatedObservable.ts`.
+    * `EaseValue`: 250ms ease-in-out interpolation for per-core CPU bars (`src/scss/cpu.scss:6-9`).
+    * `FadeOut`: 5s wall-clock `1.0 → 0.0` fade helper (`src/scss/main.scss:50-61`).
+  * Wire them into `cpu.rs` (speed arc + per-core bars + history/temp fade-out) with live-mode repaint scheduling (`ctx.request_repaint_after`) while keeping headless snapshots deterministic (`t = frozen`).
+  * Add unit tests verifying start/mid/end interpolation values, clamping, and exact 5s fade-to-zero.
+  * **Self-Verification Gate:**
+    * `cargo fmt --all -- --check && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace`
+
+- [ ] **T21: Layout Engine Extension (All Widgets & Conditional Hiding)**
+  * Extend `crates/ott-ui/src/layout.rs` with v1 rects for Processes & Disk (standard layout) and Network, Ping/Web, GPU, & Processes (ultra-wide row layout), including v1 conditional hiding rules (net `<14×6`, pingweb `<6`).
+  * Add exact `±0px` unit tests at `1800×1000`, `1440×900`, and `2400×600` plus non-overlap (`≥40px`) and in-bounds (`≥15px`) assertions.
+  * **Self-Verification Gate:**
+    * `cargo fmt --all -- --check && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace`
+
+---
+
+## Phase 3 — Processes List, Network & Status Badges
+
+- [ ] **T22: `ott-core` Process Engine (Read-Only List + Grouping)**
+  * Add `ProcessInstance`, `ProcessGroup`, `reduce_by_name` (idle filter, KiB→bytes), `SysinfoProvider` process refresh (3s cadence), and deterministic mock process rows in `ott-core`.
+  * Keep kill out of scope (deferred to T32 as a no-op button first).
+  * Add unit tests for grouping sums, idle exclusion, sorting, and empty list; confirm `cargo tree -p ott-core` stays UI-free.
+  * **Self-Verification Gate:**
+    * `cargo fmt --all -- --check && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace`
+
+- [ ] **T23: Processes List Widget (`widgets/processes.rs`)**
+  * Render v1 `PROCESS / CPU / MEM` legend row with sort toggles (default CPU desc), per-row subtle background tints (`cpu/100` & `mem/capacity`), right-aligned 85px value columns, hover highlight, and `egui::ScrollArea`.
+  * Add sort-order unit tests + kittest semantic assertions (`PROCESS`, `CPU`, `MEM`, mock row names) + tint pixel probe.
+  * **Visual Self-Check:** Run `cargo test` and inspect `refactor/poc/reference/v1_reference_full.png` AND `refactor/poc/artifacts/dashboard_standard.png` with `view_file`.
+  * **Self-Verification Gate:**
+    * `cargo fmt --all -- --check && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace`
+
+- [ ] **T24: `ott-core` Network Telemetry (Throughput + Mock-First Ping/Web)**
+  * Implement interface resolution + tx/rx byte-rate deltas via `sysinfo`, plus `PingProbe` / `HttpProbe` traits (mock-first for deterministic tests, then `surge-ping` / `reqwest` behind graceful error fallback).
+  * Add delta math and error-fallback unit tests; confirm `cargo tree -p ott-core` stays UI-free.
+  * **Self-Verification Gate:**
+    * `cargo fmt --all -- --check && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace`
+
+- [ ] **T25: Network Dotflow V2 Widget (`widgets/network.rs`)**
+  * Implement up/down dotflow lanes using `LinearInterpolator` (T20), guides (`#2B2B2B`), legend, `floor(w/6)` columns, `round(v·15)` dots, and `normalizePower`.
+  * Add column/dot/guide unit tests + pixel probe for `#FFFFFF` dots and `#2B2B2B` guides.
+  * **Visual Self-Check:** Run `cargo test` and inspect `refactor/poc/reference/v1_reference_full.png` AND `refactor/poc/artifacts/dashboard_standard.png` with `view_file`.
+  * **Self-Verification Gate:**
+    * `cargo fmt --all -- --check && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace`
+
+- [ ] **T26: Ping & Web Hexagon Status Badges (`widgets/net_status.rs`)**
+  * Implement pointy-top hexagon (`0.7×` inner), outer-ring 5s fadeout (T20), `#c40606` error fill, and `PING` / `WEB` / latency/code labels.
+  * Add hex geometry test + error-state pixel probe + semantic text assertions.
+  * **Visual Self-Check:** Run `cargo test` and inspect `refactor/poc/reference/v1_reference_full.png` AND `refactor/poc/artifacts/dashboard_standard.png` with `view_file`.
+  * **Self-Verification Gate:**
+    * `cargo fmt --all -- --check && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace`
+
+---
+
+## Phase 4 — Disk (List + Phased Voronoi) & GPU
+
+- [ ] **T27: `ott-core` Disk Telemetry, Decimal Formatter & Partition List Widget**
+  * Add `sysinfo` partition filter/sort in `ott-core` (mock + real), 1-decimal TB-max formatter in `format.rs`, and the `DISK / USAGE / CAPACITY / TYPE` list widget.
+  * Add filter/sort/format unit tests + semantic text assertions + VLM check vs. `v1_reference_full.png`.
+  * **Self-Verification Gate:**
+    * `cargo fmt --all -- --check && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace`
+
+- [ ] **T28: Voronoi Core — Seeded Site Generation & Diagram Geometry (`ott-core::voronoi`)**
+  * Pure math, zero UI: seeded PRNG (no `Math.random`), 16 boundary sites at `r=288`, interior sites, and Voronoi cell construction (unit-tested for site counts, bounds, and determinism).
+  * **Self-Verification Gate:**
+    * `cargo fmt --all -- --check && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace`
+
+- [ ] **T29: Voronoi Core — Lloyd Relaxation & Circular Clip (`ott-core::voronoi`)**
+  * Implement 5-iteration Lloyd relaxation + `r=180` circular clip on the T28 diagram with unit tests verifying all clipped vertices lie within `r=180` and determinism holds.
+  * **Self-Verification Gate:**
+    * `cargo fmt --all -- --check && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace`
+
+- [ ] **T30: Voronoi Core — Disk Assigner Chain & Border Tracing (`ott-core::voronoi`)**
+  * Port the 3-stage assigner (`EdgeProportional → ErodingRiver → Optimizing`) + disk capacity-proportional cell counts + used-cell count (`floor(n·pct)`) + border/centroid tracing with pure unit tests.
+  * **Self-Verification Gate:**
+    * `cargo fmt --all -- --check && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace`
+
+- [ ] **T31: Disk Voronoi Blob Chart Widget (`widgets/disk_blobs.rs`)**
+  * Render T30's polygon cells, disk borders, labels, and hover sync with the T27 partition list inside a tall-viewport snapshot test (so the `≥400px` strip is visibly rendered and VLM-checked).
+  * **Visual Self-Check:** Open rendered Voronoi snapshot with `view_file` and verify clean disk regions, crisp borders, readable labels, and zero overlap.
+  * **Self-Verification Gate:**
+    * `cargo fmt --all -- --check && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace`
+
+- [ ] **T32: GPU Core & VRAM Bars Widget (Capability-Gated, Off by Default)**
+  * Add mock-first GPU telemetry + feature/boot-probe `nvml-wrapper` provider in `ott-core`, plus monochrome VRAM bars (`rgb(50,50,50)`→`#FFFFFF`) in the ultra-wide row layout (off by default so existing dashboards stay byte-identical when absent).
+  * Add bar-count/spacing/gradient unit tests + off-by-default snapshot verification.
+  * **Self-Verification Gate:**
+    * `cargo fmt --all -- --check && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace`
+
+---
+
+## Phase 5 — Process Detail Modal (No-Op Kill) & Final Sign-Off
+
+- [ ] **T33: Process Detail Modal Overlay (Kill Buttons = Safe No-Op)**
+  * Clicking a process row opens an in-app modal overlay displaying the grouped header, per-PID table (PID, name, command, CPU, MEM), row selection, and **Stop / Force Stop** buttons wired to safe **no-op** handlers (clear feedback banner: `"Kill disabled in POC"` — no signals sent).
+  * Add headless `egui_kittest` tests opening/closing the modal, selecting a PID row, and confirming the buttons execute cleanly with no OS side effects.
+  * **Visual Self-Check:** Export and inspect a modal-open screenshot with `view_file` verifying readable table, clean centering, and zero clipping.
+  * **Self-Verification Gate:**
+    * `cargo fmt --all -- --check && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace`
+
+- [ ] **T34: End-to-End Live Verification, Release Build & README**
+  * Run full `cargo fmt --all -- --check && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace && cargo build --release --workspace`.
+  * Capture a short live Xvfb screenshot of the release binary (`--demo`) and visually compare against `refactor/poc/reference/v1_reference_full.png`.
+  * Add concise `refactor/poc/README.md` with build, run (`--demo` + live), and test instructions.

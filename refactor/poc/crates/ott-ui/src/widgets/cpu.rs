@@ -1,8 +1,12 @@
 //! CPU widget: the v1 concentric precision-instrument dial (`SPEC.md` §5.1).
 //!
-//! T9 landed the outer history ring: 60 usage-scaled radial bars on the
-//! `0.8r → r` band over a 72-tick compass backdrop with concentric guide
-//! circles. T10 lands the 270° speed arc: 76 radial tick lines on the
+//! T9 landed the outer history ring: 60 usage-scaled radial bars over a
+//! 72-tick compass backdrop with concentric guide circles. T17 aligns the
+//! ring with v1 `bars.tsx`: a `3·r/145` inset on both band edges (100% spikes
+//! never overdraw the guides), the hidden outer guide circle (v1 modern theme
+//! `display: none`), and v1's fixed angular slots + rotating write head
+//! advancing clockwise from 3 o'clock — the slot a quarter of the ring ahead
+//! fades out to `0` alpha. T10 lands the 270° speed arc: 76 radial tick lines on the
 //! `0.65r → 0.75r` band, white up to the avg/max frequency fraction and
 //! gray beyond. T11 lands the per-core annulus: N usage-scaled white pie
 //! wedges on the `0.4r → 0.6r` band (v1 `CpuCoreUsageGraph`), separated by
@@ -21,7 +25,7 @@
 //! tiers on the `#242424` canvas.
 
 use eframe::egui::accesskit;
-use eframe::egui::epaint::{CircleShape, PathShape, PathStroke, TextShape};
+use eframe::egui::epaint::{CircleShape, Mesh, PathShape, PathStroke, TextShape};
 use eframe::egui::{self, Color32, FontId, Pos2, Rect, Stroke, Vec2};
 use ott_core::{RingBuffer, TempReading};
 
@@ -39,6 +43,11 @@ pub const FADE_KEEP: usize = 45;
 /// History-ring band as fractions of the dial radius (`0.8r → r`, §5.1).
 pub const HISTORY_INNER_FRACTION: f32 = 0.8;
 pub const HISTORY_OUTER_FRACTION: f32 = 1.0;
+/// v1 `bars.tsx` render inset: `padding = 3` viewBox units pulled from
+/// **both** band edges (`innerRadius + 3` / `outerRadius - 3`), so a 100%
+/// spike never overdraws the guide circles or the `CPU_DIVIDER` inner
+/// boundary; scaled with the dial radius like the core-bar inset.
+const HISTORY_BAR_INSET_VIEWBOX: f32 = 3.0;
 /// Speed-arc band as fractions of the dial radius (`0.65r → 0.75r`, §5.1).
 pub const SPEED_INNER_FRACTION: f32 = 0.65;
 pub const SPEED_OUTER_FRACTION: f32 = 0.75;
@@ -97,8 +106,13 @@ const VIEWBOX_RADIUS: f32 = 145.0;
 /// rect minus 20px width / 24px height; the dial draws inside it, centered.
 const CONTENT_INSET: Vec2 = Vec2::new(20.0, 24.0);
 /// Angular step for wedge arc sampling: keeps the chord sagitta of the
-/// annulus-sector sub-quads sub-pixel at instrument scale (cf. T9 bars).
+/// annulus-sector sub-intervals sub-pixel at instrument scale (cf. T9 bars).
 const WEDGE_ARC_STEP: f32 = 0.05;
+/// Half-width of the wedge fill's anti-aliasing feather, mirroring epaint's
+/// filled-path feathering (`TessellationOptions::feathering_size_in_pixels`
+/// defaults to `1.0`, and `fill_closed_path` offsets each outline point by
+/// `0.5 · feathering` on either side).
+const WEDGE_FEATHER: f32 = 0.5;
 
 /// Rolling CPU usage + temperature history for the dial widget.
 ///
@@ -110,6 +124,11 @@ pub struct CpuHistory {
     samples: RingBuffer<f32>,
     /// Per-sample temps for the orbit (newest replaces the oldest).
     temps: RingBuffer<Option<f32>>,
+    /// Total samples pushed since creation — the v1 write-head counter
+    /// (`bars.tsx` `currentIndex`): the head writes slot
+    /// `push_count % HISTORY_SAMPLES`, starting at slot 0 (3 o'clock) and
+    /// advancing clockwise one slot per sample.
+    push_count: u64,
 }
 
 impl Default for CpuHistory {
@@ -124,6 +143,7 @@ impl CpuHistory {
         Self {
             samples: RingBuffer::with_capacity(HISTORY_SAMPLES),
             temps: RingBuffer::with_capacity(TEMP_SLOTS),
+            push_count: 0,
         }
     }
 
@@ -131,6 +151,23 @@ impl CpuHistory {
     pub fn push(&mut self, overall: f32, temp: TempReading) {
         self.samples.push(overall.clamp(0.0, 1.0));
         self.temps.push(temp.celsius().filter(|c| c.is_finite()));
+        self.push_count = self.push_count.wrapping_add(1);
+    }
+
+    /// Slot the **next** pushed sample will occupy (v1 `currentIndex` after
+    /// the advance): slot 0 sits at 3 o'clock and the head advances clockwise
+    /// one slot per sample, wrapping at [`HISTORY_SAMPLES`].
+    pub fn next_slot(&self) -> usize {
+        (self.push_count % HISTORY_SAMPLES as u64) as usize
+    }
+
+    /// Fixed angular slot the **newest** buffered sample occupies — one slot
+    /// behind the head (v1 writes `barValues[currentIndex]` before advancing).
+    pub fn newest_slot(&self) -> usize {
+        self.push_count
+            .checked_sub(1)
+            .map(|p| (p % HISTORY_SAMPLES as u64) as usize)
+            .unwrap_or(0)
     }
 
     /// Number of CPU samples currently buffered.
@@ -162,8 +199,15 @@ pub fn paint(
     let center = dial.center;
     let radius = dial.radius;
 
-    // T9: outer history ring — 60 usage-scaled bars over the compass backdrop.
-    paint_history_ring(painter, center, radius, &history.samples());
+    // T9/T17: outer history ring — 60 usage-scaled bars on v1's fixed angular
+    // slots over the compass backdrop, placed by the rotating write head.
+    paint_history_ring(
+        painter,
+        center,
+        radius,
+        &history.samples(),
+        history.newest_slot(),
+    );
     // T10: speed arc — 76 radial ticks on the 0.65r → 0.75r band over the
     // 270° sweep, white up to avg/max frequency.
     paint_speed_arc(painter, center, radius, snapshot);
@@ -212,10 +256,14 @@ fn dial_geometry(rect: Rect) -> DialGeometry {
 /// without a GPU (SPEC §6.3 dial assertions).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct HistoryBar {
+    /// Fixed angular slot this bar occupies (v1 `barValues` index; slot 0 =
+    /// 3 o'clock, slots advance clockwise).
+    pub slot: usize,
     /// Sector angles (radians; 0 = 3 o'clock, clockwise on screen).
     pub start: f32,
     pub end: f32,
-    /// Band inner radius (`0.8r`) and the usage-scaled fill outer radius.
+    /// Inset band inner radius (`0.8r + inset`) and the usage-scaled fill
+    /// outer radius (≤ `r - inset`).
     pub inner: f32,
     pub fill_outer: f32,
     /// Sample usage (0.0..=1.0) and fade alpha (1.0 while young).
@@ -223,24 +271,34 @@ pub struct HistoryBar {
     pub alpha: f32,
 }
 
-/// The history-bar sectors for `samples` (oldest → newest), one per sample.
+/// The history-bar sectors for `samples` (oldest → newest), one per sample,
+/// placed on v1's fixed angular slots by the rotating write head.
 ///
-/// Placement is deterministic for headless snapshots: the newest sample sits
-/// at 12 o'clock (`-π/2`) and older samples trail counter-clockwise — the v1
-/// write head advances clockwise, so the bar body trails behind it.
-pub fn history_bars(r: f32, samples: &[f32]) -> Vec<HistoryBar> {
-    let inner = HISTORY_INNER_FRACTION * r;
-    let band = (HISTORY_OUTER_FRACTION - HISTORY_INNER_FRACTION) * r;
+/// v1 `bars.tsx` keeps `numBars` fixed slots — slot `i` spans
+/// `[2πi/N, 2π(i+1)/N] ± anglePadding`, slot 0 at 3 o'clock — and a write
+/// head that advances one slot clockwise per sample. `newest_slot` is the
+/// fixed slot the newest sample occupies (the head's previous position);
+/// older samples trail counter-clockwise one slot each. Deterministic for
+/// headless snapshots: [`CpuHistory`] tracks the head via its push count.
+pub fn history_bars(r: f32, samples: &[f32], newest_slot: usize) -> Vec<HistoryBar> {
+    // v1 insets the bars `padding = 3` viewBox units from BOTH band edges,
+    // so a 100% spike never overdraws the guide circles or CPU_DIVIDER.
+    let inset = history_bar_inset(r);
+    let inner = HISTORY_INNER_FRACTION * r + inset;
+    let outer = HISTORY_OUTER_FRACTION * r - inset;
+    let band = outer - inner;
     let seg = std::f32::consts::TAU / HISTORY_SAMPLES as f32;
     let n = samples.len();
     (0..n)
         .map(|i| {
             let age = n - 1 - i;
-            let mid = -std::f32::consts::FRAC_PI_2 - age as f32 * seg;
+            let slot =
+                (newest_slot as isize - age as isize).rem_euclid(HISTORY_SAMPLES as isize) as usize;
             let usage = samples[i].clamp(0.0, 1.0);
             HistoryBar {
-                start: mid - seg * 0.5 + BAR_ANGLE_PADDING,
-                end: mid + seg * 0.5 - BAR_ANGLE_PADDING,
+                slot,
+                start: seg * slot as f32 + BAR_ANGLE_PADDING,
+                end: seg * (slot as f32 + 1.0) - BAR_ANGLE_PADDING,
                 inner,
                 fill_outer: inner + band * usage,
                 usage,
@@ -250,19 +308,30 @@ pub fn history_bars(r: f32, samples: &[f32]) -> Vec<HistoryBar> {
         .collect()
 }
 
+/// The ±3 viewBox-unit history-bar inset (v1 `bars.tsx` `padding = 3`),
+/// scaled with the dial radius so proportions hold at any widget size.
+fn history_bar_inset(r: f32) -> f32 {
+    HISTORY_BAR_INSET_VIEWBOX * r / VIEWBOX_RADIUS
+}
+
 /// Fade alpha for a bar of `age` samples (0 = newest).
 ///
-/// The most recent [`FADE_KEEP`] samples stay opaque; older bars ramp
-/// linearly to transparent across the remaining slots. v1 uses a 5s CSS
-/// `cpu-fade-out` transition; the age ramp keeps headless snapshots
-/// deterministic without a wall clock.
+/// v1 flags the slot a quarter of the ring ahead of the write head
+/// (`beginFadeIndex = numBars·0.25 + currentIndex`, `bars.tsx`) and runs the
+/// 5s `cpu-fade-out` animation on it; for the 60-slot ring that is the sample
+/// [`FADE_KEEP`] = 45 samples old. The age ramp is the deterministic
+/// stand-in for the wall-clock animation: flagged bars ramp linearly from
+/// 1.0 down to **exactly 0.0** by the oldest visible slot (age 59), just
+/// before the write head overwrites the slot — the fade never floors at a
+/// visible alpha (the pre-T17 ramp stalled at 1/15 ≈ 0.067).
 pub fn fade_alpha(age: usize) -> f32 {
     let keep = FADE_KEEP.min(HISTORY_SAMPLES);
     if age < keep {
         1.0
     } else {
-        let span = HISTORY_SAMPLES.saturating_sub(keep).max(1) as f32;
-        ((HISTORY_SAMPLES.saturating_sub(age)) as f32 / span).clamp(0.0, 1.0)
+        let last = HISTORY_SAMPLES.saturating_sub(1);
+        let span = last.saturating_sub(keep).max(1) as f32;
+        (last.saturating_sub(age) as f32 / span).clamp(0.0, 1.0)
     }
 }
 
@@ -299,16 +368,18 @@ pub fn compass_ticks(r: f32) -> Vec<CompassTick> {
         .collect()
 }
 
-/// Concentric guide circles of the history ring (SPEC §5.1): inner boundary,
-/// quarter- and half-band guides, outer boundary.
-pub fn history_guide_circles(r: f32) -> [(f32, Color32); 4] {
+/// Concentric guide circles of the history ring (SPEC §5.1 / v1
+/// `CpuHistoryGraphBackground`): inner `CPU_DIVIDER` boundary plus the
+/// quarter- and half-band `GUIDE_SECONDARY` guides. The outer boundary
+/// circle is **hidden** — the active v1 `modern` theme sets
+/// `.cpu-history-background-outer { display: none }` (T17).
+pub fn history_guide_circles(r: f32) -> [(f32, Color32); 3] {
     let inner = HISTORY_INNER_FRACTION * r;
     let band = r - inner;
     [
         (inner, theme::CPU_DIVIDER),
         (inner + band * 0.25, theme::GUIDE_SECONDARY),
         (inner + band * 0.5, theme::GUIDE_SECONDARY),
-        (r, theme::GUIDE_PRIMARY),
     ]
 }
 
@@ -537,27 +608,122 @@ pub fn core_wedges(r: f32, per_core: &[f32]) -> Vec<CoreWedge> {
         .collect()
 }
 
-/// Convex sub-sector quads of one wedge.
-///
-/// epaint fills convex polygons exactly but fans concave ones incorrectly, so
-/// a wide wedge (few cores → wide slots) is decomposed into sub-sectors of at
-/// most [`WEDGE_ARC_STEP`] radians: at instrument scale each quad's chord
-/// sagitta stays sub-pixel, keeping the fan fill visually exact.
-fn wedge_points(center: Pos2, wedge: &CoreWedge) -> Vec<Vec<Pos2>> {
+/// Shared boundary vertices of one wedge's filled annulus sector: the inner
+/// arc (`start → end`) followed by the usage-scaled fill-outer arc
+/// (`end → start`), each arc sampled at ≤ [`WEDGE_ARC_STEP`] radians so the
+/// chord sagitta stays sub-pixel. Adjacent sub-intervals reference the *same*
+/// vertices, so the whole wedge rasterizes from a single mesh with zero
+/// internal anti-aliased edges — the per-quad `PathShape` hairline seams
+/// (epaint feathering each separate shape's shared edge) are gone.
+fn wedge_outline(center: Pos2, wedge: &CoreWedge) -> Vec<Pos2> {
     let span = wedge.end - wedge.start;
     let steps = ((span / WEDGE_ARC_STEP).ceil() as usize).clamp(1, 256);
-    (0..steps)
-        .map(|k| {
-            let a0 = wedge.start + span * (k as f32 / steps as f32);
-            let a1 = wedge.start + span * ((k + 1) as f32 / steps as f32);
-            vec![
-                radial(center, a0, wedge.inner),
-                radial(center, a1, wedge.inner),
-                radial(center, a1, wedge.fill_outer),
-                radial(center, a0, wedge.fill_outer),
-            ]
+    let mut points = Vec::with_capacity(2 * (steps + 1));
+    for k in 0..=steps {
+        points.push(radial(
+            center,
+            wedge.start + span * (k as f32 / steps as f32),
+            wedge.inner,
+        ));
+    }
+    for k in (0..=steps).rev() {
+        points.push(radial(
+            center,
+            wedge.start + span * (k as f32 / steps as f32),
+            wedge.fill_outer,
+        ));
+    }
+    points
+}
+
+/// Outward unit normal of the closed outline at vertex `i`: the miter-averaged
+/// perpendicular of the two adjacent edges, signed by the loop's winding so it
+/// always points out of the wedge (reflex inner-arc vertices included — the
+/// outward normal there points toward the dial center, into the hole).
+fn outline_normals(outline: &[Pos2]) -> Vec<Vec2> {
+    let n = outline.len();
+    let mut area = 0.0;
+    for i in 0..n {
+        let p = outline[i];
+        let q = outline[(i + 1) % n];
+        area += p.x * q.y - q.x * p.y;
+    }
+    // Screen coords (y-down): a negatively signed area means the outward edge
+    // perpendicular of `(dx, dy)` is `(-dy, dx)`; flip for the other winding.
+    let sign = if area < 0.0 { 1.0 } else { -1.0 };
+    let edge = |i: usize| {
+        let d = outline[(i + 1) % n] - outline[i];
+        let len = d.length();
+        if len <= f32::EPSILON {
+            Vec2::ZERO
+        } else {
+            Vec2::new(-d.y, d.x) * (sign / len)
+        }
+    };
+    (0..n)
+        .map(|i| {
+            let m = edge((i + n - 1) % n) + edge(i);
+            let len = m.length();
+            if len <= f32::EPSILON {
+                edge(i)
+            } else {
+                m / len
+            }
         })
         .collect()
+}
+
+/// One seamless triangle mesh per wedge:
+/// 1. an exact annulus-sector triangle strip — two triangles per angular
+///    sub-interval over the shared [`wedge_outline`] vertices. Edges shared
+///    between triangles of a *single* mesh never anti-alias (the rasterizer's
+///    fill rule covers them once), so the internal sub-interval boundaries are
+///    pure coverage with no hairline seam;
+/// 2. epaint's filled-path feather ring (`fill_closed_path`: a `0.5px`
+///    opaque→transparent gradient band around the closed outline) so the
+///    usage edge keeps its anti-aliasing exactly as a `PathShape` fill would.
+fn wedge_mesh(center: Pos2, wedge: &CoreWedge) -> Mesh {
+    let outline = wedge_outline(center, wedge);
+    let n = outline.len();
+    let normals = outline_normals(&outline);
+    let color = usage_color(wedge.usage);
+
+    let mut mesh = Mesh::default();
+    // Feather ring: one opaque inner + one transparent outer vertex per
+    // outline point (stride 2, epaint's layout), joined as a quad strip.
+    mesh.reserve_vertices(3 * n);
+    mesh.reserve_triangles(2 * n + 2 * (n / 2 - 1));
+    let ring = mesh.vertices.len() as u32;
+    for (i, &p) in outline.iter().enumerate() {
+        let nrm = normals[i];
+        mesh.colored_vertex(p - WEDGE_FEATHER * nrm, color);
+        mesh.colored_vertex(p + WEDGE_FEATHER * nrm, Color32::TRANSPARENT);
+    }
+    let mut i0 = (n - 1) as u32;
+    for i1 in 0..n as u32 {
+        let (inner0, outer0) = (ring + i0 * 2, ring + i0 * 2 + 1);
+        let (inner1, outer1) = (ring + i1 * 2, ring + i1 * 2 + 1);
+        mesh.add_triangle(inner1, inner0, outer0);
+        mesh.add_triangle(outer0, outer1, inner1);
+        i0 = i1;
+    }
+
+    // Exact interior strip: the same outline vertices a second time, so every
+    // triangle corner is an exactly shared boundary vertex.
+    let interior = mesh.vertices.len() as u32;
+    for &p in &outline {
+        mesh.colored_vertex(p, color);
+    }
+    // Outline layout: `[in_0..in_S, out_S..out_0]`, so `out_j` sits at
+    // index `2S + 1 − j` and `in_j` at index `j`.
+    let steps = (n / 2 - 1) as u32; // angular sub-intervals per arc
+    for k in 0..steps {
+        let (in0, in1) = (interior + k, interior + k + 1);
+        let (out1, out0) = (interior + 2 * steps - k, interior + 2 * steps + 1 - k);
+        mesh.add_triangle(in0, out0, out1);
+        mesh.add_triangle(in0, out1, in1);
+    }
+    mesh
 }
 
 /// Closed outline of one wedge's **full-band** annulus segment (v1
@@ -740,11 +906,19 @@ fn usage_color(_fraction: f32) -> Color32 {
     theme::PRIMARY
 }
 
-/// Outer history ring (SPEC §5.1): the 72-tick compass backdrop with its
-/// concentric guide circles first, then the 60 usage-scaled annulus-sector
-/// bars on top — v1 draws `CpuHistoryGraphBackground` before
-/// `CpuHistoryGraphBars`, so the backdrop sits behind the bars.
-fn paint_history_ring(painter: &egui::Painter, center: Pos2, radius: f32, samples: &[f32]) {
+/// Outer history ring (SPEC §5.1 / v1 `CpuHistoryGraph` + `bars.tsx`): the
+/// 72-tick compass backdrop with its concentric guide circles first, then the
+/// 60 usage-scaled annulus-sector bars on top — v1 draws
+/// `CpuHistoryGraphBackground` before `CpuHistoryGraphBars`, so the backdrop
+/// sits behind the bars. Bars ride v1's fixed angular slots at the rotating
+/// write head position (`newest_slot`); fully faded bars paint nothing.
+fn paint_history_ring(
+    painter: &egui::Painter,
+    center: Pos2,
+    radius: f32,
+    samples: &[f32],
+    newest_slot: usize,
+) {
     // Compass backdrop: a radial graduation every 5°, every 3rd one a longer
     // major tick (1px SVG-default strokes, v1 SCSS).
     for tick in compass_ticks(radius) {
@@ -762,17 +936,18 @@ fn paint_history_ring(painter: &egui::Painter, center: Pos2, radius: f32, sample
         );
     }
 
-    // Concentric guides: inner/outer boundary circles plus the quarter- and
-    // half-band guides of the ring.
+    // Concentric guides: inner boundary plus the quarter- and half-band
+    // circles (the outer boundary is hidden per v1's modern theme, T17).
     for (guide_radius, color) in history_guide_circles(radius) {
         painter.circle_stroke(center, guide_radius, Stroke::new(1.0, color));
     }
 
-    // History bars: one annulus sector per sample, filled outward by usage,
-    // white with older samples faded (v1 `.cpu-history-bar` + `cpu-fade-out`).
-    for bar in history_bars(radius, samples) {
-        if bar.fill_outer <= bar.inner {
-            continue; // Zero-usage sample: nothing to paint.
+    // History bars: one annulus sector per sample on its fixed slot, filled
+    // outward by usage, white with older samples faded (v1
+    // `.cpu-history-bar` + `cpu-fade-out` to 0 alpha, T17).
+    for bar in history_bars(radius, samples, newest_slot) {
+        if bar.fill_outer <= bar.inner || bar.alpha <= 0.0 {
+            continue; // Zero-usage sample or fully faded bar: nothing to paint.
         }
         let color = theme::PRIMARY.gamma_multiply(bar.alpha);
         painter.add(PathShape::convex_polygon(
@@ -891,18 +1066,16 @@ fn paint_core_annulus(painter: &egui::Painter, center: Pos2, radius: f32, per_co
     let mid = (CORE_INNER_FRACTION + CORE_OUTER_FRACTION) * 0.5 * radius;
     painter.circle_stroke(center, mid, Stroke::new(1.0, theme::GUIDE_SECONDARY));
 
-    // Usage-scaled white wedges (v1 `.cpu-cores-bar`: fill $primary, no stroke).
+    // Usage-scaled white wedges (v1 `.cpu-cores-bar`: fill $primary, no
+    // stroke). One seamless mesh per wedge: the shared-vertex triangle strip
+    // has no internal anti-aliased edges (the per-quad `PathShape` fills
+    // feathered every sub-sector edge and left hairline seams between them),
+    // while the outline feather ring keeps the usage edge anti-aliased.
     for wedge in &wedges {
         if wedge.fill_outer <= wedge.inner {
             continue; // Zero-usage core: nothing to paint.
         }
-        for quad in wedge_points(center, wedge) {
-            painter.add(PathShape::convex_polygon(
-                quad,
-                usage_color(wedge.usage),
-                PathStroke::NONE,
-            ));
-        }
+        painter.add(wedge_mesh(center, wedge));
     }
 
     // 4px background-colored frame segments: negative-space separators, not
@@ -1040,35 +1213,106 @@ mod tests {
     // -- T9: outer history ring geometry (SPEC §5.1) -------------------------
 
     #[test]
-    fn history_bars_are_sixty_sectors_on_the_eighty_percent_band() {
+    fn history_bars_are_sixty_sectors_on_the_inset_band() {
         let r = 100.0;
+        // T17: v1 `bars.tsx` insets the bars 3 viewBox units from BOTH band
+        // edges, scaled with the dial (r/145).
+        let inset = history_bar_inset(r);
+        assert!((inset - 3.0 * r / 145.0).abs() < 1e-6);
+
+        // 60 pushes: head wraps to slot 0, newest sample (push 59) at slot 59.
         let samples = vec![0.5; HISTORY_SAMPLES];
-        let bars = history_bars(r, &samples);
+        let bars = history_bars(r, &samples, HISTORY_SAMPLES - 1);
         assert_eq!(bars.len(), HISTORY_SAMPLES);
 
+        let inner = 0.8 * r + inset;
+        let outer = r - inset;
         let seg = std::f32::consts::TAU / HISTORY_SAMPLES as f32;
-        for bar in &bars {
-            // Exact 0.8r → r band: inner edge at 0.8r, fill never exceeds r.
-            assert!((bar.inner - 0.8 * r).abs() < 1e-4);
-            assert!(bar.fill_outer >= bar.inner - 1e-4);
-            assert!(bar.fill_outer <= r + 1e-4);
-            // 50% usage fills half the band outward from the inner edge.
-            assert!((bar.fill_outer - (0.8 * r + 0.2 * r * 0.5)).abs() < 1e-4);
+        for (i, bar) in bars.iter().enumerate() {
+            // Fixed angular slots (v1 getStartAngle/getEndAngle): with 60
+            // pushes, push i landed on slot i — the oldest sample trails to
+            // slot 0 (3 o'clock), the newest sits on slot 59.
+            assert_eq!(bar.slot, i);
+            assert!((bar.start - (seg * bar.slot as f32 + BAR_ANGLE_PADDING)).abs() < 1e-4);
+            assert!((bar.end - (seg * (bar.slot as f32 + 1.0) - BAR_ANGLE_PADDING)).abs() < 1e-4);
             // Each sector spans 2π/60 minus the 0.005 rad padding per side.
             let span = bar.end - bar.start;
             assert!((span - (seg - 2.0 * BAR_ANGLE_PADDING)).abs() < 1e-4);
+            // Inset band on BOTH edges: inner never touches the 0.8r
+            // CPU_DIVIDER circle, 100% spikes never reach the band edge r.
+            assert!((bar.inner - inner).abs() < 1e-4);
+            assert!(bar.inner > 0.8 * r);
+            // 50% usage fills half the INSET band outward from the inner edge.
+            assert!((bar.fill_outer - (inner + (outer - inner) * 0.5)).abs() < 1e-4);
+            assert!(bar.fill_outer <= outer + 1e-4);
         }
-
-        // Newest sample sits at 12 o'clock; older bars trail counter-clockwise.
+        // Full usage reaches exactly the inset outer edge (r − inset).
+        let full = history_bars(r, &[1.0], 0);
+        assert!((full[0].fill_outer - outer).abs() < 1e-4);
+        // …and the newest bar's mid-angle sits on slot 59 (just above 3
+        // o'clock, one slot counter-clockwise of the head at slot 0).
         let newest = bars.last().unwrap();
         let mid = (newest.start + newest.end) * 0.5;
-        assert!((mid - -std::f32::consts::FRAC_PI_2).abs() < 1e-4);
-        let oldest = &bars[0];
-        let oldest_mid = (oldest.start + oldest.end) * 0.5;
-        let expected_oldest = -std::f32::consts::FRAC_PI_2 - (HISTORY_SAMPLES as f32 - 1.0) * seg;
-        // Compare modulo 2π (the ring wraps).
-        let diff = (oldest_mid - expected_oldest).rem_euclid(std::f32::consts::TAU);
-        assert!(diff.min(std::f32::consts::TAU - diff) < 1e-3);
+        assert!((mid - seg * (HISTORY_SAMPLES as f32 - 0.5)).abs() < 1e-4);
+    }
+
+    #[test]
+    fn write_head_advances_clockwise_and_overwrites_in_order() {
+        // T17 / v1 bars.tsx: the head starts at slot 0 (3 o'clock), writes
+        // one slot per sample, and wraps; CpuHistory reproduces the exact
+        // advance/overwrite order.
+        let mut h = CpuHistory::new();
+        assert_eq!(h.next_slot(), 0); // head starts at 3 o'clock
+        assert_eq!(h.newest_slot(), 0); // degenerate until the first push
+        for k in 1..=(2 * HISTORY_SAMPLES as u64 + 5) {
+            h.push(k as f32 / 200.0, TempReading::Unavailable);
+            // The head advances clockwise one slot per sample and wraps.
+            assert_eq!(h.next_slot(), (k % HISTORY_SAMPLES as u64) as usize);
+            assert_eq!(h.newest_slot(), ((k - 1) % HISTORY_SAMPLES as u64) as usize);
+        }
+        // After 125 pushes the head is at slot 5; the newest sample occupies
+        // slot 124 % 60 = 4, one slot behind the head (v1 writes
+        // barValues[currentIndex] BEFORE advancing).
+        assert_eq!(h.next_slot(), 5);
+        assert_eq!(h.newest_slot(), 4);
+
+        // Full ring: every buffered sample owns a distinct fixed slot, and
+        // consecutive ages trail counter-clockwise (slot decrements by one,
+        // wrapping) — the overwrite order that lets the head re-enter slot s
+        // exactly 60 pushes after it last wrote there.
+        let samples = h.samples();
+        assert_eq!(samples.len(), HISTORY_SAMPLES);
+        let bars = history_bars(100.0, &samples, h.newest_slot());
+        let slots: Vec<usize> = bars.iter().map(|b| b.slot).collect();
+        let mut distinct = slots.clone();
+        distinct.sort_unstable();
+        distinct.dedup();
+        assert_eq!(distinct.len(), HISTORY_SAMPLES, "60 distinct slots");
+        for pair in bars.windows(2) {
+            assert_eq!(pair[1].slot, (pair[0].slot + 1) % HISTORY_SAMPLES);
+        }
+        // Oldest retained sample (push 66 → slot (66−1) mod 60 = 5) trails
+        // 59 slots behind the newest (push 125 → slot 4): (4 − 59) mod 60 = 5.
+        assert_eq!(bars[0].slot, 5);
+        assert_eq!(bars.last().unwrap().slot, 4);
+    }
+
+    #[test]
+    fn fade_flags_the_slot_a_quarter_ahead_and_targets_zero() {
+        // T17 / v1 bars.tsx: beginFadeIndex = (numBars·0.25 + currentIndex)
+        // % numBars — for the 60-slot ring, 15 slots ahead of the write head,
+        // i.e. the slot holding the sample 45 samples old. FADE_KEEP is
+        // exactly that age.
+        assert_eq!(FADE_KEEP, HISTORY_SAMPLES - HISTORY_SAMPLES / 4);
+        assert_eq!(FADE_KEEP, 45);
+        // The just-flagged bar still paints at full alpha (the v1 animation
+        // starts at opacity 1)…
+        assert_eq!(fade_alpha(FADE_KEEP), 1.0);
+        assert_eq!(fade_alpha(FADE_KEEP - 1), 1.0);
+        // …and the fade reaches EXACTLY 0.0 by the oldest visible slot — the
+        // pre-T17 ramp stalled at 1/15 ≈ 0.067, a visible ghost bar.
+        assert_eq!(fade_alpha(HISTORY_SAMPLES - 1), 0.0);
+        assert!(fade_alpha(HISTORY_SAMPLES - 2) > 0.0);
     }
 
     #[test]
@@ -1094,7 +1338,10 @@ mod tests {
     }
 
     #[test]
-    fn history_guide_circles_match_spec_radii_and_colors() {
+    fn history_guide_circles_hide_the_outer_boundary() {
+        // T17: the active v1 `modern` theme sets
+        // `.cpu-history-background-outer { display: none }` — only the inner
+        // CPU_DIVIDER boundary and the quarter-/half-band guides remain.
         let r = 100.0;
         let inner = HISTORY_INNER_FRACTION * r;
         let band = r - inner;
@@ -1102,7 +1349,6 @@ mod tests {
             (inner, theme::CPU_DIVIDER),
             (inner + band * 0.25, theme::GUIDE_SECONDARY),
             (inner + band * 0.5, theme::GUIDE_SECONDARY),
-            (r, theme::GUIDE_PRIMARY),
         ];
         let circles = history_guide_circles(r);
         assert_eq!(circles.len(), expected.len());
@@ -1110,14 +1356,17 @@ mod tests {
             assert!((got.0 - want.0).abs() < 1e-4);
             assert_eq!(got.1, want.1);
         }
+        // No guide circle rides the outer band edge r anymore.
+        assert!(circles.iter().all(|(radius, _)| *radius < r));
     }
 
     #[test]
     fn fade_alpha_keeps_recent_samples_opaque_and_fades_older_ones() {
         assert_eq!(fade_alpha(0), 1.0);
         assert_eq!(fade_alpha(FADE_KEEP - 1), 1.0);
-        // The fade starts exactly at the first over-age sample and ramps to
-        // (nearly) transparent at the oldest slot, monotonically with age.
+        // The fade starts exactly at the first over-age sample (the slot a
+        // quarter of the ring ahead of the write head, T17) and ramps
+        // monotonically with age…
         assert!((fade_alpha(FADE_KEEP) - 1.0).abs() < 1e-6);
         let mut prev = f32::MAX;
         for age in 0..HISTORY_SAMPLES {
@@ -1126,20 +1375,27 @@ mod tests {
             assert!((0.0..=1.0).contains(&alpha));
             prev = alpha;
         }
-        assert!(fade_alpha(HISTORY_SAMPLES - 1) < 0.1);
+        // …reaching EXACTLY 0.0 at the oldest visible slot, just before the
+        // write head overwrites it — never a 1/15 ≈ 0.067 floor (T17).
+        assert_eq!(fade_alpha(HISTORY_SAMPLES - 1), 0.0);
     }
 
     #[test]
     fn annulus_sector_points_stay_within_the_bar_band() {
         let center = egui::pos2(10.0, 20.0);
-        let bar = history_bars(100.0, &[0.5])[0];
+        let r = 100.0;
+        let inset = history_bar_inset(r);
+        let bar = history_bars(r, &[0.5], 0)[0];
         let points = annulus_sector_points(center, &bar);
         assert_eq!(points.len(), 2 * (BAR_ARC_STEPS + 1));
         for p in &points {
             let d = *p - center;
             let dist = (d.x * d.x + d.y * d.y).sqrt();
+            // Inset band on both edges (T17): inner > 0.8r, fill ≤ r − inset.
             assert!(dist >= bar.inner - 1e-3);
             assert!(dist <= bar.fill_outer + 1e-3);
+            assert!(bar.inner > 0.8 * r);
+            assert!(bar.fill_outer <= r - inset + 1e-3);
         }
     }
 
@@ -1299,7 +1555,7 @@ mod tests {
     }
 
     #[test]
-    fn core_wedge_points_stay_within_the_band() {
+    fn core_wedge_outline_and_mesh_are_seamless_and_stay_within_the_band() {
         let center = egui::pos2(5.0, -5.0);
         let r = 133.4;
         for usage in [0.0, 0.5, 1.0] {
@@ -1307,13 +1563,49 @@ mod tests {
             if w.fill_outer <= w.inner {
                 continue;
             }
-            for quad in wedge_points(center, w) {
-                assert_eq!(quad.len(), 4);
-                for p in &quad {
-                    let d = *p - center;
-                    let dist = (d.x * d.x + d.y * d.y).sqrt();
-                    assert!(dist >= w.inner - 1e-3);
-                    assert!(dist <= w.fill_outer + 1e-3);
+            let outline = wedge_outline(center, w);
+            assert_eq!(outline.len() % 2, 0);
+            let half = outline.len() / 2;
+            // First half: the inner arc exactly at `inner`; second half: the
+            // fill-outer arc exactly at `fill_outer`, in reverse angular
+            // order — one shared vertex per boundary sample, none duplicated.
+            for p in &outline[..half] {
+                assert!((*p - center).length() - w.inner < 1e-3);
+            }
+            for p in &outline[half..] {
+                assert!((*p - center).length() - w.fill_outer < 1e-3);
+            }
+            assert_ne!(outline[half - 1], outline[half]); // radial edge closes the loop
+
+            // The mesh: a feather ring (2n vertices, 2n triangles) around the
+            // outline plus an exact interior strip reusing the same n outline
+            // vertices (2·steps triangles). Every interior triangle corner is
+            // an exactly shared boundary vertex — the property that removes
+            // the per-quad hairline seams.
+            let mesh = wedge_mesh(center, w);
+            let n = outline.len();
+            let steps = n / 2 - 1;
+            assert_eq!(mesh.vertices.len(), 3 * n);
+            assert_eq!(mesh.indices.len(), 3 * (2 * n + 2 * steps));
+            let ring = &mesh.vertices[..2 * n];
+            let interior = &mesh.vertices[2 * n..];
+            // Ring layout: opaque/transparent pairs straddling each outline
+            // point at the epaint feather half-width.
+            for (i, &p) in outline.iter().enumerate() {
+                let (inner, outer) = (ring[2 * i], ring[2 * i + 1]);
+                assert_eq!(inner.color, theme::PRIMARY);
+                assert_eq!(outer.color, Color32::TRANSPARENT);
+                assert!((inner.pos - p).length() < WEDGE_FEATHER + 1e-3);
+                assert!((p - outer.pos).length() < WEDGE_FEATHER + 1e-3);
+                assert!((inner.pos - p).length() + (p - outer.pos).length() > WEDGE_FEATHER);
+            }
+            // Interior corners reference the outline positions exactly.
+            let ring_verts = 2 * n as u32;
+            for tri in mesh.indices[6 * n..].chunks(3) {
+                for &idx in tri {
+                    assert!(idx >= ring_verts);
+                    let j = (idx - ring_verts) as usize;
+                    assert!((interior[j].pos - outline[j]).length() < 1e-6);
                 }
             }
         }

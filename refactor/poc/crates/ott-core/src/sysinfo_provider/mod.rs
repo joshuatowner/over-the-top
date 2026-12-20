@@ -5,14 +5,16 @@
 //! read directly from `/sys/class/hwmon` (no `sensors` subprocess); on other
 //! platforms it is reported as [`TempReading::Unavailable`].
 
+use std::ffi::OsStr;
 use std::fs;
 use std::time::{Duration, Instant};
 
 use sysinfo::{
-    CpuRefreshKind, MemoryRefreshKind, ProcessRefreshKind, ProcessesToUpdate, RefreshKind, System,
-    UpdateKind,
+    CpuRefreshKind, MemoryRefreshKind, Networks, ProcessRefreshKind, ProcessesToUpdate,
+    RefreshKind, System, UpdateKind,
 };
 
+use crate::network::{resolve_default_interface, NetworkRateTracker, NetworkSnapshot};
 use crate::process::{reduce_by_name, ProcessGroup, ProcessInstance};
 use crate::telemetry::{CpuSnapshot, MemorySnapshot, SystemSnapshot, TempReading};
 
@@ -29,6 +31,10 @@ pub struct SysinfoProvider {
     last_process_sample: Option<Instant>,
     /// T22: grouped process list from the last refresh (cached between fires).
     process_groups: Vec<ProcessGroup>,
+    /// T26: live interface counters for throughput sampling.
+    networks: Result<Networks, sysinfo::Error>,
+    /// T26: rolling tx/rx rate tracker over [`Self::networks`] totals.
+    net_tracker: NetworkRateTracker,
 }
 
 impl SysinfoProvider {
@@ -51,6 +57,8 @@ impl SysinfoProvider {
             last_cpu_sample: Instant::now(),
             last_process_sample: None,
             process_groups: Vec::new(),
+            networks: Networks::new_with_refreshed_list(),
+            net_tracker: NetworkRateTracker::default(),
         }
     }
 
@@ -163,6 +171,24 @@ impl SysinfoProvider {
             .collect();
         self.process_groups = reduce_by_name(&instances);
         self.process_groups.clone()
+    }
+
+    /// T26: fresh throughput sample on the resolved default interface
+    /// (v1 `networkTransferUpdate`; the app layer polls at v1's 2s
+    /// `bandwidthUpdateInterval`). Returns `None` until the first sample
+    /// establishes a counter baseline, or when sysinfo cannot read
+    /// interfaces / no interface can be resolved.
+    pub fn sample_network(&mut self) -> Option<NetworkSnapshot> {
+        let networks = self.networks.as_mut().ok()?;
+        networks.refresh(true);
+        let iface = resolve_default_interface(networks)?;
+        let data = networks.get(OsStr::new(&iface))?;
+        self.net_tracker.observe(
+            &iface,
+            Instant::now(),
+            data.total_received(),
+            data.total_transmitted(),
+        )
     }
 }
 
@@ -310,170 +336,7 @@ fn fill_meminfo_detail(mem: &mut MemorySnapshot) {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
+mod tests;
 
-    /// Real smoke test: sysinfo sampling works without panicking and produces
-    /// plausible values. CPU usage may be 0 on the first diff window, but the
-    /// snapshot shape must be valid.
-    #[test]
-    fn sysinfo_provider_smoke() {
-        let mut provider = SysinfoProvider::new();
-        let snap = provider.sample();
-
-        assert!(
-            !snap.cpu.per_core.is_empty(),
-            "per_core should have at least one entry"
-        );
-        assert!(snap.memory.total > 0, "total memory should be > 0");
-        assert!(
-            snap.cpu.overall >= 0.0 && snap.cpu.overall <= 1.0,
-            "overall usage should be in 0.0..=1.0, got {}",
-            snap.cpu.overall
-        );
-        for (i, core) in snap.cpu.per_core.iter().enumerate() {
-            assert!(
-                (0.0..=1.0).contains(core),
-                "per_core[{i}] = {core} out of 0.0..=1.0"
-            );
-        }
-        // Temperature is either a plausible Celsius reading or explicitly unavailable.
-        if let TempReading::Celsius(t) = snap.cpu.temp {
-            assert!(t > 0.0 && t < 150.0, "implausible CPU temp: {t}");
-        }
-    }
-
-    /// T22: the 3s cadence gate fires on the first call, stays cached inside
-    /// the interval, and refreshes again once the interval elapses.
-    #[test]
-    fn process_refresh_gate_fires_first_then_on_interval() {
-        let now = Instant::now();
-        assert!(process_refresh_due(None, now), "first call must fire");
-
-        let recent = now
-            .checked_sub(Duration::from_millis(500))
-            .expect("instant arithmetic");
-        assert!(!process_refresh_due(Some(recent), now), "inside 3s: cached");
-
-        let elapsed = now
-            .checked_sub(PROCESS_REFRESH_INTERVAL)
-            .expect("instant arithmetic");
-        assert!(
-            process_refresh_due(Some(elapsed), now),
-            "exactly at the interval: refresh"
-        );
-    }
-
-    /// T22 real smoke: the process engine enumerates, groups, and caches
-    /// without panicking; group sums match their members; an immediate second
-    /// call returns the cached list (no refresh inside the 3s window).
-    #[test]
-    fn sysinfo_process_smoke() {
-        let mut provider = SysinfoProvider::new();
-        let groups = provider.sample_processes();
-        assert!(!groups.is_empty(), "the test host runs processes");
-
-        for g in &groups {
-            assert!(!g.name.is_empty());
-            assert_ne!(g.name, "System Idle Process", "idle rows are filtered");
-            assert!(!g.processes.is_empty());
-            assert_eq!(
-                g.processes.iter().map(|p| p.mem).sum::<u64>(),
-                g.mem,
-                "group {} mem sum",
-                g.name
-            );
-            let cpu: f32 = g.processes.iter().map(|p| p.cpu).sum();
-            assert!(
-                (cpu - g.cpu).abs() < 1e-3,
-                "group {} cpu sum: {} vs {}",
-                g.name,
-                cpu,
-                g.cpu
-            );
-        }
-
-        // Immediate second call: inside the 3s window → cached, not refreshed.
-        assert_eq!(provider.sample_processes(), groups);
-    }
-}
-
-/// Fake-sysfs tests for the hwmon sensor picker (Linux-only code path).
 #[cfg(all(test, target_os = "linux"))]
-mod hwmon_tests {
-    use super::*;
-
-    /// Unique scratch directory for one test (process-id + name keeps
-    /// parallel test threads from colliding).
-    fn scratch(name: &str) -> std::path::PathBuf {
-        let dir = std::env::temp_dir().join(format!("ott-hwmon-{}-{name}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(&dir).expect("create scratch dir");
-        dir
-    }
-
-    fn write(dir: &std::path::Path, file: &str, content: &str) {
-        fs::write(dir.join(file), content).expect("write fake sysfs file");
-    }
-
-    #[test]
-    fn prefers_tctl_label_over_first_input() {
-        let dir = scratch("tctl");
-        // temp1 is a plausible but unlabeled/other sensor listed first.
-        write(&dir, "temp1_input", "55000");
-        write(&dir, "temp1_label", "APEX");
-        // temp2 carries the package label and must win.
-        write(&dir, "temp2_input", "66500");
-        write(&dir, "temp2_label", "Tctl");
-
-        let c = pick_cpu_temp(&dir).expect("should find a sensor");
-        assert!((c - 66.5).abs() < 1e-3, "expected Tctl 66.5 °C, got {c}");
-        let _ = fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn prefers_package_and_tdie_labels() {
-        let dir = scratch("pkg");
-        write(&dir, "temp1_input", "41000");
-        write(&dir, "temp1_label", "Package id 0");
-        let c = pick_cpu_temp(&dir).expect("package label wins");
-        assert!((c - 41.0).abs() < 1e-3);
-
-        write(&dir, "temp1_input", "47000");
-        write(&dir, "temp1_label", "Tdie");
-        let c = pick_cpu_temp(&dir).expect("tdie label wins");
-        assert!((c - 47.0).abs() < 1e-3);
-        let _ = fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn falls_back_to_first_input_without_labels() {
-        let dir = scratch("fallback");
-        write(&dir, "temp1_input", "52000");
-        write(&dir, "temp2_input", "61000");
-        let c = pick_cpu_temp(&dir).expect("fallback to first input");
-        assert!(
-            (c - 52.0).abs() < 1e-3,
-            "expected first input 52.0, got {c}"
-        );
-        let _ = fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn skips_unreadable_or_zero_sensors() {
-        let dir = scratch("skip");
-        // Zero value and garbage are skipped; the next readable sensor wins.
-        write(&dir, "temp1_input", "0");
-        write(&dir, "temp2_input", "not-a-number");
-        write(&dir, "temp3_input", "58750");
-        let c = pick_cpu_temp(&dir).expect("skips bad sensors");
-        assert!((c - 58.75).abs() < 1e-3);
-        let _ = fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn missing_directory_is_none() {
-        let dir = std::env::temp_dir().join("ott-hwmon-does-not-exist");
-        assert!(pick_cpu_temp(&dir).is_none());
-    }
-}
+mod hwmon_tests;

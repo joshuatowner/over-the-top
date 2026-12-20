@@ -1,0 +1,228 @@
+use super::*;
+use crate::TelemetryProvider;
+
+/// Samples the temp orbit retains: the newest 12 (SPEC §5.1 "12 dots, one
+/// per sample; each new sample replaces the oldest dot").
+const TEMP_ORBIT_SAMPLES: usize = 12;
+
+#[test]
+fn mock_starts_at_zero() {
+    let m = MockTelemetryProvider::new();
+    assert_eq!(m.frame(), 0);
+}
+
+#[test]
+fn consecutive_snapshots_differ() {
+    let mut m = MockTelemetryProvider::new();
+    let a = m.next_snapshot();
+    let b = m.next_snapshot();
+    assert_ne!(a, b, "consecutive frames should produce distinct snapshots");
+    assert_eq!(m.frame(), 2);
+}
+
+#[test]
+fn snapshot_values_stay_in_range() {
+    let mut m = MockTelemetryProvider::new();
+    for _ in 0..120 {
+        let s = m.sample();
+        assert!((0.0..=1.0).contains(&s.cpu.overall));
+        assert_eq!(s.cpu.per_core.len(), MOCK_CORES);
+        for c in &s.cpu.per_core {
+            assert!((0.0..=1.0).contains(c));
+        }
+        assert!(s.cpu.temp.is_available());
+        assert!(s.cpu.avg_freq_ghz.is_some());
+        assert_eq!(s.cpu.max_freq_ghz, Some(MOCK_MAX_FREQ_GHZ));
+        assert!(s.memory.total > 0);
+        assert!(s.memory.used <= s.memory.total);
+        assert!(s.memory.swap_used <= s.memory.swap_total);
+        assert_eq!(s.memory.swap_total, MOCK_SWAP_TOTAL_BYTES);
+    }
+}
+
+/// SPEC §6.2: the pre-seed run must stay in realistic bounds — CPU
+/// overall stays in the 20–70% band with a couple of ≥90% spikes.
+#[test]
+fn preseed_sequence_cpu_stays_in_band_with_spikes() {
+    let seq = preseed_sequence();
+    assert_eq!(seq.len(), PRESEED_SAMPLES);
+
+    let mut spikes = 0;
+    for (i, s) in seq.iter().enumerate() {
+        assert!((0.0..=1.0).contains(&s.cpu.overall));
+        assert_eq!(s.cpu.per_core.len(), MOCK_CORES);
+        for c in &s.cpu.per_core {
+            assert!((0.0..=1.0).contains(c));
+        }
+        if s.cpu.overall > 0.90 {
+            spikes += 1;
+        } else {
+            assert!(s.cpu.overall <= 0.75, "sample {i} left the 20–70% band");
+        }
+    }
+    assert!(spikes >= 2, "expected spikes above 90%, got {spikes}");
+}
+
+/// SPEC §6.2: mid-range speed against the rated max (≈61% of the sweep).
+#[test]
+fn preseed_sequence_speed_is_mid_range_against_the_rated_max() {
+    for (i, s) in preseed_sequence().iter().enumerate() {
+        let max = s.cpu.max_freq_ghz.expect("rated max");
+        let cur = s.cpu.avg_freq_ghz.expect("avg freq");
+        assert!((1.9..=2.5).contains(&cur), "sample {i} freq {cur}");
+        assert!((cur / max - 0.61).abs() < 0.15);
+        assert_eq!(max, MOCK_MAX_FREQ_GHZ);
+    }
+}
+
+/// SPEC §6.2: 16 GiB total, ≈9.3 GiB active, ≈2 GiB buff/cache.
+#[test]
+fn preseed_sequence_memory_matches_the_spec_gib_budget() {
+    for (i, s) in preseed_sequence().iter().enumerate() {
+        assert_eq!(s.memory.total, MOCK_TOTAL_BYTES);
+        let gib = |b: u64| b as f64 / GIB as f64;
+        assert!(
+            (gib(s.memory.active) - 9.3).abs() < 0.5,
+            "sample {i} active {:.2}",
+            gib(s.memory.active)
+        );
+        assert!(
+            (gib(s.memory.buffcache) - 2.0).abs() < 0.3,
+            "sample {i} buffcache {:.2}",
+            gib(s.memory.buffcache)
+        );
+        assert!(s.memory.used <= s.memory.total);
+    }
+}
+
+/// SPEC §6.2: per-core usages must be non-uniform (wedge scales differ).
+#[test]
+fn preseed_sequence_per_core_usages_are_non_uniform() {
+    let non_uniform = preseed_sequence().iter().any(|s| {
+        let max = s
+            .cpu
+            .per_core
+            .iter()
+            .fold(f32::NEG_INFINITY, |acc, &v| acc.max(v));
+        let min = s
+            .cpu
+            .per_core
+            .iter()
+            .fold(f32::INFINITY, |acc, &v| acc.min(v));
+        max - min > 0.2
+    });
+    assert!(non_uniform, "per-core usages must differ within a sample");
+}
+
+/// SPEC §6.2: the last 12 samples (the temp orbit's dots) must mix white
+/// dots with at least one dot in the 80–100°C gradient band.
+#[test]
+fn preseed_sequence_temp_orbit_mixes_the_gradient_band() {
+    let seq = preseed_sequence();
+    let tail = &seq[PRESEED_SAMPLES - TEMP_ORBIT_SAMPLES..];
+    assert!(
+        tail.iter()
+            .any(|s| s.cpu.temp.celsius().is_some_and(|t| t >= 80.0)),
+        "temp orbit needs at least one dot in the 80–100°C band"
+    );
+    assert!(
+        tail.iter()
+            .any(|s| s.cpu.temp.celsius().is_some_and(|t| t < 80.0)),
+        "temp orbit needs white dots below the 80°C gradient floor"
+    );
+    // And the early samples stay below the gradient band (white dots).
+    assert!(seq[..PRESEED_SAMPLES - TEMP_ORBIT_SAMPLES].iter().all(|s| s
+        .cpu
+        .temp
+        .celsius()
+        .is_some_and(|t| t < 80.0)));
+}
+
+/// The pre-seed run is deterministic and then falls back to the wave
+/// generator with in-range values.
+#[test]
+fn preseeded_60_is_deterministic_and_continues() {
+    let mut a = MockTelemetryProvider::preseeded_60();
+    let mut b = MockTelemetryProvider::preseeded_60();
+    for _ in 0..PRESEED_SAMPLES + 10 {
+        assert_eq!(a.sample(), b.sample());
+    }
+    // Past the pre-seed the wave generator keeps producing valid data.
+    for _ in 0..60 {
+        let s = a.sample();
+        assert!((0.0..=1.0).contains(&s.cpu.overall));
+        assert!(s.cpu.temp.is_available());
+    }
+}
+
+#[test]
+fn same_frame_replays_identically() {
+    // Determinism: two fresh providers produce identical sequences.
+    let mut a = MockTelemetryProvider::new();
+    let mut b = MockTelemetryProvider::new();
+    for _ in 0..10 {
+        assert_eq!(a.sample(), b.sample());
+    }
+}
+
+/// T22: the mock process table groups deterministically — idle row
+/// filtered, multi-instance sums exact, name-sorted output.
+#[test]
+fn mock_process_rows_group_deterministically() {
+    let rows = mock_process_rows();
+    assert_eq!(rows.len(), 10);
+
+    let groups = crate::reduce_by_name(&rows);
+    let names: Vec<&str> = groups.iter().map(|g| g.name.as_str()).collect();
+    assert_eq!(
+        names,
+        ["cargo", "chrome", "node", "ott-ui", "rust-analyzer"]
+    );
+
+    let chrome = groups.iter().find(|g| g.name == "chrome").unwrap();
+    assert!(
+        (chrome.cpu - 28.5).abs() < 1e-6,
+        "chrome cpu: {}",
+        chrome.cpu
+    );
+    assert_eq!(chrome.mem, 1031 * MIB);
+    assert_eq!(chrome.processes.len(), 4);
+
+    let node = groups.iter().find(|g| g.name == "node").unwrap();
+    assert!((node.cpu - 15.5).abs() < 1e-6);
+    assert_eq!(node.mem, 275 * MIB);
+
+    // The System Idle Process row must never survive grouping.
+    assert!(!groups.iter().any(|g| g.name == "System Idle Process"));
+
+    // Byte-stable: repeated calls produce identical tables.
+    assert_eq!(mock_process_rows(), rows);
+}
+
+/// T26: mock throughput is deterministic across providers, strictly
+/// positive, and evolves frame-to-frame.
+#[test]
+fn mock_network_rates_are_deterministic_and_positive() {
+    let mut a = MockTelemetryProvider::new();
+    let mut b = MockTelemetryProvider::new();
+    let mut prev = None;
+    for _ in 0..5 {
+        let snap = a.sample_network().expect("mock network sample");
+        assert_eq!(snap, b.sample_network().expect("mock network sample"));
+        assert_eq!(snap.interface, "eth0");
+        assert!(
+            snap.down_bytes_per_sec.is_finite() && snap.down_bytes_per_sec > 0.0,
+            "down: {}",
+            snap.down_bytes_per_sec
+        );
+        assert!(
+            snap.up_bytes_per_sec.is_finite() && snap.up_bytes_per_sec > 0.0,
+            "up: {}",
+            snap.up_bytes_per_sec
+        );
+        if let Some(p) = prev {
+            assert_ne!(snap, p, "consecutive mock frames differ");
+        }
+        prev = Some(snap);
+    }
+}

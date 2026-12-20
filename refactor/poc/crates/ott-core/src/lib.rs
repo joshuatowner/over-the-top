@@ -5,12 +5,19 @@
 
 pub mod config;
 pub mod mock_provider;
+pub mod network;
+pub mod probes;
 pub mod process;
 pub mod sysinfo_provider;
 pub mod telemetry;
 
 pub use config::Config;
 pub use mock_provider::{mock_process_rows, MockTelemetryProvider};
+pub use network::{resolve_default_interface, NetworkRateTracker, NetworkSnapshot};
+pub use probes::{
+    HttpProbe, MockHttpProbe, MockPingProbe, PingProbe, PingResult, ReqwestHttpProbe,
+    SurgePingProbe, WebResult,
+};
 pub use process::{reduce_by_name, sort_groups, ProcessGroup, ProcessInstance, ProcessSort};
 pub use sysinfo_provider::SysinfoProvider;
 pub use telemetry::{
@@ -30,6 +37,12 @@ pub trait TelemetryProvider: Send {
     fn sample_processes(&mut self) -> Vec<ProcessGroup> {
         Vec::new()
     }
+
+    /// T26: network throughput sample (up/down bytes-per-second on the
+    /// resolved default interface). Default: no network telemetry.
+    fn sample_network(&mut self) -> Option<NetworkSnapshot> {
+        None
+    }
 }
 
 impl TelemetryProvider for SysinfoProvider {
@@ -40,6 +53,10 @@ impl TelemetryProvider for SysinfoProvider {
     fn sample_processes(&mut self) -> Vec<ProcessGroup> {
         SysinfoProvider::sample_processes(self)
     }
+
+    fn sample_network(&mut self) -> Option<NetworkSnapshot> {
+        sysinfo_provider::SysinfoProvider::sample_network(self)
+    }
 }
 
 impl TelemetryProvider for MockTelemetryProvider {
@@ -49,5 +66,9 @@ impl TelemetryProvider for MockTelemetryProvider {
 
     fn sample_processes(&mut self) -> Vec<ProcessGroup> {
         reduce_by_name(&mock_process_rows())
+    }
+
+    fn sample_network(&mut self) -> Option<NetworkSnapshot> {
+        mock_provider::MockTelemetryProvider::sample_network(self)
     }
 }

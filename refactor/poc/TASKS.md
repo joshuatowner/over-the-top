@@ -218,7 +218,7 @@ Complete **exactly ONE unchecked task per fresh-context iteration**, strictly in
   * **Self-Verification Gate:**
     * `cargo fmt --all -- --check && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace`
 
-- [ ] **T26: `ott-core` Network Telemetry (Throughput + Mock-First Ping/Web)**
+- [x] **T26: `ott-core` Network Telemetry (Throughput + Mock-First Ping/Web)**
   * Implement interface resolution + tx/rx byte-rate deltas via `sysinfo`, plus `PingProbe` / `HttpProbe` traits (mock-first for deterministic tests, then `surge-ping` / `reqwest` behind graceful error fallback).
   * Add delta math and error-fallback unit tests; confirm `cargo tree -p ott-core` stays UI-free.
   * **Self-Verification Gate:**

@@ -11,6 +11,7 @@ pub mod probes;
 pub mod process;
 pub mod sysinfo_provider;
 pub mod telemetry;
+pub mod voronoi;
 
 pub use config::Config;
 pub use disk::{build_partitions, PartitionInfo, RawPartition};
@@ -24,6 +25,10 @@ pub use process::{reduce_by_name, sort_groups, ProcessGroup, ProcessInstance, Pr
 pub use sysinfo_provider::SysinfoProvider;
 pub use telemetry::{
     CpuSnapshot, MemorySnapshot, RingBuffer, SystemSnapshot, TempReading, DEFAULT_RING_CAPACITY,
+};
+pub use voronoi::{
+    build_diagram, generate_sites, polygon_area, v1_disk_site_config, Bbox, Cell, Diagram, Prng,
+    Pt, Site, SiteConfig, BOUNDARY_RADIUS_FACTOR,
 };
 
 /// Source of [`SystemSnapshot`] telemetry.

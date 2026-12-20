@@ -248,7 +248,7 @@ Complete **exactly ONE unchecked task per fresh-context iteration**, strictly in
   * **Self-Verification Gate:**
     * `cargo fmt --all -- --check && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace`
 
-- [ ] **T30: Voronoi Core — Seeded Site Generation & Diagram Geometry (`ott-core::voronoi`)**
+- [x] **T30: Voronoi Core — Seeded Site Generation & Diagram Geometry (`ott-core::voronoi`)**
   * Pure math, zero UI: seeded PRNG (no `Math.random`), 16 boundary sites at `r=288`, interior sites, and Voronoi cell construction (unit-tested for site counts, bounds, and determinism).
   * **Self-Verification Gate:**
     * `cargo fmt --all -- --check && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace`

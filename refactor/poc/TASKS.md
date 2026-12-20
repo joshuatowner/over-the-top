@@ -94,7 +94,7 @@ Complete **exactly ONE unchecked task per fresh-context iteration**, strictly in
   * **Self-Verification Gate:**
     * `cargo fmt --all -- --check && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace`
 
-- [ ] **T10: CPU Dial — Speed Arc (`0.65r→0.75r`)**
+- [x] **T10: CPU Dial — Speed Arc (`0.65r→0.75r`)**
   * In `crates/ott-ui/src/widgets/cpu.rs`, implement the 270° speed arc (`0.75π→2.25π`) with 76 radial tick lines (`#FFFFFF` active, `GUIDE_PRIMARY` inactive) per `SPEC.md` §5.1.
   * Add a unit test verifying 76 tick lines, `0.65r→0.75r` radii, and exact 270° sweep.
   * **Visual Self-Check:** Run `cargo test` and open `refactor/poc/reference/cpu_dial.png` AND `refactor/poc/artifacts/dashboard_standard.png` with `view_file`. Confirm the speed arc opening angle, tick spacing, and monochrome contrast match v1 with zero overlap against the outer history ring.

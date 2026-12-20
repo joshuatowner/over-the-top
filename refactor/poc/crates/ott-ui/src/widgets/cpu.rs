@@ -1,10 +1,12 @@
 //! CPU widget: the v1 concentric precision-instrument dial (`SPEC.md` §5.1).
 //!
-//! T9 lands the outer history ring: 60 usage-scaled radial bars on the
+//! T9 landed the outer history ring: 60 usage-scaled radial bars on the
 //! `0.8r → r` band over a 72-tick compass backdrop with concentric guide
-//! circles. The inner rings (speed arc, per-core annulus, temp orbit, center
-//! readout) remain placeholders pending T10–T14, drawn at their final SPEC
-//! band fractions so nothing overlaps the new ring.
+//! circles. T10 lands the 270° speed arc: 76 radial tick lines on the
+//! `0.65r → 0.75r` band, white up to the avg/max frequency fraction and
+//! gray beyond. The inner rings (per-core annulus, temp orbit, center
+//! readout) remain placeholders pending T11–T14, drawn at their final SPEC
+//! band fractions so nothing overlaps the landed bands.
 //!
 //! Monochrome only (T7): foregrounds are `PRIMARY` white or gray guide
 //! tiers on the `#242424` canvas.
@@ -28,9 +30,16 @@ pub const FADE_KEEP: usize = 45;
 /// History-ring band as fractions of the dial radius (`0.8r → r`, §5.1).
 pub const HISTORY_INNER_FRACTION: f32 = 0.8;
 pub const HISTORY_OUTER_FRACTION: f32 = 1.0;
-/// Placeholder speed-arc frequency mapping floor/ceiling (GHz).
-const FREQ_MIN_GHZ: f32 = 1.0;
-const FREQ_MAX_GHZ: f32 = 5.0;
+/// Speed-arc band as fractions of the dial radius (`0.65r → 0.75r`, §5.1).
+pub const SPEED_INNER_FRACTION: f32 = 0.65;
+pub const SPEED_OUTER_FRACTION: f32 = 0.75;
+/// Radial tick lines of the speed arc: 75 segments → 76 ticks (§5.1).
+pub const SPEED_SEGMENTS: usize = 75;
+pub const SPEED_TICKS: usize = SPEED_SEGMENTS + 1;
+/// Speed-arc sweep: 270° from `0.75π` to `2.25π` (v1 `CpuSpeedGraph`); the
+/// remaining 90° gap sits at 6 o'clock, where the curved GHz label lands (T14).
+pub const SPEED_START_ANGLE: f32 = 0.75 * std::f32::consts::PI;
+pub const SPEED_END_ANGLE: f32 = 2.25 * std::f32::consts::PI;
 /// Placeholder temperature-arc mapping floor/ceiling (°C).
 const TEMP_MIN_C: f32 = 30.0;
 const TEMP_MAX_C: f32 = 100.0;
@@ -47,9 +56,8 @@ const VIEWBOX_RADIUS: f32 = 145.0;
 /// rect minus 20px width / 24px height; the dial draws inside it, centered.
 const CONTENT_INSET: Vec2 = Vec2::new(20.0, 24.0);
 /// Placeholder inner-ring radii as fractions of `r` — the final SPEC §5.1
-/// band midpoints (contents land in T10–T14; fractions keep the placeholders
-/// clear of the T9 history ring).
-const SPEED_RING_FRACTION: f32 = 0.7;
+/// band midpoints (contents land in T11–T14; fractions keep the placeholders
+/// clear of the landed T9/T10 bands).
 const CORE_RING_FRACTION: f32 = 0.5;
 const TEMP_RING_FRACTION: f32 = 0.3;
 
@@ -117,14 +125,11 @@ pub fn paint(
 
     // T9: outer history ring — 60 usage-scaled bars over the compass backdrop.
     paint_history_ring(painter, center, radius, &history.samples());
-    // Placeholder inner rings at their final §5.1 band midpoints (T10–T14
+    // T10: speed arc — 76 radial ticks on the 0.65r → 0.75r band over the
+    // 270° sweep, white up to avg/max frequency.
+    paint_speed_arc(painter, center, radius, snapshot);
+    // Placeholder inner rings at their final §5.1 band midpoints (T11–T14
     // refine the contents).
-    paint_speed_arc(
-        painter,
-        center,
-        radius * SPEED_RING_FRACTION,
-        snapshot.avg_freq_ghz,
-    );
     paint_core_arcs(
         painter,
         center,
@@ -267,6 +272,55 @@ pub fn history_guide_circles(r: f32) -> [(f32, Color32); 4] {
     ]
 }
 
+/// One radial tick line of the speed-arc band (SPEC §5.1 / v1 `SpeedBar`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SpeedTick {
+    /// Tick angle (radians; 0 = 3 o'clock, clockwise on screen).
+    pub angle: f32,
+    /// Inner/outer ends of the 1px tick line (`0.65r` / `0.75r`).
+    pub inner: f32,
+    pub outer: f32,
+    /// Position along the 270° sweep (`i / 75`).
+    pub percent: f32,
+    /// White when `percent` is at or below the speed fraction, gray beyond.
+    pub active: bool,
+}
+
+/// The 76 radial ticks of the speed arc (SPEC §5.1 / v1 `CpuSpeedGraph`):
+/// 75 segments evenly spaced over the 270° sweep from `0.75π` to `2.25π`,
+/// leaving the 90° gap centered at 6 o'clock. A tick is active (white) when
+/// its `percent` is at or below `fraction` (v1 `percent <= speed/maxSpeed`).
+pub fn speed_ticks(r: f32, fraction: f32) -> Vec<SpeedTick> {
+    let inner = SPEED_INNER_FRACTION * r;
+    let outer = SPEED_OUTER_FRACTION * r;
+    let sweep = SPEED_END_ANGLE - SPEED_START_ANGLE;
+    let fraction = fraction.clamp(0.0, 1.0);
+    (0..=SPEED_SEGMENTS)
+        .map(|i| {
+            let percent = i as f32 / SPEED_SEGMENTS as f32;
+            SpeedTick {
+                angle: SPEED_START_ANGLE + percent * sweep,
+                inner,
+                outer,
+                percent,
+                active: percent <= fraction,
+            }
+        })
+        .collect()
+}
+
+/// Speed fraction of the 270° sweep: `avg_freq_ghz / max_freq_ghz` clamped
+/// to 0.0..=1.0. Unknown or nonsensical frequency pairs light nothing rather
+/// than panicking (v1 renders no bars until both values exist).
+pub fn speed_fraction(avg_freq_ghz: Option<f32>, max_freq_ghz: Option<f32>) -> f32 {
+    match (avg_freq_ghz, max_freq_ghz) {
+        (Some(avg), Some(max)) if avg.is_finite() && max.is_finite() && max > 0.0 => {
+            (avg / max).clamp(0.0, 1.0)
+        }
+        _ => 0.0,
+    }
+}
+
 /// Point at `angle` (0 = 3 o'clock, clockwise on screen) and `radius` from
 /// `center`.
 fn radial(center: Pos2, angle: f32, radius: f32) -> Pos2 {
@@ -340,25 +394,32 @@ fn annulus_sector_points(center: Pos2, bar: &HistoryBar) -> Vec<Pos2> {
     points
 }
 
-/// Speed arc: maps the average frequency into `FREQ_MIN_GHZ..=FREQ_MAX_GHZ`.
-fn paint_speed_arc(painter: &egui::Painter, center: Pos2, radius: f32, avg_freq_ghz: Option<f32>) {
-    painter.add(PathShape::line(
-        arc_points(
-            center,
-            radius,
-            -std::f32::consts::FRAC_PI_2,
-            3.0 * std::f32::consts::FRAC_PI_2,
-        ),
-        PathStroke::new(4.0, theme::GUIDE_PRIMARY),
-    ));
-
-    if let Some(ghz) = avg_freq_ghz.filter(|g| g.is_finite()) {
-        let t = ((ghz - FREQ_MIN_GHZ) / (FREQ_MAX_GHZ - FREQ_MIN_GHZ)).clamp(0.0, 1.0);
-        let a1 = -std::f32::consts::FRAC_PI_2 + t * 2.0 * std::f32::consts::PI;
-        painter.add(PathShape::line(
-            arc_points(center, radius, -std::f32::consts::FRAC_PI_2, a1),
-            PathStroke::new(4.0, theme::PRIMARY),
-        ));
+/// Speed arc (SPEC §5.1 / v1 `CpuSpeedGraph` + `SpeedBar`): 76 radial 1px
+/// tick lines on the `0.65r → 0.75r` band spanning 270° (`0.75π → 2.25π`,
+/// gap at 6 o'clock). Ticks at or below the avg/max frequency fraction are
+/// `PRIMARY` white; the rest stay `GUIDE_PRIMARY` gray (v1 `.cpu-speed-bar`
+/// inactive). The band sits strictly inside the T9 history ring (0.8r) with
+/// no overlap.
+fn paint_speed_arc(
+    painter: &egui::Painter,
+    center: Pos2,
+    radius: f32,
+    snapshot: &ott_core::CpuSnapshot,
+) {
+    let fraction = speed_fraction(snapshot.avg_freq_ghz, snapshot.max_freq_ghz);
+    for tick in speed_ticks(radius, fraction) {
+        let color = if tick.active {
+            theme::PRIMARY
+        } else {
+            theme::GUIDE_PRIMARY
+        };
+        painter.line_segment(
+            [
+                radial(center, tick.angle, tick.inner),
+                radial(center, tick.angle, tick.outer),
+            ],
+            Stroke::new(1.0, color),
+        );
     }
 }
 
@@ -665,6 +726,97 @@ mod tests {
             let dist = (d.x * d.x + d.y * d.y).sqrt();
             assert!(dist >= bar.inner - 1e-3);
             assert!(dist <= bar.fill_outer + 1e-3);
+        }
+    }
+
+    // -- T10: speed arc geometry (SPEC §5.1) ---------------------------------
+
+    #[test]
+    fn speed_ticks_are_seventy_six_lines_over_the_exact_270_degree_sweep() {
+        let r = 100.0;
+        let ticks = speed_ticks(r, 0.5);
+        assert_eq!(SPEED_TICKS, 76);
+        assert_eq!(ticks.len(), SPEED_TICKS);
+
+        // Exact 270° sweep from 0.75π to 2.25π (v1 CpuSpeedGraph constants).
+        let sweep = SPEED_END_ANGLE - SPEED_START_ANGLE;
+        assert!((sweep - 1.5 * std::f32::consts::PI).abs() < 1e-6);
+        assert!((SPEED_START_ANGLE - 0.75 * std::f32::consts::PI).abs() < 1e-6);
+        assert!((SPEED_END_ANGLE - 2.25 * std::f32::consts::PI).abs() < 1e-6);
+
+        let step = sweep / SPEED_SEGMENTS as f32;
+        for (i, tick) in ticks.iter().enumerate() {
+            // Exact 0.65r → 0.75r band radii.
+            assert!((tick.inner - 0.65 * r).abs() < 1e-4);
+            assert!((tick.outer - 0.75 * r).abs() < 1e-4);
+            // Even 1/75 spacing: angle = 0.75π + (i/75)·1.5π.
+            let expected = SPEED_START_ANGLE + (i as f32 / SPEED_SEGMENTS as f32) * sweep;
+            assert!((tick.angle - expected).abs() < 1e-4);
+            assert!((tick.percent - i as f32 / SPEED_SEGMENTS as f32).abs() < 1e-6);
+        }
+
+        // The 90° gap is centered at 6 o'clock (screen-down, π/2 in the
+        // y-down SVG convention): no tick may fall strictly inside the gap.
+        for tick in &ticks {
+            let a = tick.angle.rem_euclid(std::f32::consts::TAU);
+            let inside_gap = a > 0.25 * std::f32::consts::PI && a < 0.75 * std::f32::consts::PI;
+            assert!(!inside_gap, "tick at {a} rad falls in the 6-o'clock gap");
+        }
+        // First/last ticks bound the sweep exactly.
+        assert!((ticks[0].angle - SPEED_START_ANGLE).abs() < 1e-6);
+        let last = *ticks.last().unwrap();
+        assert!((last.angle - SPEED_END_ANGLE).abs() < 1e-4);
+        assert!((step - 0.02 * std::f32::consts::PI).abs() < 1e-6); // 3.6° per tick
+    }
+
+    #[test]
+    fn speed_ticks_light_white_up_to_the_speed_fraction() {
+        // v1 SpeedBar: active when percent <= speed/maxSpeed.
+        let ticks = speed_ticks(100.0, 0.5);
+        // i/75 <= 0.5 → i ≤ 37.5 → 38 white ticks, the rest gray.
+        assert_eq!(ticks.iter().filter(|t| t.active).count(), 38);
+        assert!(!ticks.last().unwrap().active);
+
+        // Full speed lights every tick; zero (and clamped-negative) speed
+        // lights only the start tick; over-range clamps to all-active.
+        assert!(speed_ticks(100.0, 1.0).iter().all(|t| t.active));
+        assert_eq!(
+            speed_ticks(100.0, 0.0).iter().filter(|t| t.active).count(),
+            1
+        );
+        assert!(speed_ticks(100.0, 2.0).iter().all(|t| t.active));
+        assert_eq!(
+            speed_ticks(100.0, -1.0).iter().filter(|t| t.active).count(),
+            1
+        );
+    }
+
+    #[test]
+    fn speed_fraction_maps_avg_over_max_and_degrades_gracefully() {
+        // SPEC §6.2: 2.2 GHz against a 3.6 GHz max → ~61% of the arc active.
+        let f = speed_fraction(Some(2.2), Some(3.6));
+        assert!((f - 2.2 / 3.6).abs() < 1e-6);
+        assert!((f - 0.611).abs() < 1e-2);
+        // Out-of-range ratios clamp into 0.0..=1.0.
+        assert_eq!(speed_fraction(Some(5.0), Some(3.6)), 1.0);
+        assert_eq!(speed_fraction(Some(0.0), Some(3.6)), 0.0);
+        // Unknown or nonsensical pairs light nothing instead of panicking.
+        assert_eq!(speed_fraction(None, Some(3.6)), 0.0);
+        assert_eq!(speed_fraction(Some(2.2), None), 0.0);
+        assert_eq!(speed_fraction(Some(2.2), Some(0.0)), 0.0);
+        assert_eq!(speed_fraction(Some(f32::NAN), Some(3.6)), 0.0);
+        assert_eq!(speed_fraction(Some(2.2), Some(f32::INFINITY)), 0.0);
+    }
+
+    #[test]
+    fn speed_band_stays_clear_of_the_history_ring() {
+        // The speed arc outer edge (0.75r) must never reach the history
+        // ring inner edge (0.8r) — zero overlap between the two bands.
+        let r = 133.4;
+        let ticks = speed_ticks(r, 0.5);
+        for tick in &ticks {
+            assert!(tick.outer < HISTORY_INNER_FRACTION * r);
+            assert!(tick.inner > 0.0);
         }
     }
 

@@ -254,11 +254,30 @@ fn paint_legend_button(ui: &mut egui::Ui, button: &Rect, is_mem: bool, sort: &mu
     }
 }
 
+/// O2 virtualization window (REDRAW_AUDIT §3.1): the row indices whose
+/// [y, y + ROW_HEIGHT) band intersects the scroll viewport. The clip rect
+/// is the viewport (screen space) and `origin` (the scroll content origin,
+/// `ui.max_rect().min`) shifts with the scroll offset; floor/ceil include
+/// partially visible edge rows. Shared by the painter and the unit tests.
+fn visible_row_window(clip: Rect, origin: Pos2, row_count: usize) -> std::ops::Range<usize> {
+    let first = (((clip.min.y - origin.y) / ROW_HEIGHT).floor().max(0.0)) as usize;
+    let last = ((((clip.max.y - origin.y) / ROW_HEIGHT).ceil()).max(0.0)) as usize;
+    let first = first.min(row_count);
+    first..last.clamp(first, row_count)
+}
+
 /// Row list inside the scroll area: hover highlight, value tints,
 /// separators, ellipsized name, right-aligned CPU / MEM values. All rects
 /// are absolute screen coordinates anchored at the scroll content origin
 /// (`ui.max_rect().min`, which the scroll area shifts while scrolling).
 /// Returns the name of the clicked row (T35: opens the detail modal).
+///
+/// O2 virtualization: only [`visible_row_window`] rows are allocated,
+/// ellipsized and painted — the viewport shows ~12–14 of the hundreds of
+/// rows, and the old all-rows loop made ~94% of this widget's cost
+/// off-screen work. Off-screen rows can never receive pointer input anyway
+/// (egui intersects interaction rects with the clip rect), so skipping them
+/// is behavior-identical.
 fn paint_rows(
     ui: &mut egui::Ui,
     geo: &ListGeometry,
@@ -266,6 +285,12 @@ fn paint_rows(
     max_mem_bytes: u64,
 ) -> Option<String> {
     let origin = ui.max_rect().min;
+    let window = visible_row_window(ui.clip_rect(), origin, rows.len());
+    // Keep egui's auto-ids index-stable across scroll positions — the same
+    // trick `ScrollArea::show_rows` uses — so a row's hover/click id matches
+    // the unvirtualized layout.
+    ui.skip_ahead_auto_ids(window.start);
+
     // Geometry deltas of the widget rect into content space.
     let dx = origin.x - geo.list.min.x;
     let entry_left = geo.name_x - 2.0 * ENTRY_PAD_X + dx;
@@ -273,7 +298,8 @@ fn paint_rows(
     let value_right = geo.value_right + dx;
     let mut clicked: Option<String> = None;
 
-    for (i, group) in rows.iter().enumerate() {
+    for i in window {
+        let group = &rows[i];
         let row = Rect::from_min_size(
             origin + Vec2::new(0.0, i as f32 * ROW_HEIGHT),
             Vec2::new(geo.list.width(), ROW_HEIGHT),
@@ -366,83 +392,4 @@ fn paint_row_text(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    const MIB: u64 = 1024 * 1024;
-
-    fn group(name: &str, cpu: f32, mem_mib: u64) -> ProcessGroup {
-        ProcessGroup {
-            name: name.to_owned(),
-            cpu,
-            mem: mem_mib * MIB,
-            processes: Vec::new(),
-        }
-    }
-
-    fn names(rows: &[ProcessGroup]) -> Vec<&str> {
-        rows.iter().map(|g| g.name.as_str()).collect()
-    }
-
-    /// v1 `sortEntries`: CPU desc by default, MEM desc on toggle.
-    #[test]
-    fn sorted_rows_cpu_desc_default_and_mem_desc_on_toggle() {
-        let groups = vec![
-            group("chrome", 28.5, 1031),
-            group("cargo", 88.0, 320),
-            group("node", 15.5, 275),
-        ];
-        assert_eq!(ProcessSort::default(), ProcessSort::Cpu);
-        assert_eq!(
-            names(&sorted_rows(&groups, ProcessSort::Cpu)),
-            ["cargo", "chrome", "node"]
-        );
-        assert_eq!(
-            names(&sorted_rows(&groups, ProcessSort::Mem)),
-            ["chrome", "cargo", "node"]
-        );
-    }
-
-    /// v1 SCSS paddings: 85px right-aligned columns, 35px row pitch below the
-    /// legend rule, name left of the CPU column.
-    #[test]
-    fn geometry_columns_right_aligned_at_35px_pitch() {
-        let rect = Rect::from_min_size(Pos2::new(1145.0, 375.0), Vec2::new(250.0, 150.0));
-        let geo = geometry(rect);
-        assert_eq!(geo.list.min.y, rect.min.y + LEGEND_HEIGHT);
-        assert_eq!(
-            geo.value_right,
-            rect.max.x - SIDE_BORDER - CONTAINER_PAD_X - ENTRY_PAD_X
-        );
-
-        let mem = value_cell(&geo, 0, true);
-        assert_eq!(mem.width(), VALUE_COL_WIDTH);
-        assert_eq!(mem.max.x, geo.value_right);
-        let cpu = value_cell(&geo, 0, false);
-        assert_eq!(cpu.max.x, mem.min.x);
-        assert!(geo.name_x < cpu.min.x);
-
-        assert_eq!(
-            value_cell(&geo, 1, false).min.y - value_cell(&geo, 0, false).min.y,
-            ROW_HEIGHT
-        );
-        assert_eq!(ROW_HEIGHT, 35.0);
-    }
-
-    /// v1 entry.tsx tint: white alpha `pct·12/255` over BG (hover first).
-    #[test]
-    fn tint_layers_hover_then_usage_and_clamps() {
-        assert_eq!(cell_tint(0.0, false), theme::BG);
-        assert_eq!(cell_tint(1.0, false), over(theme::BG, TINT_CEIL));
-        assert_eq!(cell_tint(5.0, false), cell_tint(1.0, false));
-        assert_eq!(
-            cell_tint(1.0, true),
-            over(over(theme::BG, HOVER_ALPHA), TINT_CEIL)
-        );
-        // cargo's 88%: a few grey steps above the `#242424` background.
-        let cargo = cell_tint(0.88, false);
-        assert!((40..=50).contains(&cargo.r()), "cargo tint got {cargo:?}");
-        // The tint ceiling stays far below the `#444444` separators.
-        assert!(cargo.r() < SEPARATOR.r());
-    }
-}
+mod tests;

@@ -1,33 +1,49 @@
-use std::sync::mpsc::{self, Sender};
-
 use super::*;
 use ott_core::TelemetryProvider as _;
 
-/// Assemble a live-mode app whose poller is fed by a test-controlled
-/// channel (no background thread). Returns `(app, tx)`; sending on `tx`
-/// simulates one new telemetry poll landing.
-fn live_app() -> (OverTheTopApp, Sender<ott_core::SystemSnapshot>) {
-    let (tx, rx) = mpsc::channel();
-    let (stop_tx, _stop_rx) = mpsc::channel();
+/// Assemble a live-mode app around a detached (threadless) poller backed by
+/// pre-built shared logs. Returns `(app, cpu_log, net_log)`; pushing a
+/// [`Timed`] sample into a log simulates one background poll landing, which
+/// the next `take_frame_snapshot()` drains.
+pub(super) fn live_app() -> (
+    OverTheTopApp,
+    SharedLog<ott_core::SystemSnapshot>,
+    SharedLog<ott_core::NetworkSnapshot>,
+) {
+    let cpu_log: SharedLog<ott_core::SystemSnapshot> = Arc::new(Mutex::new(SampleLog::new(
+        ott_core::DEFAULT_HISTORY_SAMPLES,
+    )));
+    let net_log: SharedLog<ott_core::NetworkSnapshot> =
+        Arc::new(Mutex::new(SampleLog::new(NET_LOG_CAPACITY)));
     let provider: ProviderHandle =
         Arc::new(Mutex::new(Box::new(ott_core::MockTelemetryProvider::new())));
-    let poller = TelemetryPoller::from_channels(rx, Some(stop_tx));
-    let probes = probes::ProbeSource::direct();
+    let poller = TelemetryPoller::detached(cpu_log.clone(), net_log.clone());
+    let config = ott_core::Config::default();
+    let probes = probes::ProbeSource::direct(&config);
     (
-        OverTheTopApp::assemble(provider, Some(poller), ott_core::Config::default(), probes),
-        tx,
+        OverTheTopApp::assemble(provider, Some(poller), config, probes),
+        cpu_log,
+        net_log,
     )
+}
+
+/// Push one timestamped sample into a shared log the way the background
+/// poller thread would (test injection helper).
+pub(super) fn record<T>(log: &SharedLog<T>, at_ms: u64, value: T) {
+    log.lock()
+        .expect("lock sample log")
+        .push(Timed { at_ms, value });
 }
 
 /// T6 contract: 10 consecutive UI frames with no new poll must NOT push
 /// duplicate history entries — only genuine arrivals advance the rings.
 #[test]
 fn frames_without_new_polls_do_not_duplicate_history() {
-    let (mut app, tx) = live_app();
+    let (mut app, cpu_log, _net_log) = live_app();
     let mut mock = ott_core::MockTelemetryProvider::new();
 
     // Frame 1: one snapshot arrives → each ring advances exactly once.
-    tx.send(mock.sample()).expect("send");
+    record(&cpu_log, 0, mock.sample());
     let first = app.take_frame_snapshot();
     assert_eq!(app.cpu_history.sample_count(), 1);
 
@@ -40,7 +56,7 @@ fn frames_without_new_polls_do_not_duplicate_history() {
     }
 
     // A second genuine arrival pushes exactly one more sample.
-    tx.send(mock.sample()).expect("send");
+    record(&cpu_log, 1_000, mock.sample());
     let second = app.take_frame_snapshot();
     assert_ne!(second, first, "mock frames must differ");
     assert_eq!(app.cpu_history.sample_count(), 2);
@@ -50,7 +66,7 @@ fn frames_without_new_polls_do_not_duplicate_history() {
 /// without pushing anything into history.
 #[test]
 fn live_mode_before_first_poll_renders_zeroed() {
-    let (mut app, _tx) = live_app();
+    let (mut app, _cpu_log, _net_log) = live_app();
     let snapshot = app.take_frame_snapshot();
     assert_eq!(snapshot, ott_core::SystemSnapshot::zeroed());
     assert_eq!(app.cpu_history.sample_count(), 0);
@@ -62,12 +78,9 @@ fn live_mode_before_first_poll_renders_zeroed() {
 fn direct_mode_pushes_one_sample_per_frame() {
     let provider: ProviderHandle =
         Arc::new(Mutex::new(Box::new(ott_core::MockTelemetryProvider::new())));
-    let mut app = OverTheTopApp::assemble(
-        provider,
-        None,
-        ott_core::Config::default(),
-        probes::ProbeSource::direct(),
-    );
+    let config = ott_core::Config::default();
+    let probes = probes::ProbeSource::direct(&config);
+    let mut app = OverTheTopApp::assemble(provider, None, config, probes);
     assert!(
         app.demo_repaint.is_none(),
         "headless mode must not auto-repaint"
@@ -83,45 +96,65 @@ fn direct_mode_pushes_one_sample_per_frame() {
 /// frame path cannot deadlock on it.
 #[test]
 fn live_mode_frame_does_not_lock_provider() {
-    let (tx, rx) = mpsc::channel();
-    let (stop_tx, _stop_rx) = mpsc::channel();
+    let cpu_log: SharedLog<ott_core::SystemSnapshot> = Arc::new(Mutex::new(SampleLog::new(
+        ott_core::DEFAULT_HISTORY_SAMPLES,
+    )));
+    let net_log: SharedLog<ott_core::NetworkSnapshot> =
+        Arc::new(Mutex::new(SampleLog::new(NET_LOG_CAPACITY)));
     let provider: ProviderHandle =
         Arc::new(Mutex::new(Box::new(ott_core::MockTelemetryProvider::new())));
+    let config = ott_core::Config::default();
+    let probes = probes::ProbeSource::direct(&config);
     let mut app = OverTheTopApp::assemble(
         provider.clone(),
-        Some(TelemetryPoller::from_channels(rx, Some(stop_tx))),
-        ott_core::Config::default(),
-        probes::ProbeSource::direct(),
+        Some(TelemetryPoller::detached(cpu_log.clone(), net_log)),
+        config,
+        probes,
     );
 
-    // Simulate the poller thread holding the provider lock.
+    // Simulate the poller thread holding the provider lock. The F2 drain
+    // reads the shared logs (not the provider), so the frame must not block.
     let held = provider.lock().expect("lock provider");
     let snapshot = app.take_frame_snapshot(); // must not block/deadlock
     assert_eq!(snapshot, ott_core::SystemSnapshot::zeroed());
     drop(held);
 
-    // Sanity: once data arrives through the channel it is still used.
+    // Sanity: once a sample lands in the log it is still used.
     let mut mock = ott_core::MockTelemetryProvider::new();
-    tx.send(mock.sample()).expect("send");
+    record(&cpu_log, 0, mock.sample());
     let snapshot = app.take_frame_snapshot();
     assert_ne!(snapshot, ott_core::SystemSnapshot::zeroed());
 }
 
-/// The demo repaint timer is armed from the configured poll interval.
+/// The demo repaint timer is armed from the configured poll interval,
+/// clamped to the O3 500ms safety floor (a hand-set sub-floor value can
+/// never turn the repaint cadence into a busy loop).
 #[test]
 fn demo_repaint_interval_follows_config() {
     let config = ott_core::Config {
+        poll_interval_ms: 800,
+        ..ott_core::Config::default()
+    };
+    assert_eq!(poll_interval(&config), Duration::from_millis(800));
+
+    // Sub-floor values clamp UP to the 500ms floor (O3).
+    let fast = ott_core::Config {
         poll_interval_ms: 250,
         ..ott_core::Config::default()
     };
-    assert_eq!(poll_interval(&config), Duration::from_millis(250));
-
-    // A 0ms interval would busy-loop; it must clamp to 1ms.
+    assert_eq!(
+        poll_interval(&fast),
+        Duration::from_millis(ott_core::MIN_POLL_INTERVAL_MS)
+    );
+    // A 0ms interval would busy-loop; it clamps to the same floor.
     let zero = ott_core::Config {
         poll_interval_ms: 0,
         ..ott_core::Config::default()
     };
-    assert_eq!(poll_interval(&zero), Duration::from_millis(1));
+    assert_eq!(
+        poll_interval(&zero),
+        Duration::from_millis(ott_core::MIN_POLL_INTERVAL_MS)
+    );
 }
 
 /// T19: the memory cadence gate fires on the first call, then at most
@@ -144,12 +177,9 @@ fn update_cadence_fires_first_then_on_interval() {
 fn memory_refreshes_only_on_the_calm_cadence() {
     let provider: ProviderHandle =
         Arc::new(Mutex::new(Box::new(ott_core::MockTelemetryProvider::new())));
-    let mut app = OverTheTopApp::assemble(
-        provider,
-        None,
-        ott_core::Config::default(),
-        probes::ProbeSource::direct(),
-    );
+    let config = ott_core::Config::default();
+    let probes = probes::ProbeSource::direct(&config);
+    let mut app = OverTheTopApp::assemble(provider, None, config, probes);
     assert_eq!(
         app.memory_cadence.interval(),
         Duration::from_millis(5_000),
@@ -201,12 +231,9 @@ fn memory_poll_interval_follows_config_and_clamps() {
 fn virtual_animation_clock_advances_per_push_outside_live_mode() {
     let provider: ProviderHandle =
         Arc::new(Mutex::new(Box::new(ott_core::MockTelemetryProvider::new())));
-    let mut app = OverTheTopApp::assemble(
-        provider,
-        None,
-        ott_core::Config::default(),
-        probes::ProbeSource::direct(),
-    );
+    let config = ott_core::Config::default();
+    let probes = probes::ProbeSource::direct(&config);
+    let mut app = OverTheTopApp::assemble(provider, None, config, probes);
     assert_eq!(app.anim_clock_ms, 0);
     for _ in 0..5 {
         app.take_frame_snapshot();
@@ -220,12 +247,9 @@ fn virtual_animation_clock_advances_per_push_outside_live_mode() {
 fn direct_mode_seeds_status_badges_on_first_frame() {
     let provider: ProviderHandle =
         Arc::new(Mutex::new(Box::new(ott_core::MockTelemetryProvider::new())));
-    let mut app = OverTheTopApp::assemble(
-        provider,
-        None,
-        ott_core::Config::default(),
-        probes::ProbeSource::direct(),
-    );
+    let config = ott_core::Config::default();
+    let probes = probes::ProbeSource::direct(&config);
+    let mut app = OverTheTopApp::assemble(provider, None, config, probes);
     app.take_frame_snapshot();
     assert_eq!(app.net_status.ping().value(), "12");
     assert!(!app.net_status.ping().error());
@@ -237,11 +261,11 @@ fn direct_mode_seeds_status_badges_on_first_frame() {
 /// a fresh app with no pushes animates nothing.
 #[test]
 fn live_mode_gates_repaints_on_active_animations() {
-    let (mut app, tx) = live_app();
+    let (mut app, cpu_log, _net_log) = live_app();
     let now = app.anim_now_ms();
     assert!(!app.cpu_anims.animating(now), "fresh app: nothing moves");
     let mut mock = ott_core::MockTelemetryProvider::new();
-    tx.send(mock.sample()).expect("send");
+    record(&cpu_log, now, mock.sample());
     app.take_frame_snapshot();
     assert!(
         app.cpu_anims.animating(now),
@@ -255,12 +279,9 @@ fn live_mode_gates_repaints_on_active_animations() {
 fn direct_mode_populates_disk_partitions() {
     let provider: ProviderHandle =
         Arc::new(Mutex::new(Box::new(ott_core::MockTelemetryProvider::new())));
-    let mut app = OverTheTopApp::assemble(
-        provider,
-        None,
-        ott_core::Config::default(),
-        probes::ProbeSource::direct(),
-    );
+    let config = ott_core::Config::default();
+    let probes = probes::ProbeSource::direct(&config);
+    let mut app = OverTheTopApp::assemble(provider, None, config, probes);
     app.take_frame_snapshot();
     let labels: Vec<&str> = app
         .disk_partitions
@@ -276,12 +297,9 @@ fn direct_mode_populates_disk_partitions() {
 fn gpu_sampling_stays_off_by_default() {
     let provider: ProviderHandle =
         Arc::new(Mutex::new(Box::new(ott_core::MockTelemetryProvider::new())));
-    let mut app = OverTheTopApp::assemble(
-        provider,
-        None,
-        ott_core::Config::default(),
-        probes::ProbeSource::direct(),
-    );
+    let config = ott_core::Config::default();
+    let probes = probes::ProbeSource::direct(&config);
+    let mut app = OverTheTopApp::assemble(provider, None, config, probes);
     assert!(
         !app.gpu_enabled,
         "config default must keep the strip hidden"
@@ -299,15 +317,12 @@ fn gpu_sampling_stays_off_by_default() {
 fn gpu_snapshot_seeds_on_first_frame_then_pins_to_cadence() {
     let provider: ProviderHandle =
         Arc::new(Mutex::new(Box::new(ott_core::MockTelemetryProvider::new())));
-    let mut app = OverTheTopApp::assemble(
-        provider.clone(),
-        None,
-        ott_core::Config {
-            gpu_enabled: true,
-            ..ott_core::Config::default()
-        },
-        probes::ProbeSource::direct(),
-    );
+    let config = ott_core::Config {
+        gpu_enabled: true,
+        ..ott_core::Config::default()
+    };
+    let probes = probes::ProbeSource::direct(&config);
+    let mut app = OverTheTopApp::assemble(provider.clone(), None, config, probes);
     app.gpu_enabled = provider_gpu_available(&provider);
 
     app.take_frame_snapshot();
@@ -362,4 +377,99 @@ fn gpu_poll_interval_follows_config_and_clamps() {
         ..ott_core::Config::default()
     };
     assert_eq!(gpu_poll_interval(&zero), Duration::from_millis(1));
+}
+
+/// F2: several poll intervals elapse with **zero** `update()` calls (window
+/// unfocused / minimized / occluded). The background poller keeps recording
+/// timestamped samples; the first frame after the wake drains them all in
+/// order — no lost history, and the bounded logs guarantee a catch-up that is
+/// never a huge burst stall.
+#[test]
+fn frozen_ui_catches_up_in_order_without_losing_history() {
+    const POLLS: usize = 5;
+    let (mut app, cpu_log, _net_log) = live_app();
+    let mut mock = ott_core::MockTelemetryProvider::new();
+
+    // Simulate POLLS poll intervals landing with zero update() calls: the
+    // background thread stamps each sample with its real arrival time.
+    let mut expected = Vec::new();
+    for i in 0..POLLS {
+        let snapshot = mock.sample();
+        expected.push(snapshot.cpu.overall);
+        record(&cpu_log, i as u64 * 1_000, snapshot);
+    }
+    assert_eq!(
+        app.cpu_history.sample_count(),
+        0,
+        "no history until the UI drains the log"
+    );
+
+    // One drain after the wake must preserve every elapsed sample, in order.
+    let drain_start = Instant::now();
+    app.take_frame_snapshot();
+    let drain_elapsed = drain_start.elapsed();
+
+    assert_eq!(
+        app.cpu_history.sample_count(),
+        POLLS,
+        "no lost history across the frozen stretch"
+    );
+    let samples = app.cpu_history.samples();
+    for (i, &want) in expected.iter().enumerate() {
+        assert!(
+            (samples[i] - want).abs() < 1e-6,
+            "sample {i} out of order: got {}, want {want}",
+            samples[i]
+        );
+    }
+    // The catch-up is bounded work: draining 5 samples is microseconds, never
+    // a burst stall (the log capacity caps the backlog).
+    assert!(
+        drain_elapsed < Duration::from_millis(500),
+        "catch-up drain stalled: {drain_elapsed:?}"
+    );
+}
+
+/// F2: a catch-up drain is bounded — even a backlog larger than the log
+/// capacity drains at most `capacity` samples (the ring the history would
+/// have kept anyway), so a long frozen stretch can never burst-stall the UI.
+#[test]
+fn catch_up_drain_is_bounded_by_log_capacity() {
+    let (mut app, cpu_log, _net_log) = live_app();
+    let mut mock = ott_core::MockTelemetryProvider::new();
+    // O3: the CPU log capacity follows `history_samples` (default 100), so a
+    // frozen-UI backlog drains at most one full ring.
+    let capacity = ott_core::DEFAULT_HISTORY_SAMPLES;
+    for i in 0..(capacity * 3) {
+        record(&cpu_log, i as u64, mock.sample());
+    }
+    app.take_frame_snapshot();
+    assert_eq!(
+        app.cpu_history.sample_count(),
+        capacity,
+        "drain is capped at the ring capacity, never unbounded"
+    );
+}
+
+/// F2: network samples recorded by the background poller drain into the
+/// dotflow state too — `NetworkState` pushes do not stall on a frozen UI.
+#[test]
+fn network_samples_drain_into_dotflow_on_wake() {
+    let (mut app, _cpu_log, net_log) = live_app();
+    let mut mock = ott_core::MockTelemetryProvider::new();
+    for i in 0..3 {
+        if let Some(net) = mock.sample_network() {
+            record(&net_log, i as u64 * 2_000, net);
+        }
+    }
+    assert!(
+        app.network.lane_values(true).is_empty(),
+        "no dotflow columns before the drain"
+    );
+    app.take_frame_snapshot();
+    assert_eq!(
+        app.network.lane_values(true).len(),
+        3,
+        "every elapsed network sample reaches the dotflow"
+    );
 }

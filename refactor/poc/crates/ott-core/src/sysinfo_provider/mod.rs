@@ -14,15 +14,15 @@ use sysinfo::{
     RefreshKind, System, UpdateKind,
 };
 
+mod hwmon;
+
+use crate::config::Config;
 use crate::disk::{build_partitions, PartitionInfo, RawPartition};
 use crate::gpu::{GpuSnapshot, NvmlGpuProvider};
 use crate::network::{resolve_default_interface, NetworkRateTracker, NetworkSnapshot};
-use crate::process::{reduce_by_name, ProcessGroup, ProcessInstance};
+use crate::process::{normalize_process_cpu, reduce_by_name, ProcessGroup, ProcessInstance};
+use crate::sysinfo_provider::hwmon::{read_cpu_temp, read_rated_max_freq_khz};
 use crate::telemetry::{CpuSnapshot, MemorySnapshot, SystemSnapshot, TempReading};
-
-/// T22: process-list refresh cadence — v1 `process.timing.updateInterval`
-/// (`src/ts/backend/config/default.ts`: 3000 ms).
-const PROCESS_REFRESH_INTERVAL: Duration = Duration::from_millis(3_000);
 
 /// Telemetry provider backed by `sysinfo` + direct procfs/sysfs reads.
 pub struct SysinfoProvider {
@@ -33,6 +33,17 @@ pub struct SysinfoProvider {
     last_process_sample: Option<Instant>,
     /// T22: grouped process list from the last refresh (cached between fires).
     process_groups: Vec<ProcessGroup>,
+    /// O3: process-list refresh cadence (v1 `process.timing.updateInterval`).
+    process_interval: Duration,
+    /// O3: CPU-temperature refresh cadence (v1 `cpu.timing.tempInterval`);
+    /// temps re-read at most this often, cached between fires.
+    temp_interval: Duration,
+    /// O3: cadence state for [`sample_temp`](Self::sample_temp).
+    last_temp_read: Option<Instant>,
+    /// O3: last CPU-temperature reading (cached between temp-interval fires).
+    last_temp: TempReading,
+    /// O3: configured interface preference (`"default"` auto-resolves).
+    interface: String,
     /// T26: live interface counters for throughput sampling.
     networks: Result<Networks, sysinfo::Error>,
     /// T26: rolling tx/rx rate tracker over [`Self::networks`] totals.
@@ -45,12 +56,17 @@ pub struct SysinfoProvider {
 }
 
 impl SysinfoProvider {
-    /// Create a provider, priming CPU counters with an initial refresh so the
-    /// first [`sample`](Self::sample) call has a baseline to diff against.
-    ///
-    /// If sysinfo fails to initialize, [`sample`](Self::sample) will return
-    /// a zeroed snapshot (never panics).
+    /// Create a provider with [`Config::default()`] cadences/targets.
     pub fn new() -> Self {
+        Self::with_config(&Config::default())
+    }
+
+    /// O3: create a provider wired to a loaded config — process-refresh and
+    /// temperature cadences plus the interface preference. Priming CPU
+    /// counters with an initial refresh so the first [`sample`](Self::sample)
+    /// call has a baseline to diff against; if sysinfo fails to initialize,
+    /// [`sample`](Self::sample) returns a zeroed snapshot (never panics).
+    pub fn with_config(config: &Config) -> Self {
         let mut system = System::new_with_specifics(
             RefreshKind::nothing()
                 .with_cpu(CpuRefreshKind::everything())
@@ -64,6 +80,11 @@ impl SysinfoProvider {
             last_cpu_sample: Instant::now(),
             last_process_sample: None,
             process_groups: Vec::new(),
+            process_interval: Duration::from_millis(config.process_poll_interval_ms.max(1)),
+            temp_interval: Duration::from_millis(config.cpu_temp_interval_ms.max(1)),
+            last_temp_read: None,
+            last_temp: TempReading::Unavailable,
+            interface: config.network_interface.clone(),
             networks: Networks::new_with_refreshed_list(),
             net_tracker: NetworkRateTracker::default(),
             disks: Disks::new_with_refreshed_list(),
@@ -78,6 +99,9 @@ impl SysinfoProvider {
     ///
     /// Returns a zeroed snapshot if sysinfo initialization failed.
     pub fn sample(&mut self) -> SystemSnapshot {
+        // O3: temp rides the calm `cpu_temp_interval_ms` cadence, read
+        // before the `system` borrow below (v1 `cpu.timing.tempInterval`).
+        let temp = self.sample_temp();
         let system = match self.system.as_mut() {
             Ok(sys) => sys,
             Err(_) => {
@@ -123,7 +147,7 @@ impl SysinfoProvider {
                 per_core,
                 avg_freq_ghz,
                 max_freq_ghz,
-                temp: read_cpu_temp(),
+                temp,
             },
             memory: {
                 let mut mem = MemorySnapshot {
@@ -142,13 +166,35 @@ impl SysinfoProvider {
         }
     }
 
-    /// T22: grouped, read-only process list, refreshed at most once per 3s
-    /// (v1's process `updateInterval`); the cached list is returned between
-    /// refreshes. CPU percentages need two refreshes to be accurate (sysinfo
-    /// diff semantics), so the very first call may report 0% usage.
+    /// O3: CPU package temperature, re-read at most once per configured
+    /// `cpu_temp_interval_ms` (v1 1s cadence) — between fires the cached
+    /// reading is returned, so a 600ms CPU poll never sysfs-spams the sensor.
+    pub fn sample_temp(&mut self) -> TempReading {
+        let now = Instant::now();
+        let due = match self.last_temp_read {
+            None => true,
+            Some(t) => now.saturating_duration_since(t) >= self.temp_interval,
+        };
+        if due {
+            self.last_temp = read_cpu_temp();
+            self.last_temp_read = Some(now);
+        }
+        self.last_temp
+    }
+
+    /// T22: grouped, read-only process list, refreshed at most once per
+    /// configured `process_poll_interval_ms` (v1's 3s process
+    /// `updateInterval`); the cached list is returned between refreshes. CPU
+    /// percentages need two refreshes to be accurate (sysinfo diff
+    /// semantics), so the very first call may report 0% usage.
+    ///
+    /// F6: sysinfo's per-core readings are normalized by the logical core
+    /// count ([`normalize_process_cpu`]), so every CPU value here — list
+    /// rows, tints, sorts and the detail modal alike — is a % of **total**
+    /// system CPU on the 0.0–100.0 scale.
     pub fn sample_processes(&mut self) -> Vec<ProcessGroup> {
         let now = Instant::now();
-        if !process_refresh_due(self.last_process_sample, now) {
+        if !process_refresh_due(self.last_process_sample, now, self.process_interval) {
             return self.process_groups.clone();
         }
         self.last_process_sample = Some(now);
@@ -168,6 +214,7 @@ impl SysinfoProvider {
                 .without_tasks(),
         );
 
+        let cores = logical_core_count(system);
         let instances: Vec<ProcessInstance> = system
             .processes()
             .iter()
@@ -180,7 +227,7 @@ impl SysinfoProvider {
                     .map(|arg| arg.to_string_lossy())
                     .collect::<Vec<_>>()
                     .join(" "),
-                cpu: p.cpu_usage(),
+                cpu: normalize_process_cpu(p.cpu_usage(), cores),
                 mem: p.memory(),
             })
             .collect();
@@ -188,15 +235,20 @@ impl SysinfoProvider {
         self.process_groups.clone()
     }
 
-    /// T26: fresh throughput sample on the resolved default interface
-    /// (v1 `networkTransferUpdate`; the app layer polls at v1's 2s
+    /// T26: fresh throughput sample on the configured interface (v1
+    /// `networkTransferUpdate`; the app layer polls at v1's 2s
     /// `bandwidthUpdateInterval`). Returns `None` until the first sample
     /// establishes a counter baseline, or when sysinfo cannot read
     /// interfaces / no interface can be resolved.
+    ///
+    /// O3: a configured interface name (anything but `"default"`) wins when
+    /// present; a name that vanished falls back to default-route resolution
+    /// (graceful degradation, never a dead widget).
     pub fn sample_network(&mut self) -> Option<NetworkSnapshot> {
         let networks = self.networks.as_mut().ok()?;
         networks.refresh(true);
-        let iface = resolve_default_interface(networks)?;
+        // Disjoint field borrows: the interface name vs. the counters.
+        let iface = resolve_interface(&self.interface, networks)?;
         let data = networks.get(OsStr::new(&iface))?;
         self.net_tracker.observe(
             &iface,
@@ -246,13 +298,39 @@ impl SysinfoProvider {
     }
 }
 
-/// T22 cadence gate: fires when never sampled or ≥
-/// [`PROCESS_REFRESH_INTERVAL`] has elapsed. Pure over injected `Instant`s so
-/// tests need no sleeping.
-fn process_refresh_due(last: Option<Instant>, now: Instant) -> bool {
+/// T22 cadence gate: fires when never sampled or ≥ `interval` has elapsed.
+/// Pure over injected `Instant`s so tests need no sleeping.
+fn process_refresh_due(last: Option<Instant>, now: Instant, interval: Duration) -> bool {
     match last {
         None => true,
-        Some(t) => now.saturating_duration_since(t) >= PROCESS_REFRESH_INTERVAL,
+        Some(t) => now.saturating_duration_since(t) >= interval,
+    }
+}
+
+/// O3: configured-interface preference (`"default"` / empty → auto-resolve
+/// the egress interface); a configured name that is no longer present falls
+/// back to default-route resolution instead of dead-ending the widget.
+fn resolve_interface(interface: &str, networks: &Networks) -> Option<String> {
+    if !interface.is_empty()
+        && interface != "default"
+        && networks.get(OsStr::new(interface)).is_some()
+    {
+        return Some(interface.to_string());
+    }
+    resolve_default_interface(networks)
+}
+
+/// F6: logical core count that per-process CPU% is normalized against —
+/// sysinfo's detected CPU list (the same count its `cores × 100` cap uses),
+/// falling back to the OS parallelism limit, then to 1.
+fn logical_core_count(system: &System) -> usize {
+    let detected = system.cpus().len();
+    if detected > 0 {
+        detected
+    } else {
+        std::thread::available_parallelism()
+            .map(|n| n.get())
+            .unwrap_or(1)
     }
 }
 
@@ -260,129 +338,6 @@ impl Default for SysinfoProvider {
     fn default() -> Self {
         Self::new()
     }
-}
-
-/// Read the CPU package temperature from Linux sysfs `hwmon`.
-///
-/// Looks for a hwmon device whose `name` file indicates a CPU package sensor
-/// (`k10temp`, `coretemp`, `zenpower`, …). Within a matching device, sensors
-/// whose `temp*_label` identifies the package (`Tctl`, `Package`, `Tdie`) are
-/// preferred; otherwise the first plausible `temp*_input` is used. Returns
-/// [`TempReading::Unavailable`] when no such sensor exists or the platform
-/// is not Linux.
-#[cfg(target_os = "linux")]
-fn read_cpu_temp() -> TempReading {
-    const CPU_HWMON_NAMES: &[&str] = &["k10temp", "coretemp", "zenpower", "k8temp", "cpu_thermal"];
-
-    let Ok(entries) = fs::read_dir("/sys/class/hwmon") else {
-        return TempReading::Unavailable;
-    };
-
-    for entry in entries.flatten() {
-        let path = entry.path();
-        let name = fs::read_to_string(path.join("name"))
-            .map(|s| s.trim().to_ascii_lowercase())
-            .unwrap_or_default();
-        if !CPU_HWMON_NAMES.iter().any(|n| name.contains(n)) {
-            continue;
-        }
-        if let Some(celsius) = pick_cpu_temp(&path) {
-            return TempReading::Celsius(celsius);
-        }
-    }
-    TempReading::Unavailable
-}
-
-/// Preferred `temp*_label` substrings identifying the CPU package sensor.
-#[cfg(target_os = "linux")]
-const PREFERRED_TEMP_LABELS: &[&str] = &["tctl", "package", "tdie"];
-
-/// Pick the best temperature (°C) from a hwmon device directory.
-///
-/// Two passes: first any `temp*_input` whose sibling `temp*_label` contains
-/// `Tctl`/`Package`/`Tdie` (case-insensitive); then, as a fallback, the first
-/// `temp*_input` with a plausible positive value. Returns `None` when the
-/// directory holds no readable sensor.
-#[cfg(target_os = "linux")]
-fn pick_cpu_temp(dir: &std::path::Path) -> Option<f32> {
-    let Ok(sub) = fs::read_dir(dir) else {
-        return None;
-    };
-
-    // Collect every `temp*_input` together with its optional `temp*_label`.
-    // `readdir` order is not guaranteed, so sort by the `temp{N}` index for
-    // deterministic "first sensor" fallback semantics.
-    let mut sensors: Vec<(usize, std::path::PathBuf, Option<String>)> = Vec::new();
-    for sub_entry in sub.flatten() {
-        let file_name = sub_entry.file_name().to_string_lossy().into_owned();
-        if file_name.starts_with("temp") && file_name.ends_with("_input") {
-            let idx = file_name[4..file_name.len() - "_input".len()]
-                .parse::<usize>()
-                .unwrap_or(usize::MAX);
-            let label_name = file_name.replacen("_input", "_label", 1);
-            let label = fs::read_to_string(dir.join(label_name))
-                .map(|s| s.trim().to_ascii_lowercase())
-                .ok();
-            sensors.push((idx, sub_entry.path(), label));
-        }
-    }
-    sensors.sort_by_key(|(idx, _, _)| *idx);
-
-    // Pass 1: package-labeled sensors (Tctl / Package / Tdie).
-    for (_, input, label) in sensors.iter() {
-        let Some(label) = label else { continue };
-        if PREFERRED_TEMP_LABELS.iter().any(|p| label.contains(p)) {
-            if let Some(c) = read_temp_celsius(input) {
-                return Some(c);
-            }
-        }
-    }
-
-    // Pass 2: first plausible sensor, labeled or not.
-    sensors
-        .iter()
-        .find_map(|(_, input, _)| read_temp_celsius(input))
-}
-
-/// Parse a sysfs temperature file (millidegrees Celsius) into °C, if plausible.
-#[cfg(target_os = "linux")]
-fn read_temp_celsius(path: &std::path::Path) -> Option<f32> {
-    let raw = fs::read_to_string(path).ok()?;
-    let millideg: i64 = raw.trim().parse().ok()?;
-    if millideg > 0 {
-        Some(millideg as f32 / 1000.0)
-    } else {
-        None
-    }
-}
-
-/// Non-Linux platforms: no direct hwmon-style CPU temp source in scope for Phase 1.
-#[cfg(not(target_os = "linux"))]
-fn read_cpu_temp() -> TempReading {
-    TempReading::Unavailable
-}
-
-/// Rated max CPU frequency in kHz from sysfs `cpuinfo_max_freq` (max across
-/// CPUs) — v1's speed-arc denominator (`lscpu` "CPU max MHz").
-#[cfg(target_os = "linux")]
-fn read_rated_max_freq_khz() -> Option<u64> {
-    let entries = fs::read_dir("/sys/devices/system/cpu").ok()?;
-    let mut max_khz = 0;
-    for entry in entries.flatten() {
-        let path = entry.path().join("cpufreq").join("cpuinfo_max_freq");
-        if let Ok(text) = fs::read_to_string(&path) {
-            if let Ok(khz) = text.trim().parse::<u64>() {
-                max_khz = max_khz.max(khz);
-            }
-        }
-    }
-    (max_khz > 0).then_some(max_khz)
-}
-
-/// Non-Linux platforms: no sysfs cpufreq; callers use current frequencies.
-#[cfg(not(target_os = "linux"))]
-fn read_rated_max_freq_khz() -> Option<u64> {
-    None
 }
 
 /// Free space in bytes including reserved blocks (statvfs `f_bfree` ×

@@ -7,9 +7,11 @@ mod cadence;
 mod panels;
 mod poller;
 mod probes;
+mod sample_log;
 
 pub use cadence::UpdateCadence;
-pub use poller::TelemetryPoller;
+pub use poller::{PollCadences, TelemetryPoller, NET_LOG_CAPACITY};
+pub use sample_log::{SampleLog, SharedLog, Timed};
 
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -18,10 +20,6 @@ use eframe::egui;
 
 use crate::anim::HEADLESS_TICK_MS;
 use crate::{layout, theme, widgets};
-
-/// Live-mode animation repaint interval (~30fps): while any T20 primitive is
-/// still moving between polls, the UI re-arms itself so the motion advances.
-const ANIM_REPAINT: Duration = Duration::from_millis(33);
 
 /// Shared, thread-safe handle to a telemetry source.
 pub type ProviderHandle = Arc<Mutex<Box<dyn ott_core::TelemetryProvider>>>;
@@ -67,8 +65,6 @@ pub struct OverTheTopApp {
     process_detail: Option<widgets::process_detail::ProcessDetailState>,
     /// T27: network dotflow state (per-lane interpolators + column ring).
     network: widgets::network::NetworkState,
-    /// T27: live-mode network sampling cadence (v1 2s `bandwidthUpdateInterval`).
-    network_cadence: UpdateCadence,
     /// T29: partition list for the disk widget (providers filter + sort).
     disk_partitions: Vec<ott_core::PartitionInfo>,
     /// T29: live-mode disk sampling cadence (calm 5s; v1 loads once on mount).
@@ -101,26 +97,53 @@ pub struct OverTheTopApp {
 impl OverTheTopApp {
     /// Construct the app with the default provider: live `sysinfo` telemetry
     /// on a background poll thread, polling at the configured interval.
+    ///
+    /// O3: the user config loads **before** the provider is constructed, so
+    /// v1's cadences (process/temp intervals) and the interface preference
+    /// are wired into the provider itself.
     pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
-        Self::with_provider(
-            cc,
-            Arc::new(Mutex::new(Box::new(ott_core::SysinfoProvider::new()))),
-        )
+        let config = ott_core::Config::load_default();
+        let provider: ProviderHandle = Arc::new(Mutex::new(Box::new(
+            ott_core::SysinfoProvider::with_config(&config),
+        )));
+        Self::with_provider_config(cc, provider, config)
     }
 
     /// Construct the app with an explicit provider, spawning the live polling
-    /// thread (real telemetry mode). The poll interval comes from the loaded
-    /// user config (`~/.config/over-the-top/config.toml`, defaults if absent).
-    pub fn with_provider(cc: &eframe::CreationContext<'_>, provider: ProviderHandle) -> Self {
+    /// thread (real telemetry mode). The poll/network cadences come from the
+    /// given config (O3: loaded via `Config::load_default()` in
+    /// [`new`](Self::new)).
+    pub fn with_provider_config(
+        cc: &eframe::CreationContext<'_>,
+        provider: ProviderHandle,
+        config: ott_core::Config,
+    ) -> Self {
         theme::install(cc);
-        let config = ott_core::Config::load_default();
         let interval = poll_interval(&config);
+        let net_interval = network_bandwidth_interval(&config);
         // T34: boot-probe GPU availability BEFORE the poller thread can hold
         // the provider lock (v1 `gpuPresent()` semantics).
         let gpu_enabled = config.gpu_enabled && provider_gpu_available(&provider);
         let ctx = cc.egui_ctx.clone();
-        let poller = TelemetryPoller::spawn(provider.clone(), interval, ctx.clone());
-        let probes = probes::ProbeSource::spawn_live(ctx);
+        // F2: shared timestamped logs — the poller thread records every
+        // sample, the UI drains them, so history survives frame-less frames.
+        // O3: the CPU log capacity follows `history_samples` (one entry per
+        // dial segment), so a frozen-UI catch-up replays a full ring.
+        let cpu_log: SharedLog<ott_core::SystemSnapshot> =
+            Arc::new(Mutex::new(SampleLog::new(config.history_samples)));
+        let net_log: SharedLog<ott_core::NetworkSnapshot> =
+            Arc::new(Mutex::new(SampleLog::new(NET_LOG_CAPACITY)));
+        let poller = TelemetryPoller::spawn(
+            provider.clone(),
+            PollCadences {
+                cpu: interval,
+                net: net_interval,
+            },
+            ctx.clone(),
+            cpu_log,
+            net_log,
+        );
+        let probes = probes::ProbeSource::spawn_live(ctx, &config);
         let mut app = Self::assemble(provider, Some(poller), config, probes);
         app.gpu_enabled = gpu_enabled;
         app
@@ -137,14 +160,15 @@ impl OverTheTopApp {
     }
 
     /// Direct-mode construction with an explicit config (T34: the GPU-on
-    /// snapshot tests opt in via `gpu_enabled`).
+    /// snapshot tests opt in via `gpu_enabled`; O3: probe cadences/targets
+    /// and the history-ring size follow this config).
     pub fn with_direct_provider_config(
         cc: &eframe::CreationContext<'_>,
         provider: ProviderHandle,
         config: ott_core::Config,
     ) -> Self {
         theme::install(cc);
-        let probes = probes::ProbeSource::direct();
+        let probes = probes::ProbeSource::direct(&config);
         let mut app = Self::assemble(provider.clone(), None, config.clone(), probes);
         app.gpu_enabled = config.gpu_enabled && provider_gpu_available(&provider);
         app
@@ -155,7 +179,7 @@ impl OverTheTopApp {
     pub fn with_demo_provider(cc: &eframe::CreationContext<'_>, provider: ProviderHandle) -> Self {
         theme::install(cc);
         let config = ott_core::Config::load_default();
-        let probes = probes::ProbeSource::direct();
+        let probes = probes::ProbeSource::direct(&config);
         let mut app = Self::assemble(provider.clone(), None, config.clone(), probes);
         app.demo_repaint = Some(poll_interval(&config));
         // T34: demo honors the config GPU toggle against the mock provider.
@@ -171,8 +195,14 @@ impl OverTheTopApp {
         config: ott_core::Config,
         probes: probes::ProbeSource,
     ) -> Self {
+        // Bind before `config` moves into the struct below.
+        let history_samples = config.history_samples;
         Self {
-            net_status: widgets::net_status::NetStatusState::new(),
+            // O3: badge fades are tied to the configured probe cadences.
+            net_status: widgets::net_status::NetStatusState::with_intervals(
+                config.ping_interval_ms,
+                config.web_interval_ms,
+            ),
             probes,
             memory_cadence: UpdateCadence::new(memory_poll_interval(&config)),
             memory_snapshot: None,
@@ -181,9 +211,6 @@ impl OverTheTopApp {
             process_sort: ott_core::ProcessSort::default(),
             process_detail: None,
             network: widgets::network::NetworkState::new(),
-            network_cadence: UpdateCadence::new(Duration::from_millis(
-                widgets::network::POLL_INTERVAL_MS,
-            )),
             disk_partitions: Vec::new(),
             disk_cadence: UpdateCadence::new(Duration::from_millis(
                 widgets::disk::POLL_INTERVAL_MS,
@@ -198,8 +225,10 @@ impl OverTheTopApp {
             provider,
             poller,
             current: None,
-            cpu_history: widgets::cpu::CpuHistory::new(),
-            cpu_anims: widgets::cpu::CpuAnims::new(),
+            // O3: the history ring holds `history_samples` segments (default
+            // 100), with one T20 fade clock per segment.
+            cpu_history: widgets::cpu::CpuHistory::with_capacity(history_samples),
+            cpu_anims: widgets::cpu::CpuAnims::with_capacity(history_samples),
             anim_clock_ms: 0,
             demo_repaint: None,
         }
@@ -207,16 +236,36 @@ impl OverTheTopApp {
 
     /// Pull the snapshot for the frame being drawn, advancing the rolling
     /// histories **only when a genuinely new snapshot arrives** — never on
-    /// plain repaints. Live mode drains the poller channel and never blocks
-    /// on the provider mutex (T6 never-block contract); direct mode (tests,
-    /// `--demo`) samples synchronously.
+    /// plain repaints. Live mode drains the background poller's timestamped
+    /// logs (F2 catch-up) and never blocks on the provider mutex (T6
+    /// never-block contract); direct mode (tests, `--demo`) samples
+    /// synchronously.
     fn take_frame_snapshot(&mut self) -> ott_core::SystemSnapshot {
         let snapshot = if self.poller.is_some() {
-            let arrived = self.poller.as_mut().and_then(|poller| poller.poll_new());
+            // F2: drain every timestamped sample the poller recorded since the
+            // previous frame — history advances at the *sample* rate, not the
+            // frame rate. A throttled/frozen UI (unfocused, minimized, another
+            // desktop) catches up in order on wake: nothing is lost and the
+            // bounded logs guarantee no unbounded catch-up burst.
+            let cpu_samples = self
+                .poller
+                .as_ref()
+                .map_or_else(Vec::new, |poller| poller.drain_cpu());
+            let net_samples = self
+                .poller
+                .as_ref()
+                .map_or_else(Vec::new, |poller| poller.drain_net());
+            let mut arrived = None;
+            for timed in cpu_samples {
+                self.push_history_at(&timed.value, timed.at_ms);
+                arrived = Some(timed.value);
+            }
+            for timed in net_samples {
+                self.network.push(&timed.value, timed.at_ms);
+            }
             let snapshot = match arrived {
                 Some(snapshot) => {
                     self.current = Some(snapshot.clone());
-                    self.push_history(&snapshot);
                     snapshot
                 }
                 // No new telemetry: redraw the last snapshot (or a zeroed one
@@ -226,21 +275,16 @@ impl OverTheTopApp {
                     .clone()
                     .unwrap_or_else(ott_core::SystemSnapshot::zeroed),
             };
-            // T25: refresh the process list with a NON-BLOCKING lock — the
-            // poller thread may hold it; a busy UI thread must never wait.
-            if let Ok(mut provider) = self.provider.try_lock() {
-                self.process_groups = provider.sample_processes();
-            }
-            // T27: network at the calm v1 cadence (same never-block contract).
-            if self
-                .network_cadence
-                .due(self.started.elapsed().as_millis() as u64)
+            // T25/F7: process groups arrive from the poller thread — the 3s
+            // `sample_processes` refresh (~17ms) never runs on the UI thread.
+            // Swap in the newest generation when one landed: a move, never a
+            // deep clone, and never a provider-mutex wait.
+            if let Some(groups) = self
+                .poller
+                .as_ref()
+                .and_then(TelemetryPoller::drain_processes)
             {
-                if let Ok(mut provider) = self.provider.try_lock() {
-                    if let Some(net) = provider.sample_network() {
-                        self.network.push(&net, self.anim_now_ms());
-                    }
-                }
+                self.process_groups = groups;
             }
             // T29: partitions on the same calm cadence + never-block contract.
             if self
@@ -298,14 +342,20 @@ impl OverTheTopApp {
     /// repaints); outside live mode the frozen virtual animation clock
     /// advances here.
     fn push_history(&mut self, snapshot: &ott_core::SystemSnapshot) {
-        let write_slot = self.cpu_history.next_slot();
-        self.cpu_history
-            .push(snapshot.cpu.overall, snapshot.cpu.temp);
-        self.cpu_anims
-            .on_push(write_slot, &snapshot.cpu, self.anim_now_ms());
+        self.push_history_at(snapshot, self.anim_now_ms());
         if self.poller.is_none() {
             self.anim_clock_ms += HEADLESS_TICK_MS;
         }
+    }
+
+    /// Push one snapshot into the history ring + T20 motion state at an
+    /// explicit animation timestamp — the F2 catch-up drain replays each
+    /// buffered sample at its own recorded `at_ms`.
+    fn push_history_at(&mut self, snapshot: &ott_core::SystemSnapshot, now_ms: u64) {
+        let write_slot = self.cpu_history.next_slot();
+        self.cpu_history
+            .push(snapshot.cpu.overall, snapshot.cpu.temp);
+        self.cpu_anims.on_push(write_slot, &snapshot.cpu, now_ms);
     }
 
     /// T20 animation clock for this frame: the wall clock in live mode, the
@@ -335,17 +385,39 @@ impl OverTheTopApp {
     }
 
     /// Samples buffered in the CPU history ring. Test seam: SPEC §6.2
-    /// snapshot tests step the app until the ring holds the full 60-sample
-    /// pre-seed run.
+    /// snapshot tests step the app until the ring holds the full
+    /// `history_samples`-sample pre-seed run (O3 default: 100).
     pub fn cpu_history_len(&self) -> usize {
         self.cpu_history.sample_count()
     }
+
+    /// F7: the delay until the next frame that can change the rendered
+    /// output — the fastest moving source wins (dial ease → speed walk →
+    /// fades, plus the badges' fade clocks), snapped to an event landing
+    /// sooner. `None` when nothing moves: the app sleeps until the poller's
+    /// `request_repaint` lands the next sample (F1 measured the old fixed
+    /// 33ms re-arm at 100% duty, 30–44 Hz forever).
+    fn repaint_delay_ms(&self, now_ms: u64) -> Option<u64> {
+        let cpu = self.cpu_anims.repaint_step_ms(now_ms);
+        let net = self.net_status.repaint_step_ms(now_ms);
+        match (cpu, net) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (some, none) => some.or(none),
+        }
+    }
 }
 
-/// Poll interval from config, clamped to ≥1ms (a 0ms interval would turn
-/// the poll thread into a busy loop).
+/// Poll interval from config: O3 clamps to the [`ott_core::MIN_POLL_INTERVAL_MS`]
+/// floor (a sub-500ms value would burn CPU for no visible gain, and a 0ms
+/// value would turn the poll thread into a busy loop).
 fn poll_interval(config: &ott_core::Config) -> Duration {
-    Duration::from_millis(config.poll_interval_ms.max(1))
+    Duration::from_millis(config.effective_poll_interval_ms())
+}
+
+/// O3: network throughput poll interval from config (v1 2s default),
+/// clamped to ≥1ms (a 0ms value would sample network on every CPU poll).
+fn network_bandwidth_interval(config: &ott_core::Config) -> Duration {
+    Duration::from_millis(config.network_bandwidth_interval_ms.max(1))
 }
 
 /// T19: memory refresh interval from config, clamped to ≥1ms (a 0ms value
@@ -385,10 +457,15 @@ impl eframe::App for OverTheTopApp {
         let layout = layout::Layout::compute_with_options(screen_rect.size(), options);
         let snapshot = self.take_frame_snapshot();
         let now_ms = self.anim_now_ms();
-        // T20: live mode keeps repainting while any dial primitive is still
-        // moving between polls.
-        if self.poller.is_some() && self.cpu_anims.animating(now_ms) {
-            ui.ctx().request_repaint_after(ANIM_REPAINT);
+        // T20/F7: live mode re-arms only while something can still change —
+        // the dial's motion tiers and the badges' fade clocks, snapped to the
+        // next event. When nothing moves there is no re-arm: the poller's
+        // `request_repaint` wakes the app on the next sample.
+        if self.poller.is_some() {
+            if let Some(delay) = self.repaint_delay_ms(now_ms) {
+                ui.ctx()
+                    .request_repaint_after(Duration::from_millis(delay.max(1)));
+            }
         }
         self.paint_panels(ui, &layout.rects, &snapshot, now_ms);
 
@@ -397,5 +474,7 @@ impl eframe::App for OverTheTopApp {
     }
 }
 
+#[cfg(test)]
+mod f7_tests;
 #[cfg(test)]
 mod tests;

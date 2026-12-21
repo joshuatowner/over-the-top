@@ -14,8 +14,8 @@ pub use cores::{
     core_wedges, CoreWedge, CORE_FRAME_STROKE, CORE_INNER_FRACTION, CORE_OUTER_FRACTION,
 };
 pub use history::{
-    compass_ticks, history_bars, history_guide_circles, CompassTick, HistoryBar, COMPASS_TICKS,
-    FADE_KEEP, HISTORY_INNER_FRACTION, HISTORY_OUTER_FRACTION,
+    compass_ticks, fade_keep, history_bars, history_guide_circles, CompassTick, HistoryBar,
+    COMPASS_TICKS, HISTORY_INNER_FRACTION, HISTORY_OUTER_FRACTION,
 };
 pub use readout::{center_readout, CenterReadout};
 pub use speed::{
@@ -31,18 +31,29 @@ pub use temp::{
 use eframe::egui::{self, Painter, Pos2, Rect, Vec2};
 use ott_core::{RingBuffer, TempReading};
 
-use crate::anim::{EaseValue, FadeOut, LinearInterpolator};
+use crate::anim::{
+    EaseValue, FadeOut, LinearInterpolator, EASE_REPAINT_MS, FADE_REPAINT_MS, WALK_REPAINT_MS,
+};
 
 use self::cores::{clamp_usage, paint_core_annulus};
-use self::history::{paint_history_ring, HIST_FADE_OFFSET};
+use self::history::{hist_fade_offset, paint_history_ring};
 use self::readout::paint_readout;
 use self::speed::{paint_speed_arc, paint_speed_label};
 use self::temp::{paint_temp_orbit, TEMP_FADE_OFFSET};
 
-/// Number of samples retained in the history ring (and history bars, §5.1).
-pub const HISTORY_SAMPLES: usize = 60;
 /// Dots in the temp orbit (one per sample; the oldest is replaced).
 pub const TEMP_SLOTS: usize = 12;
+/// O4: visual floor for the per-core ease tier — a retarget whose total move
+/// is below this (1% of the 0.0..=1.0 usage scale) shifts a wedge fill by
+/// ≤ ~0.45px even on the ultrawide dial (the `0.4r → 0.6r` band), i.e. the
+/// motion stays inside the anti-aliased edge: its 33ms frames would render
+/// identical pixels (stable-core dirty gating).
+const EASE_VISUAL_DELTA: f32 = 0.01;
+/// O4: the speed arc quantizes its tick boundary to [`SPEED_SEGMENTS`] steps
+/// (76 ticks over the 270° sweep); a walk that moves the boundary by less
+/// than one step produces no perceivable sweep, so the 66ms walk tier is not
+/// armed below it (sub-tick dirty gating).
+const SPEED_TICK_FRACTION: f32 = 1.0 / SPEED_SEGMENTS as f32;
 /// v1 dial canvas: `viewBox 0 0 300 300` with `r = 145` (`cpu/graph/index.tsx`).
 const VIEWBOX: f32 = 300.0;
 pub(super) const VIEWBOX_RADIUS: f32 = 145.0;
@@ -57,12 +68,16 @@ pub(super) fn radial(center: Pos2, angle: f32, radius: f32) -> Pos2 {
 }
 
 /// Rolling CPU usage + temperature history for the dial widget: lives
-/// outside the draw path so history persists across frames.
+/// outside the draw path so history persists across frames. The sample ring
+/// holds `num_slots` samples (v1 `historyNumSegments: 100`; config
+/// `history_samples`), one per history-bar segment.
 #[derive(Debug, Clone)]
 pub struct CpuHistory {
     samples: RingBuffer<f32>,
     /// Per-sample temps for the orbit (newest replaces the oldest).
     temps: RingBuffer<Option<f32>>,
+    /// History-ring capacity = number of dial history segments (O3).
+    num_slots: usize,
     /// Total samples pushed since creation — the v1 write-head counter
     /// (`bars.tsx` `currentIndex`): slot 0 at 3 o'clock, the head advancing
     /// clockwise one slot per sample.
@@ -76,13 +91,26 @@ impl Default for CpuHistory {
 }
 
 impl CpuHistory {
-    /// Create an empty history.
+    /// Create an empty history at the default segment count (O3: v1's 100).
     pub fn new() -> Self {
+        Self::with_capacity(ott_core::DEFAULT_HISTORY_SAMPLES)
+    }
+
+    /// Create an empty history with `num_slots` ring segments (config
+    /// `history_samples`; clamped to ≥1 so the ring never degenerates).
+    pub fn with_capacity(num_slots: usize) -> Self {
+        let num_slots = num_slots.max(1);
         Self {
-            samples: RingBuffer::with_capacity(HISTORY_SAMPLES),
+            samples: RingBuffer::with_capacity(num_slots),
             temps: RingBuffer::with_capacity(TEMP_SLOTS),
+            num_slots,
             push_count: 0,
         }
+    }
+
+    /// History-ring capacity: one segment per sample (O3).
+    pub fn num_slots(&self) -> usize {
+        self.num_slots
     }
 
     /// Push a new 0.0..=1.0 CPU sample and its temp reading.
@@ -93,9 +121,9 @@ impl CpuHistory {
     }
 
     /// Slot the **next** pushed sample will occupy (v1 `currentIndex` after
-    /// the advance), wrapping at [`HISTORY_SAMPLES`].
+    /// the advance), wrapping at the ring capacity.
     pub fn next_slot(&self) -> usize {
-        (self.push_count % HISTORY_SAMPLES as u64) as usize
+        (self.push_count % self.num_slots as u64) as usize
     }
 
     /// Fixed angular slot the **newest** buffered sample occupies — one slot
@@ -103,7 +131,7 @@ impl CpuHistory {
     pub fn newest_slot(&self) -> usize {
         self.push_count
             .checked_sub(1)
-            .map(|p| (p % HISTORY_SAMPLES as u64) as usize)
+            .map(|p| (p % self.num_slots as u64) as usize)
             .unwrap_or(0)
     }
 
@@ -128,7 +156,8 @@ impl CpuHistory {
         self.samples.len()
     }
 
-    /// Chronological samples (oldest → newest). Copies out; cheap (≤60 f32).
+    /// Chronological samples (oldest → newest). Copies out; cheap (≤ ring
+    /// capacity f32s).
     pub fn samples(&self) -> Vec<f32> {
         self.samples.iter().copied().collect()
     }
@@ -145,7 +174,8 @@ impl CpuHistory {
 /// time via the caller's `now_ms`.
 #[derive(Debug, Clone)]
 pub struct CpuAnims {
-    /// v1 `CpuSpeedGraph.speedLinear`: lagged linear speed interpolation.
+    /// v1 `CpuSpeedGraph.speedLinear`: lagged speed interpolation; the walk
+    /// spans the recorded sample gap (= `poll_interval_ms` live; F3).
     speed: LinearInterpolator,
     /// One 250ms ease per core wedge (grows with the core count).
     cores: Vec<EaseValue>,
@@ -153,6 +183,10 @@ pub struct CpuAnims {
     hist_fades: Vec<FadeOut>,
     /// One 5s fade clock per temp-orbit slot (v1 `newFades[]`).
     temp_fades: Vec<FadeOut>,
+    /// O4: rated max frequency of the newest sample — the denominator that
+    /// converts the speed walk's GHz delta into the arc's fraction space for
+    /// the sub-tick dirty gate ([`speed_walk_is_visible`](Self::speed_walk_is_visible)).
+    max_freq_ghz: Option<f32>,
 }
 
 impl Default for CpuAnims {
@@ -162,13 +196,21 @@ impl Default for CpuAnims {
 }
 
 impl CpuAnims {
-    /// A fresh animation state: nothing interpolated, no cores, no fades.
+    /// A fresh animation state at the default segment count: nothing
+    /// interpolated, no cores, no fades.
     pub fn new() -> Self {
+        Self::with_capacity(ott_core::DEFAULT_HISTORY_SAMPLES)
+    }
+
+    /// A fresh animation state sized to a `num_slots` history ring (O3: one
+    /// fade clock per history-bar segment, matching [`CpuHistory`]).
+    pub fn with_capacity(num_slots: usize) -> Self {
         Self {
             speed: LinearInterpolator::new(),
             cores: Vec::new(),
-            hist_fades: vec![FadeOut::new(); HISTORY_SAMPLES],
+            hist_fades: vec![FadeOut::new(); num_slots.max(1)],
             temp_fades: vec![FadeOut::new(); TEMP_SLOTS],
+            max_freq_ghz: None,
         }
     }
 
@@ -177,17 +219,20 @@ impl CpuAnims {
     /// fade clocks (v1 `updateUsage`).
     pub fn on_push(&mut self, write_slot: usize, cpu: &ott_core::CpuSnapshot, now_ms: u64) {
         // v1 interpolates the raw speed; unknown frequencies keep the last
-        // interpolation state instead of poisoning the walk.
+        // interpolation state instead of poisoning the walk. O4: the rated
+        // max tracks every push (the walk gate's fraction-space denominator).
         if let Some(avg) = cpu.avg_freq_ghz.filter(|v| v.is_finite()) {
             self.speed.update(avg, now_ms);
         }
+        self.max_freq_ghz = cpu.max_freq_ghz;
         self.cores.resize(cpu.per_core.len(), EaseValue::new());
         for (ease, &usage) in self.cores.iter_mut().zip(cpu.per_core.iter()) {
             ease.retarget(clamp_usage(usage), now_ms);
         }
-        let slot = write_slot % HISTORY_SAMPLES;
+        let num_slots = self.hist_fades.len();
+        let slot = write_slot % num_slots;
         self.hist_fades[slot].reset();
-        self.hist_fades[(slot + HIST_FADE_OFFSET) % HISTORY_SAMPLES].start(now_ms);
+        self.hist_fades[(slot + hist_fade_offset(num_slots)) % num_slots].start(now_ms);
         let tslot = write_slot % TEMP_SLOTS;
         self.temp_fades[tslot].reset();
         self.temp_fades[(tslot + TEMP_FADE_OFFSET) % TEMP_SLOTS].start(now_ms);
@@ -207,13 +252,103 @@ impl CpuAnims {
             .collect()
     }
 
-    /// `true` while any primitive is still moving at `now_ms` — gates the
-    /// live-mode repaint scheduling so the motion advances between polls.
+    /// `true` while any primitive is still moving at `now_ms` — the coarse
+    /// "something can change" predicate (O4: the repaint scheduler layers
+    /// visual-delta dirty gating on top of it, so sub-threshold moves here
+    /// schedule no frames).
     pub fn animating(&self, now_ms: u64) -> bool {
         !self.speed.is_settled(now_ms)
             || self.cores.iter().any(|ease| !ease.is_settled(now_ms))
             || self.hist_fades.iter().any(|f| f.is_active(now_ms))
             || self.temp_fades.iter().any(|f| f.is_active(now_ms))
+    }
+
+    /// O4: `true` while this ease's transition is unsettled **and** wide
+    /// enough to be visible — a sub-[`EASE_VISUAL_DELTA`] move stays inside
+    /// the wedge fill's anti-aliased edge at any dial size, so frames for
+    /// it would render identical pixels (stable cores retarget to δ=0 eases
+    /// on every sample; F7 armed the 33ms tier for all of them).
+    fn ease_is_visible(&self, ease: &EaseValue, now_ms: u64) -> bool {
+        !ease.is_settled(now_ms) && ease.delta().abs() >= EASE_VISUAL_DELTA
+    }
+
+    /// O4: fraction-space magnitude of the newest speed walk — the arc
+    /// renders `avg/max` as a fraction, so the walk's visual size is its GHz
+    /// delta over the rated max. An unknown/invalid max stays conservative
+    /// (infinite → the walk tier arms, F7 behavior).
+    fn walk_fraction_delta(&self) -> f32 {
+        match self.max_freq_ghz {
+            Some(max) if max.is_finite() && max > 0.0 => (self.speed.delta() / max).abs(),
+            _ => f32::INFINITY,
+        }
+    }
+
+    /// O4: `true` while the speed walk is moving **and** wide enough to cross
+    /// at least one speed tick — below one [`SPEED_TICK_FRACTION`] step the
+    /// boundary sweep is under the arc's own 76-tick quantization (no
+    /// perceivable motion), so it schedules no walk-tier frames.
+    fn speed_walk_is_visible(&self, now_ms: u64) -> bool {
+        self.speed.is_walking(now_ms) && self.walk_fraction_delta() >= SPEED_TICK_FRACTION
+    }
+
+    /// F7/O4: the earliest instant any primitive still changes the rendered
+    /// frame — the visible speed-walk completion, the last visible core-ease
+    /// end, or the last fade end. `None` when everything is settled or below
+    /// the visual delta floor (no repaint needed).
+    pub fn next_event_ms(&self, now_ms: u64) -> Option<u64> {
+        let mut next: Option<u64> = None;
+        let mut earliest = |t: u64| next = Some(next.map_or(t, |n| n.min(t)));
+        if self.speed_walk_is_visible(now_ms) {
+            if let Some(end) = self.speed.settles_at() {
+                earliest(end);
+            }
+        }
+        for ease in &self.cores {
+            if self.ease_is_visible(ease, now_ms) {
+                earliest(ease.ends_at_ms());
+            }
+        }
+        for fade in self.hist_fades.iter().chain(self.temp_fades.iter()) {
+            if fade.is_active(now_ms) {
+                if let Some(end) = fade.ends_at_ms() {
+                    earliest(end);
+                }
+            }
+        }
+        next
+    }
+
+    /// F7/O4: the live-mode repaint delay for this frame — the fastest moving
+    /// tier wins ([`EASE_REPAINT_MS`] visible core ease → [`WALK_REPAINT_MS`]
+    /// visible speed walk → [`FADE_REPAINT_MS`] fades), snapped to an event
+    /// landing sooner so final states render exactly on time. O4 dirty-gates
+    /// sub-visual moves (stable cores, sub-tick walks), so a calm 600ms
+    /// cadence collapses to arrival + fade-tier frames instead of re-arming
+    /// the full tier stack on every sample. `None` when nothing visibly
+    /// moves: the app sleeps until the poller's `request_repaint` lands the
+    /// next sample (F1 measured the old fixed 33ms re-arm at 100% duty).
+    pub fn repaint_step_ms(&self, now_ms: u64) -> Option<u64> {
+        let ease_active = self
+            .cores
+            .iter()
+            .any(|ease| self.ease_is_visible(ease, now_ms));
+        let walk_active = self.speed_walk_is_visible(now_ms);
+        let fade_active = self
+            .hist_fades
+            .iter()
+            .chain(self.temp_fades.iter())
+            .any(|fade| fade.is_active(now_ms));
+        let tier = if ease_active {
+            EASE_REPAINT_MS
+        } else if walk_active {
+            WALK_REPAINT_MS
+        } else if fade_active {
+            FADE_REPAINT_MS
+        } else {
+            return None;
+        };
+        let event = self.next_event_ms(now_ms)?;
+        Some(event.saturating_sub(now_ms).clamp(1, tier))
     }
 }
 
@@ -323,71 +458,6 @@ fn dial_geometry(rect: Rect) -> DialGeometry {
 }
 
 #[cfg(test)]
-mod testutil {
-    use crate::anim::{FadeOut, HEADLESS_TICK_MS};
-
-    use super::CpuAnims;
-
-    /// Fade-clock array with nothing flagged (every slot fully visible).
-    pub(super) fn no_fades(n: usize) -> Vec<FadeOut> {
-        vec![FadeOut::new(); n]
-    }
-
-    /// Drive `anims` with `pushes` synthetic samples on the deterministic
-    /// headless tick (ms per push), returning the clock value after the run.
-    pub(super) fn push_preseeded(anims: &mut CpuAnims, pushes: usize) -> u64 {
-        let zeroed = ott_core::SystemSnapshot::zeroed().cpu;
-        for p in 0..pushes {
-            anims.on_push(p, &zeroed, p as u64 * HEADLESS_TICK_MS);
-        }
-        pushes as u64 * HEADLESS_TICK_MS
-    }
-}
-
+mod tests;
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn history_pushes_and_keeps_order() {
-        let mut h = CpuHistory::new();
-        h.push(0.1, TempReading::Celsius(55.0));
-        h.push(0.9, TempReading::Unavailable);
-        assert_eq!(h.samples().len(), 2);
-        assert!((h.samples()[0] - 0.1).abs() < f32::EPSILON);
-        assert!((h.samples()[1] - 0.9).abs() < f32::EPSILON);
-        // Per-sample temps ride along for the T12 temp orbit.
-        assert_eq!(h.temps(), vec![Some(55.0), None]);
-    }
-
-    #[test]
-    fn history_clamps_values() {
-        let mut h = CpuHistory::new();
-        h.push(1.5, TempReading::Unavailable);
-        h.push(-0.2, TempReading::Unavailable);
-        assert!((h.samples()[0] - 1.0).abs() < f32::EPSILON);
-        assert!((h.samples()[1] - 0.0).abs() < f32::EPSILON);
-    }
-
-    #[test]
-    fn history_caps_at_sixty_samples() {
-        let mut h = CpuHistory::new();
-        for i in 0..100 {
-            h.push(i as f32 / 100.0, TempReading::Unavailable);
-        }
-        assert_eq!(h.samples().len(), HISTORY_SAMPLES);
-        // Oldest retained sample is the 41st push.
-        assert!((h.samples()[0] - 0.40).abs() < f32::EPSILON);
-    }
-
-    #[test]
-    fn dial_geometry_applies_the_content_inset() {
-        // 300×300 widget rect → 280×276 content box (§4.2 inset) → the v1
-        // r=145/300 viewBox ratio scaled to the content side.
-        let rect = Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(300.0, 300.0));
-        let dial = dial_geometry(rect);
-        assert!((dial.center.x - 150.0).abs() < 1e-4);
-        assert!((dial.center.y - 150.0).abs() < 1e-4);
-        assert!((dial.radius - 145.0 * 276.0 / 300.0).abs() < 1e-3);
-    }
-}
+mod testutil;

@@ -137,9 +137,9 @@ mod tests {
     use ott_core::TempReading;
 
     use crate::anim::{FADE_DURATION_MS, HEADLESS_TICK_MS};
-    use crate::widgets::cpu::history::HIST_FADE_OFFSET;
+    use crate::widgets::cpu::history::hist_fade_offset;
     use crate::widgets::cpu::testutil::{no_fades, push_preseeded};
-    use crate::widgets::cpu::{CpuAnims, CpuHistory, HISTORY_SAMPLES};
+    use crate::widgets::cpu::{CpuAnims, CpuHistory};
 
     use super::*;
 
@@ -326,8 +326,10 @@ mod tests {
         assert!((anims.temp_fades[9].alpha_at(500 + 2_500) - 0.5).abs() < 1e-6);
         assert_eq!(anims.temp_fades[9].alpha_at(500 + FADE_DURATION_MS), 0.0);
         assert!(!anims.temp_fades[9].is_active(500 + FADE_DURATION_MS));
-        // The history ring keeps its own, longer flag distance.
-        assert!(anims.hist_fades[(3 + HIST_FADE_OFFSET) % HISTORY_SAMPLES].is_active(500));
+        // The history ring keeps its own, longer flag distance (O3: a
+        // quarter of the 100-slot ring = 25 slots).
+        let ring = ott_core::DEFAULT_HISTORY_SAMPLES;
+        assert!(anims.hist_fades[(3 + hist_fade_offset(ring)) % ring].is_active(500));
     }
 
     #[test]
@@ -336,8 +338,15 @@ mod tests {
         // stay partially visible at render time — v1's "half an orbit of
         // dots, then fade" look — while the newest half-orbit paints at
         // full opacity and nothing floors at a ghost alpha.
+        // O3: the history ring grew to 100 samples, which is NOT a whole
+        // number of 12-slot orbits (100 % 12 = 4) — the write head would
+        // land mid-orbit and the fade phase would drift relative to this
+        // test's fixed `newest_slot`. Push 108 samples (9 whole orbits)
+        // instead: the head lands back on slot 11 exactly like the
+        // 60-sample era, so the age→slot mapping and the (age − 5)-tick
+        // fade formula below stay identical.
         let mut anims = CpuAnims::new();
-        let now = push_preseeded(&mut anims, HISTORY_SAMPLES);
+        let now = push_preseeded(&mut anims, 108);
         let temps: Vec<Option<f32>> = (0..TEMP_SLOTS).map(|i| Some(50.0 + i as f32)).collect();
         let dots = temp_dots(133.4, &temps, TEMP_SLOTS - 1, &anims.temp_fades, now);
         assert_eq!(dots.len(), TEMP_SLOTS);
@@ -365,7 +374,7 @@ mod tests {
         // SPEC §6.2: the pre-seeded tail exercises both dot tiers — white
         // dots (<80°C) and white→red gradient dots (80–100°C) in one orbit.
         use ott_core::TelemetryProvider as _;
-        let mut mock = ott_core::MockTelemetryProvider::preseeded_60();
+        let mut mock = ott_core::MockTelemetryProvider::preseeded();
         let mut history = CpuHistory::new();
         for _ in 0..ott_core::mock_provider::PRESEED_SAMPLES {
             let snapshot = mock.sample();

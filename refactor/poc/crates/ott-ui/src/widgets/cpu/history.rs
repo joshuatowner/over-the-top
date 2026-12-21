@@ -1,7 +1,8 @@
-//! Outer history ring (SPEC §5.1 / v1 `CpuHistoryGraph` + `bars.tsx`): 60
-//! usage-scaled radial bars on v1's fixed angular slots (rotating write head,
-//! T17) over a 72-tick compass backdrop with concentric guide circles, faded
-//! by the T20 per-slot 5s clocks.
+//! Outer history ring (SPEC §5.1 / v1 `CpuHistoryGraph` + `bars.tsx`):
+//! usage-scaled radial bars — one per history-ring segment (O3: v1
+//! `historyNumSegments: 100`) — on v1's fixed angular slots (rotating write
+//! head, T17) over a 72-tick compass backdrop with concentric guide circles,
+//! faded by the T20 per-slot 5s clocks.
 
 use eframe::egui::epaint::{PathShape, PathStroke};
 use eframe::egui::{Color32, Pos2, Stroke};
@@ -9,16 +10,20 @@ use eframe::egui::{Color32, Pos2, Stroke};
 use crate::anim::FadeOut;
 use crate::theme;
 
-use super::{radial, SlotRing, HISTORY_SAMPLES};
+use super::{radial, SlotRing};
 
 /// Radial graduation ticks behind the history ring (every 5°, §5.1).
 pub const COMPASS_TICKS: usize = 72;
-/// History samples kept at full opacity; older bars fade out (§5.1: bars
-/// older than the most recent 45 samples fade to transparent).
-pub const FADE_KEEP: usize = 45;
+/// History samples kept at full opacity for a `num_slots` ring: the newest
+/// three quarters (v1 fades the oldest quarter of the ring).
+pub fn fade_keep(num_slots: usize) -> usize {
+    num_slots - num_slots / 4
+}
 /// v1 `bars.tsx` `beginFadeIndex = numBars·0.25 + currentIndex`: the slot
 /// starting its 5s fade sits a quarter ring ahead of the write head.
-pub(super) const HIST_FADE_OFFSET: usize = HISTORY_SAMPLES - FADE_KEEP;
+pub(super) fn hist_fade_offset(num_slots: usize) -> usize {
+    num_slots / 4
+}
 /// History-ring band as fractions of the dial radius (`0.8r → r`, §5.1).
 pub const HISTORY_INNER_FRACTION: f32 = 0.8;
 pub const HISTORY_OUTER_FRACTION: f32 = 1.0;
@@ -55,6 +60,7 @@ pub struct HistoryBar {
 /// v1's fixed angular slots: `newest_slot` holds the newest sample and older
 /// ones trail counter-clockwise; alpha comes from the per-slot 5s fade
 /// clocks, which hold at 0 (`forwards`) until the head rewrites the slot.
+/// The ring's segment count is `fades.len()` (one fade clock per segment).
 pub fn history_bars(
     r: f32,
     samples: &[f32],
@@ -62,17 +68,18 @@ pub fn history_bars(
     fades: &[FadeOut],
     now_ms: u64,
 ) -> Vec<HistoryBar> {
+    let num_slots = fades.len().max(1);
     let inset = history_bar_inset(r);
     let inner = HISTORY_INNER_FRACTION * r + inset;
     let outer = HISTORY_OUTER_FRACTION * r - inset;
     let band = outer - inner;
-    let seg = std::f32::consts::TAU / HISTORY_SAMPLES as f32;
+    let seg = std::f32::consts::TAU / num_slots as f32;
     let n = samples.len();
     (0..n)
         .map(|i| {
             let age = n - 1 - i;
             let slot =
-                (newest_slot as isize - age as isize).rem_euclid(HISTORY_SAMPLES as isize) as usize;
+                (newest_slot as isize - age as isize).rem_euclid(num_slots as isize) as usize;
             let usage = samples[i].clamp(0.0, 1.0);
             HistoryBar {
                 slot,
@@ -210,36 +217,32 @@ mod tests {
 
     use super::*;
 
+    /// O3: the ring holds v1's 100 segments — 100 bars on 2π/100 slots.
     #[test]
-    fn history_bars_are_sixty_sectors_on_the_inset_band() {
+    fn history_bars_are_one_hundred_sectors_on_the_inset_band() {
+        let ring = ott_core::DEFAULT_HISTORY_SAMPLES;
         let r = 100.0;
         // T17: v1 `bars.tsx` insets the bars 3 viewBox units from BOTH band
         // edges, scaled with the dial (r/145).
         let inset = history_bar_inset(r);
         assert!((inset - 3.0 * r / 145.0).abs() < 1e-6);
 
-        // 60 pushes: head wraps to slot 0, newest sample (push 59) at slot 59.
-        let samples = vec![0.5; HISTORY_SAMPLES];
-        let bars = history_bars(
-            r,
-            &samples,
-            HISTORY_SAMPLES - 1,
-            &no_fades(HISTORY_SAMPLES),
-            0,
-        );
-        assert_eq!(bars.len(), HISTORY_SAMPLES);
+        // 100 pushes: head wraps to slot 0, newest sample (push 99) at slot 99.
+        let samples = vec![0.5; ring];
+        let bars = history_bars(r, &samples, ring - 1, &no_fades(ring), 0);
+        assert_eq!(bars.len(), ring);
 
         let inner = 0.8 * r + inset;
         let outer = r - inset;
-        let seg = std::f32::consts::TAU / HISTORY_SAMPLES as f32;
+        let seg = std::f32::consts::TAU / ring as f32;
         for (i, bar) in bars.iter().enumerate() {
-            // Fixed angular slots (v1 getStartAngle/getEndAngle): with 60
+            // Fixed angular slots (v1 getStartAngle/getEndAngle): with 100
             // pushes, push i landed on slot i — the oldest sample trails to
-            // slot 0 (3 o'clock), the newest sits on slot 59.
+            // slot 0 (3 o'clock), the newest sits on slot 99.
             assert_eq!(bar.slot, i);
             assert!((bar.start - (seg * bar.slot as f32 + BAR_ANGLE_PADDING)).abs() < 1e-4);
             assert!((bar.end - (seg * (bar.slot as f32 + 1.0) - BAR_ANGLE_PADDING)).abs() < 1e-4);
-            // Each sector spans 2π/60 minus the 0.005 rad padding per side.
+            // Each sector spans 2π/100 minus the 0.005 rad padding per side.
             let span = bar.end - bar.start;
             assert!((span - (seg - 2.0 * BAR_ANGLE_PADDING)).abs() < 1e-4);
             // Inset band on BOTH edges: inner never touches the 0.8r
@@ -253,29 +256,30 @@ mod tests {
         // Full usage reaches exactly the inset outer edge (r − inset).
         let full = history_bars(r, &[1.0], 0, &no_fades(1), 0);
         assert!((full[0].fill_outer - outer).abs() < 1e-4);
-        // …and the newest bar's mid-angle sits on slot 59 (just above 3
+        // …and the newest bar's mid-angle sits on slot 99 (just above 3
         // o'clock, one slot counter-clockwise of the head at slot 0).
         let newest = bars.last().unwrap();
         let mid = (newest.start + newest.end) * 0.5;
-        assert!((mid - seg * (HISTORY_SAMPLES as f32 - 0.5)).abs() < 1e-4);
+        assert!((mid - seg * (ring as f32 - 0.5)).abs() < 1e-4);
     }
 
     #[test]
     fn write_head_advances_clockwise_and_overwrites_in_order() {
         // T17 / v1 bars.tsx: the head starts at slot 0 (3 o'clock), writes
         // one slot per sample, and wraps; CpuHistory reproduces the exact
-        // advance/overwrite order.
+        // advance/overwrite order. O3: the ring wraps at 100 segments.
+        let ring = ott_core::DEFAULT_HISTORY_SAMPLES as u64;
         let mut h = CpuHistory::new();
         assert_eq!(h.next_slot(), 0); // head starts at 3 o'clock
         assert_eq!(h.newest_slot(), 0); // degenerate until the first push
-        for k in 1..=(2 * HISTORY_SAMPLES as u64 + 5) {
+        for k in 1..=(2 * ring + 5) {
             h.push(k as f32 / 200.0, TempReading::Unavailable);
             // The head advances clockwise one slot per sample and wraps.
-            assert_eq!(h.next_slot(), (k % HISTORY_SAMPLES as u64) as usize);
-            assert_eq!(h.newest_slot(), ((k - 1) % HISTORY_SAMPLES as u64) as usize);
+            assert_eq!(h.next_slot(), (k % ring) as usize);
+            assert_eq!(h.newest_slot(), ((k - 1) % ring) as usize);
         }
-        // After 125 pushes the head is at slot 5; the newest sample occupies
-        // slot 124 % 60 = 4, one slot behind the head (v1 writes
+        // After 205 pushes the head is at slot 5; the newest sample occupies
+        // slot 204 % 100 = 4, one slot behind the head (v1 writes
         // barValues[currentIndex] BEFORE advancing).
         assert_eq!(h.next_slot(), 5);
         assert_eq!(h.newest_slot(), 4);
@@ -283,26 +287,27 @@ mod tests {
         // Full ring: every buffered sample owns a distinct fixed slot, and
         // consecutive ages trail counter-clockwise (slot decrements by one,
         // wrapping) — the overwrite order that lets the head re-enter slot s
-        // exactly 60 pushes after it last wrote there.
+        // exactly 100 pushes after it last wrote there.
         let samples = h.samples();
-        assert_eq!(samples.len(), HISTORY_SAMPLES);
+        assert_eq!(samples.len(), ring as usize);
         let bars = history_bars(
             100.0,
             &samples,
             h.newest_slot(),
-            &no_fades(HISTORY_SAMPLES),
+            &no_fades(ring as usize),
             0,
         );
         let slots: Vec<usize> = bars.iter().map(|b| b.slot).collect();
         let mut distinct = slots.clone();
         distinct.sort_unstable();
         distinct.dedup();
-        assert_eq!(distinct.len(), HISTORY_SAMPLES, "60 distinct slots");
+        assert_eq!(distinct.len(), ring as usize, "100 distinct slots");
         for pair in bars.windows(2) {
-            assert_eq!(pair[1].slot, (pair[0].slot + 1) % HISTORY_SAMPLES);
+            assert_eq!(pair[1].slot, (pair[0].slot + 1) % (ring as usize));
         }
-        // Oldest retained sample (push 66 → slot (66−1) mod 60 = 5) trails
-        // 59 slots behind the newest (push 125 → slot 4): (4 − 59) mod 60 = 5.
+        // Oldest retained sample (push 106 → slot (106−1) mod 100 = 5)
+        // trails 99 slots behind the newest (push 205 → slot 4):
+        // (4 − 99) mod 100 = 5.
         assert_eq!(bars[0].slot, 5);
         assert_eq!(bars.last().unwrap().slot, 4);
     }
@@ -310,35 +315,36 @@ mod tests {
     #[test]
     fn history_fades_flag_a_quarter_ring_ahead_and_target_zero() {
         // T17/T20 / v1 bars.tsx: beginFadeIndex = (numBars·0.25 + currentIndex)
-        // % numBars — for the 60-slot ring, 15 slots ahead of the write head,
-        // i.e. the slot holding the sample 45 samples old. FADE_KEEP is
-        // exactly that age; HIST_FADE_OFFSET the flag distance.
-        assert_eq!(FADE_KEEP, HISTORY_SAMPLES - HISTORY_SAMPLES / 4);
-        assert_eq!(FADE_KEEP, 45);
-        assert_eq!(HIST_FADE_OFFSET, 15);
+        // % numBars — for O3's 100-slot ring, 25 slots ahead of the write
+        // head, i.e. the slot holding the sample 75 samples old. fade_keep
+        // is exactly that age; hist_fade_offset the flag distance.
+        let ring = ott_core::DEFAULT_HISTORY_SAMPLES;
+        assert_eq!(fade_keep(ring), ring - ring / 4);
+        assert_eq!(fade_keep(ring), 75);
+        assert_eq!(hist_fade_offset(ring), 25);
 
         let mut anims = CpuAnims::new();
         let zeroed = ott_core::SystemSnapshot::zeroed().cpu;
         // Push on slot 7 at t=1000: slot 7 clears its fade (v1
-        // `fading: false`) and slot (7+15) % 60 = 22 starts its 5s fade.
+        // `fading: false`) and slot (7+25) % 100 = 32 starts its 5s fade.
         anims.on_push(7, &zeroed, 1_000);
         assert!(!anims.hist_fades[7].is_active(1_000));
         assert_eq!(anims.hist_fades[7].alpha_at(1_000), 1.0);
-        assert!(anims.hist_fades[22].is_active(1_000));
+        assert!(anims.hist_fades[32].is_active(1_000));
         // The just-flagged slot still paints at full alpha (the v1 animation
         // starts at opacity 1)…
-        assert_eq!(anims.hist_fades[22].alpha_at(1_000), 1.0);
+        assert_eq!(anims.hist_fades[32].alpha_at(1_000), 1.0);
         // …and reaches EXACTLY 0.0 at the 5s mark, then stays there
         // (`forwards`) — no ghost floor.
-        assert_eq!(anims.hist_fades[22].alpha_at(1_000 + FADE_DURATION_MS), 0.0);
-        assert!(!anims.hist_fades[22].is_active(1_000 + FADE_DURATION_MS));
+        assert_eq!(anims.hist_fades[32].alpha_at(1_000 + FADE_DURATION_MS), 0.0);
+        assert!(!anims.hist_fades[32].is_active(1_000 + FADE_DURATION_MS));
         // Neighbors stay untouched.
-        assert!(!anims.hist_fades[21].is_active(1_000));
-        assert!(!anims.hist_fades[23].is_active(1_000));
+        assert!(!anims.hist_fades[31].is_active(1_000));
+        assert!(!anims.hist_fades[33].is_active(1_000));
         // Rewriting the flagged slot clears its fade again.
-        anims.on_push(22, &zeroed, 2_000);
-        assert_eq!(anims.hist_fades[22].alpha_at(2_000), 1.0);
-        assert!(!anims.hist_fades[22].is_active(2_000));
+        anims.on_push(32, &zeroed, 2_000);
+        assert_eq!(anims.hist_fades[32].alpha_at(2_000), 1.0);
+        assert!(!anims.hist_fades[32].is_active(2_000));
     }
 
     #[test]
@@ -388,25 +394,27 @@ mod tests {
 
     #[test]
     fn headless_tick_keeps_recent_opaque_and_fades_the_quarter_to_zero() {
-        // T20: on the deterministic headless tick the 5s v1 fade spans
-        // exactly the 15-slot quarter-ring fade window: samples younger than
-        // FADE_KEEP stay fully opaque, flagged bars ramp linearly down to
-        // EXACTLY 0.0 at the oldest slot (the head never sees a ghost
-        // floor), and the whole ring is monotone oldest → newest.
+        // T20: on the deterministic headless tick the 5s v1 fade spans the
+        // 25-slot quarter-ring fade window (O3: 100-slot ring): samples
+        // younger than fade_keep stay fully opaque, flagged bars ramp
+        // linearly down to EXACTLY 0.0 at the oldest slot (the head never
+        // sees a ghost floor), and the whole ring is monotone oldest → newest.
+        let ring = ott_core::DEFAULT_HISTORY_SAMPLES;
+        let keep = fade_keep(ring);
         let mut anims = CpuAnims::new();
-        let now = push_preseeded(&mut anims, HISTORY_SAMPLES);
-        let samples = vec![0.5; HISTORY_SAMPLES];
-        let bars = history_bars(100.0, &samples, HISTORY_SAMPLES - 1, &anims.hist_fades, now);
+        let now = push_preseeded(&mut anims, ring);
+        let samples = vec![0.5; ring];
+        let bars = history_bars(100.0, &samples, ring - 1, &anims.hist_fades, now);
 
         let mut prev = -1.0f32;
         for (i, bar) in bars.iter().enumerate() {
-            let age = HISTORY_SAMPLES - 1 - i;
-            if age < FADE_KEEP {
+            let age = ring - 1 - i;
+            if age < keep {
                 assert_eq!(bar.alpha, 1.0, "age {age} must stay opaque");
             } else {
-                // Flagged on push (age - FADE_KEEP) + FADE_KEEP - 1 = the
-                // push that aged it past FADE_KEEP; elapsed = (age - 44) ticks.
-                let elapsed = (age - (FADE_KEEP - 1)) as f32 * HEADLESS_TICK_MS as f32;
+                // Flagged on the push that aged it past fade_keep; elapsed =
+                // (age - 74) ticks at render (one tick past the last push).
+                let elapsed = (age - (keep - 1)) as f32 * HEADLESS_TICK_MS as f32;
                 let expected = 1.0 - (elapsed / FADE_DURATION_MS as f32).clamp(0.0, 1.0);
                 assert!(
                     (bar.alpha - expected).abs() < 1e-6,
@@ -417,7 +425,7 @@ mod tests {
             assert!(bar.alpha >= prev - 1e-6, "ring must ramp oldest → newest");
             prev = bar.alpha;
         }
-        // The oldest slot lands at EXACTLY 0.0 (15 ticks × 334ms = 5010ms >
+        // The oldest slot lands at EXACTLY 0.0 (25 ticks × 334ms = 8350ms >
         // the 5s window) and the newest at full opacity.
         assert_eq!(bars.first().unwrap().alpha, 0.0);
         assert_eq!(bars.last().unwrap().alpha, 1.0);

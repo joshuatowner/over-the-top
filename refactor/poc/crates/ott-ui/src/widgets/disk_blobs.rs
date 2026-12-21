@@ -60,25 +60,54 @@ pub struct Clustered {
     pub centroids: BTreeMap<String, Pt>,
 }
 
-/// Cached blob chart; the T30–T32 pipeline only reruns when partitions change.
+/// Cached blob chart. The T30–T32 geometry + assignment pipeline (~27ms)
+/// reruns only when the partition *set* (labels + capacities) changes; the
+/// assignment keys on capacity alone, so usage-only drift just recolors the
+/// cached cells — bit-identical to a full rebuild (F7: a 5s usage tick must
+/// never hitch the UI thread).
 #[derive(Default)]
 pub struct DiskBlobsState {
-    fingerprint: Vec<(String, u64, u32)>,
+    fingerprint: Vec<(String, u64)>,
+    usage_bits: Vec<u32>,
     chart: Option<Clustered>,
 }
 
 impl DiskBlobsState {
-    /// Rebuild the chart when `partitions` differ from the cached run.
+    /// Rebuild the chart when the partition set changes; recolor the cached
+    /// cells when only usage drifts ([`DiskBlobsState::recolor`]).
     pub fn ensure_chart(&mut self, partitions: &[PartitionInfo]) {
-        let fingerprint: Vec<(String, u64, u32)> = partitions
+        let fingerprint: Vec<(String, u64)> = partitions
             .iter()
-            .map(|p| (p.label.clone(), p.capacity, p.usage_percent.to_bits()))
+            .map(|p| (p.label.clone(), p.capacity))
+            .collect();
+        let usage_bits: Vec<u32> = partitions
+            .iter()
+            .map(|p| p.usage_percent.to_bits())
             .collect();
         if self.chart.is_some() && self.fingerprint == fingerprint {
+            if self.usage_bits != usage_bits {
+                self.recolor(partitions);
+                self.usage_bits = usage_bits;
+            }
             return;
         }
         self.fingerprint = fingerprint;
+        self.usage_bits = usage_bits;
         self.chart = Some(build_cluster(partitions));
+    }
+
+    /// F7: usage-only drift — clear the used flags and re-mark from the
+    /// cached assignment with the fresh seeded shuffle: exactly the
+    /// [`mark_used_cells`] stage of a full rebuild, without rerunning the
+    /// geometry/assignment pipeline.
+    fn recolor(&mut self, partitions: &[PartitionInfo]) {
+        let Some(chart) = &mut self.chart else {
+            return;
+        };
+        for cell in &mut chart.cells {
+            cell.is_used = false;
+        }
+        mark_used_cells(&mut chart.cells, partitions, &mut Prng::new(USED_SEED));
     }
 
     /// The built chart, once [`ensure_chart`](Self::ensure_chart) has run.

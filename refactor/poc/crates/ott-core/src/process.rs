@@ -9,6 +9,17 @@ use std::collections::HashMap;
 /// v1 `SYSTEM_IDLE`: the Windows idle pseudo-process, skipped when grouping.
 const SYSTEM_IDLE: &str = "System Idle Process";
 
+/// Convert a per-core CPU% reading into a % of total system CPU capacity.
+///
+/// `sysinfo` measures each process against one core (a busy 8-core process
+/// reads `800%`); dividing by the logical core count yields the 0–100% scale
+/// Task Manager / Activity Monitor show. Results are clamped to the valid
+/// band (sampling noise can slightly overshoot); `logical_cores == 0` is
+/// treated as 1 so the reading passes through untouched.
+pub fn normalize_process_cpu(cpu_percent: f32, logical_cores: usize) -> f32 {
+    (cpu_percent / logical_cores.max(1) as f32).clamp(0.0, 100.0)
+}
+
 /// One OS process instance (read-only — no kill in Phase 1).
 #[derive(Debug, Clone, PartialEq)]
 pub struct ProcessInstance {
@@ -18,7 +29,8 @@ pub struct ProcessInstance {
     pub name: String,
     /// Full command line (v1 joins `command` + `params` with a space).
     pub command: String,
-    /// CPU usage in percent of one core; may exceed 100 on multi-core hosts.
+    /// CPU usage as a percent of **total system CPU** (normalized across all
+    /// logical cores by [`normalize_process_cpu`]; 0.0–100.0).
     pub cpu: f32,
     /// Resident memory in bytes. (v1 multiplied systeminformation's KiB
     /// `memRss` by 1024; sysinfo reports bytes directly.)
@@ -30,7 +42,8 @@ pub struct ProcessInstance {
 pub struct ProcessGroup {
     /// Grouping key (process name).
     pub name: String,
-    /// Summed CPU usage of all member instances (percent of one core).
+    /// Summed CPU usage of all member instances (% of total system CPU,
+    /// 0.0–100.0 — each instance is normalized before grouping).
     pub cpu: f32,
     /// Summed resident memory of all member instances (bytes).
     pub mem: u64,
@@ -224,5 +237,55 @@ mod tests {
     #[test]
     fn default_sort_is_cpu() {
         assert_eq!(ProcessSort::default(), ProcessSort::Cpu);
+    }
+
+    /// F6: per-core sysinfo readings map onto the total-capacity scale —
+    /// 1 core is the identity (noise clamps at 100), 8 cores divide by 8,
+    /// and a degenerate core count never divides by zero.
+    #[test]
+    fn normalize_process_cpu_maps_per_core_readings_to_total_capacity() {
+        // 1 core: the scale already is total capacity.
+        assert_eq!(normalize_process_cpu(87.5, 1), 87.5);
+        assert_eq!(normalize_process_cpu(233.0, 1), 100.0, "noise clamps");
+        // 8 cores: 233% of one core = 29.125% of the system; 800% = full load.
+        assert!(
+            (normalize_process_cpu(233.0, 8) - 29.125).abs() < 1e-6,
+            "8-core math: {}",
+            normalize_process_cpu(233.0, 8)
+        );
+        assert_eq!(normalize_process_cpu(800.0, 8), 100.0);
+        assert_eq!(normalize_process_cpu(0.0, 8), 0.0);
+        // Degenerate core count: pass-through, no panic.
+        assert_eq!(normalize_process_cpu(42.0, 0), 42.0);
+    }
+
+    /// F6: normalized instances group to the normalized scale — the summed
+    /// group CPU is the sum of the per-instance total-capacity percentages.
+    #[test]
+    fn normalized_instances_group_on_the_total_capacity_scale() {
+        let rows = vec![
+            ProcessInstance {
+                pid: 1,
+                name: "ffmpeg".into(),
+                command: String::new(),
+                cpu: normalize_process_cpu(233.0, 8),
+                mem: 0,
+            },
+            ProcessInstance {
+                pid: 2,
+                name: "ffmpeg".into(),
+                command: String::new(),
+                cpu: normalize_process_cpu(85.0, 8),
+                mem: 0,
+            },
+        ];
+        let groups = reduce_by_name(&rows);
+        assert_eq!(groups.len(), 1);
+        assert!(
+            (groups[0].cpu - (233.0 + 85.0) / 8.0).abs() < 1e-6,
+            "group cpu: {}",
+            groups[0].cpu
+        );
+        assert!(groups[0].cpu <= 100.0, "group stays on the 0–100 scale");
     }
 }

@@ -1,5 +1,6 @@
 //! Fake-sysfs tests for the hwmon sensor picker (Linux-only code path).
-use super::*;
+use super::hwmon::*;
+use std::fs;
 
 /// Unique scratch directory for one test (process-id + name keeps
 /// parallel test threads from colliding).

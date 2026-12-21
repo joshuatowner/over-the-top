@@ -72,6 +72,8 @@ fn print_processes(provider: &mut SysinfoProvider, t: Instant) {
     std::thread::sleep(Duration::from_millis(3_200));
     let groups = provider.sample_processes();
     println!("[processes] t={}", epoch_s(t));
+    // F6: `cpu_pct` is the normalized % of TOTAL system CPU (0–100) —
+    // `ps`'s per-core %CPU diverges from it by the logical core count.
     let mut by_cpu = groups.clone();
     sort_groups(&mut by_cpu, ProcessSort::Cpu);
     for g in by_cpu.iter().take(10) {

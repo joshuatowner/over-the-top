@@ -2,15 +2,18 @@
 //! (`src/ts/ui/network/usage/v2/dotflow/**`): up/down 15-lane dotflow lanes
 //! around a 40px legend row (`NETWORK <iface>` title + UP/DN rate badges),
 //! `#2B2B2B` dashed guide dashes, and per-column `round(v·15)` white dots on
-//! shuffled lanes.
+//! shuffled lanes. Dots paint behind the guardrails (F4) and stay clipped
+//! inside the edge-guide bounds.
 
-use std::collections::VecDeque;
+mod lanes;
 
 use eframe::egui::accesskit;
 use eframe::egui::{self, Align2, FontId, Pos2, Rect, Stroke, Vec2};
 use ott_core::NetworkSnapshot;
 
-use crate::{anim::LinearInterpolator, format, theme};
+use crate::{format, theme};
+
+use lanes::{lane_shapes, push_lane, Lane};
 
 /// Dot radius (v1 `dotRadius = 2`); column pitch is `3·r = 6px`.
 pub const DOT_RADIUS: f32 = 2.0;
@@ -25,6 +28,12 @@ pub const BADGE_WIDTH: f32 = 140.0;
 const BADGE_PADDING: f32 = 6.0;
 /// §4.2 content inset (v1 `Widget.getContentSize`): rect − 20px w / 24px h.
 const CONTENT_INSET: Vec2 = Vec2::new(20.0, 24.0);
+/// Full-height edge guardrail offset from the content edge (v2 `index.tsx`
+/// guide-primary at x=1 / w−1).
+pub const GUARD_INSET: f32 = 1.0;
+/// Column-grid origin inset: guardrail + one dot radius + half a pixel, so
+/// every dot edge stays strictly inside the guardrail inner bounds (F4).
+pub const GRID_INSET: f32 = GUARD_INSET + DOT_RADIUS + 0.5;
 /// v1 body font size for the legend row text (15px Exo).
 const FONT_SIZE: f32 = 15.0;
 /// Legend tick count per lane (v1 `legend.tsx` `lines = 40`, `major = 4`).
@@ -32,9 +41,9 @@ const TICK_LINES: usize = 40;
 const TICK_MAJOR: usize = 4;
 /// Dashed guide segments per lane row (v1 `guides.tsx` `lines/major = 10`).
 const GUIDE_SEGMENTS: usize = 10;
-/// v1 `bandwidthUpdateInterval` (`config/default.ts`): live-mode network
-/// sampling cadence (the interpolation period follows the source updates).
-pub const POLL_INTERVAL_MS: u64 = 2_000;
+// O3: the live-mode network sampling cadence is config-driven now
+// (`network_bandwidth_interval_ms`, v1 default 2s) — the poller takes it as
+// a parameter, so the widget holds no interval constant.
 /// v1 `normalizePower` bit bounds: 1e3..1e9 bits (125 B/s .. 125 MB/s).
 const NORM_MIN_BITS: f64 = 1e3;
 const NORM_MAX_BITS: f64 = 1e9;
@@ -50,9 +59,18 @@ pub fn normalize_power(bytes_per_sec: f64) -> f32 {
     amount.clamp(0.0, 1.0) as f32
 }
 
-/// Column capacity of a content width: `floor(w / 6)` (v1 `width / (r * 3)`).
+/// Column capacity of a content width: the largest `n` whose last dot edge
+/// (`GRID_INSET + 6·(n−1) + r`) stays strictly inside the right guardrail
+/// (v1 `width / (r * 3)` column count, minus the F4 clip margin).
 pub fn max_columns(content_w: f32) -> usize {
-    (content_w / COLUMN_PITCH).floor().max(0.0) as usize
+    ((content_w - 0.5) / COLUMN_PITCH).floor().max(0.0) as usize
+}
+
+/// X center of dotflow column `i` (newest first): the grid starts one dot
+/// radius + guardrail inset inside the lane so zero dots fall left of the
+/// left guardrail (F4 left-clip fix; v1 masks overflow at the same bound).
+pub fn column_x(lane: Rect, i: usize) -> f32 {
+    lane.min.x + GRID_INSET + i as f32 * COLUMN_PITCH
 }
 
 /// Dots of a column: `round(v · LANES)` (v1 `dotColumn.tsx` `numLanes`).
@@ -158,58 +176,6 @@ pub fn guide_segments(lane: Rect, reverse: bool) -> Vec<(Pos2, Pos2)> {
     out
 }
 
-/// Tiny xorshift64 PRNG for the deterministic per-column lane shuffle.
-struct XorShift64(u64);
-
-impl XorShift64 {
-    fn next(&mut self) -> u64 {
-        let mut x = self.0;
-        x ^= x << 13;
-        x ^= x >> 7;
-        x ^= x << 17;
-        self.0 = x;
-        x
-    }
-}
-
-/// Deterministic Fisher-Yates lane order (v1 `dotColumn` shuffles per column;
-/// seeded by the push ordinal so headless snapshots stay stable).
-fn shuffled_lanes(lanes: usize, seed: u64) -> Vec<usize> {
-    let mut perm: Vec<usize> = (0..lanes).collect();
-    let mut rng = XorShift64(seed | 0x1);
-    for i in (1..lanes).rev() {
-        let j = (rng.next() % (i as u64 + 1)) as usize;
-        perm.swap(i, j);
-    }
-    perm
-}
-
-/// One dotflow column: lagged normalized value + its shuffled lane order.
-#[derive(Debug, Clone, PartialEq)]
-pub struct Column {
-    pub value: f32,
-    pub lanes: Vec<usize>,
-}
-
-#[derive(Debug)]
-struct Lane {
-    interp: LinearInterpolator,
-    columns: VecDeque<Column>,
-    ordinal: u64,
-}
-
-impl Default for Lane {
-    /// Fresh lane; the shuffle ordinal starts non-zero (xorshift state 0 is
-    /// degenerate) so the first column still scrambles.
-    fn default() -> Self {
-        Self {
-            interp: LinearInterpolator::new(),
-            columns: VecDeque::new(),
-            ordinal: 7,
-        }
-    }
-}
-
 /// Stateful dotflow history: per-lane interpolator + column ring. Columns
 /// carry the value the v1 `LinearInterpolatedObservable` emits at the push
 /// instant — lagged one update period behind the raw rate.
@@ -280,16 +246,6 @@ impl NetworkState {
     }
 }
 
-fn push_lane(lane: &mut Lane, value: f32, now_ms: u64) {
-    lane.interp.update(value, now_ms);
-    let lanes = shuffled_lanes(LANES, lane.ordinal);
-    lane.ordinal += 1;
-    lane.columns.push_front(Column {
-        value: lane.interp.value_at(now_ms),
-        lanes,
-    });
-}
-
 /// Register a painter-only string as an `accesskit::Role::Label` node.
 fn label_node(ctx: &egui::Context, text: &str) {
     ctx.accesskit_node_builder(egui::Id::unique(("network_label", text)), |node| {
@@ -313,52 +269,38 @@ fn measure(ctx: &egui::Context, font: FontId, text: &str) -> f32 {
 
 /// Paint the network dotflow widget into `rect`, advancing the column
 /// capacity trim. Borderless floater (§3.3): guides, dots, and the legend
-/// row draw directly on the dot-lattice canvas.
+/// row draw directly on the dot-lattice canvas; lanes (dots behind their
+/// guardrails) first, then the legend, then the full-height edge guides.
 pub fn paint(ctx: &egui::Context, painter: &egui::Painter, rect: Rect, state: &mut NetworkState) {
     let content = content_rect(rect);
     let geo = lane_geometry(content);
     state.trim_to(max_columns(content.width()));
-
-    // Full-height edge guides (v2 `index.tsx` guide-primary at x=1 and w-1).
-    let edge = Stroke::new(1.0, theme::GUIDE_PRIMARY);
-    painter.vline(content.min.x + 1.0, content.min.y..=content.max.y, edge);
-    painter.vline(content.max.x - 1.0, content.min.y..=content.max.y, edge);
 
     if geo.up.height() > 0.0 {
         paint_lane(painter, geo.up, false, state.lane(true));
         paint_lane(painter, geo.down, true, state.lane(false));
     }
     paint_legend(ctx, painter, geo.legend, state);
+
+    // Full-height edge guides (v2 `index.tsx` guide-primary at x=1 and w-1)
+    // paint last so every dot and lane guide stays behind the guardrails.
+    let edge = Stroke::new(1.0, theme::GUIDE_PRIMARY);
+    painter.vline(
+        content.min.x + GUARD_INSET,
+        content.min.y..=content.max.y,
+        edge,
+    );
+    painter.vline(
+        content.max.x - GUARD_INSET,
+        content.min.y..=content.max.y,
+        edge,
+    );
 }
 
-/// Guides, legend ticks, lane boundary line, and dot columns of one lane.
+/// One lane's ordered paint list (dots first, guardrails after — F4).
 fn paint_lane(painter: &egui::Painter, lane: Rect, reverse: bool, lane_state: &Lane) {
-    for (a, b) in guide_segments(lane, reverse) {
-        painter.hline(a.x..=b.x, a.y, Stroke::new(1.0, theme::GUIDE_TERTIARY));
-    }
-    for tick in legend_ticks(lane, reverse) {
-        let color = if tick.primary {
-            theme::GUIDE_PRIMARY
-        } else {
-            theme::GUIDE_SECONDARY
-        };
-        painter.vline(tick.x, tick.y1..=tick.y2, Stroke::new(1.0, color));
-    }
-    let boundary = if reverse { lane.min.y } else { lane.max.y };
-    painter.hline(
-        lane.min.x..=lane.max.x,
-        boundary,
-        Stroke::new(1.0, theme::GUIDE_PRIMARY),
-    );
-
-    let origin_y = lane.min.y + if reverse { 0.0 } else { 10.0 };
-    let h = lane.height() - 10.0;
-    for (i, column) in lane_state.columns.iter().enumerate() {
-        let x = lane.min.x + i as f32 * COLUMN_PITCH;
-        for lane_no in column.lanes.iter().take(dot_count(column.value)) {
-            let y = origin_y + lane_height(*lane_no, LANES, h);
-            painter.circle(Pos2::new(x, y), DOT_RADIUS, theme::PRIMARY, Stroke::NONE);
-        }
+    for shape in lane_shapes(lane, reverse, lane_state) {
+        painter.add(shape);
     }
 }
 

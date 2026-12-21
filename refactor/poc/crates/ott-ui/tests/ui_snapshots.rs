@@ -23,12 +23,12 @@ use ott_core::mock_provider::PRESEED_SAMPLES;
 use ott_core::TelemetryProvider as _;
 use ott_ui::app::{OverTheTopApp, ProviderHandle};
 
-/// The SPEC §6.2 pre-seeded deterministic mock provider (60 realistic
+/// The SPEC §6.2 pre-seeded deterministic mock provider (100 realistic
 /// samples: 20–70% load band with spikes, non-uniform cores, mid-range GHz,
 /// mixed white/hot temp orbit, ≈9.3 GiB active + ≈2 GiB buff/cache RAM).
 fn provider() -> ProviderHandle {
     Arc::new(Mutex::new(Box::new(
-        ott_core::MockTelemetryProvider::preseeded_60(),
+        ott_core::MockTelemetryProvider::preseeded(),
     )))
 }
 
@@ -100,10 +100,10 @@ fn verify_artifact(path: &std::path::Path, width: u32, height: u32) {
 }
 
 /// Build + run a headless harness at `size` with the pre-seeded mock
-/// provider, fill both history rings with [`PRESEED_SAMPLES`] frames, render
-/// the final frame, and save it to `artifacts/<name>` when `name` is `Some`
-/// (in-memory renders keep stray per-test PNGs out of `artifacts/`).
-fn render_frame(name: Option<&str>, size: [u32; 2]) -> image::RgbImage {
+/// provider, step exactly `total_frames` frames, render the final frame, and
+/// save it to `artifacts/<name>` when `name` is `Some` (in-memory renders
+/// keep stray per-test PNGs out of `artifacts/`).
+fn render_frames(name: Option<&str>, size: [u32; 2], total_frames: usize) -> image::RgbImage {
     let _gpu = gpu_lock();
     let mut harness = Harness::builder()
         .wgpu()
@@ -112,10 +112,10 @@ fn render_frame(name: Option<&str>, size: [u32; 2]) -> image::RgbImage {
         .build_eframe(|cc| OverTheTopApp::with_direct_provider(cc, provider()));
 
     // Direct mode samples the provider once per frame — and the harness
-    // itself runs one frame when built. Step until the ring holds the full
-    // 60-sample pre-seed run so the rendered frame shows pre-seed sample 59
+    // itself runs one frame when built. Step until the run holds
+    // `total_frames` samples so the rendered frame shows the pre-seed tail
     // on fully populated rings (SPEC §6.2: never render a near-empty ring).
-    while harness.state().cpu_history_len() < PRESEED_SAMPLES {
+    while harness.state().cpu_history_len() < total_frames {
         harness.step();
     }
     let rendered = harness.render().expect("wgpu render failed");
@@ -134,6 +134,12 @@ fn render_frame(name: Option<&str>, size: [u32; 2]) -> image::RgbImage {
         .expect("save PNG");
     }
     img
+}
+
+/// Render the full [`PRESEED_SAMPLES`]-frame pre-seed run (O3: 100 frames,
+/// one per dial segment).
+fn render_frame(name: Option<&str>, size: [u32; 2]) -> image::RgbImage {
+    render_frames(name, size, PRESEED_SAMPLES)
 }
 
 /// Count pixels close to `target` within per-channel tolerance `tol`.
@@ -164,8 +170,8 @@ fn dashboard_ultrawide_snapshot() {
 /// T13: the CPU center readout must expose the integer overall usage and the
 /// `CPU` title as `accesskit::Role::Label` nodes (egui painter text never
 /// reaches the widget tree on its own — T4 API note). Stepped through the
-/// full pre-seed run so the readout shows pre-seed sample 59, exactly like
-/// the exported dashboards.
+/// full pre-seed run so the readout shows the last pre-seed sample, exactly
+/// like the exported dashboards.
 #[test]
 fn cpu_readout_semantic_text_present() {
     // No `.wgpu()`: this test only inspects the accesskit tree and never
@@ -176,7 +182,7 @@ fn cpu_readout_semantic_text_present() {
         .build_eframe(|cc| OverTheTopApp::with_direct_provider(cc, provider()));
 
     // The harness builds with one frame; step until the ring holds the full
-    // 60-sample pre-seed run (same fill contract as `render_frame`).
+    // pre-seed run (same fill contract as `render_frame`).
     while harness.state().cpu_history_len() < PRESEED_SAMPLES {
         harness.step();
     }
@@ -191,8 +197,8 @@ fn cpu_readout_semantic_text_present() {
     );
 
     // The integer overall-usage readout (v1 `toFixed(0)`, no `%` glyph):
-    // probe the same deterministic pre-seed sequence for sample 59.
-    let mut probe = ott_core::MockTelemetryProvider::preseeded_60();
+    // probe the same deterministic pre-seed sequence for the last sample.
+    let mut probe = ott_core::MockTelemetryProvider::preseeded();
     let mut expected = String::new();
     for _ in 0..PRESEED_SAMPLES {
         expected = format!("{:.0}", probe.sample().cpu.overall * 100.0);
@@ -215,17 +221,17 @@ fn stepping_mock_changes_frame() {
         .with_size(egui::Vec2::new(800.0, 600.0))
         .with_pixels_per_point(1.0)
         .build_eframe(|cc| {
-            let mut mock = ott_core::MockTelemetryProvider::preseeded_60();
+            let mut mock = ott_core::MockTelemetryProvider::preseeded();
             for _ in 0..5 {
                 mock.sample();
             }
             let handle: ProviderHandle = Arc::new(Mutex::new(Box::new(mock)));
             OverTheTopApp::with_direct_provider(cc, handle)
         });
-    // Same fill-to-60 stepping as `render_frame`: the second provider starts
-    // 5 samples in, so its rings end with a different (shorter, shifted)
-    // history than the first render even though both end on the same newest
-    // pre-seed sample.
+    // Same fill-to-`PRESEED_SAMPLES` stepping as `render_frame`: the second
+    // provider starts 5 samples in, so its rings end with a different
+    // (shorter, shifted) history than the first render even though both end
+    // on the same newest pre-seed sample.
     while harness.state().cpu_history_len() < PRESEED_SAMPLES {
         harness.step();
     }
@@ -279,7 +285,7 @@ fn memory_readout_semantic_text_present() {
         .build_eframe(|cc| OverTheTopApp::with_direct_provider(cc, provider()));
 
     // The harness builds with one frame; step until the ring holds the full
-    // 60-sample pre-seed run (same fill contract as `render_frame`).
+    // pre-seed run (same fill contract as `render_frame`).
     while harness.state().cpu_history_len() < PRESEED_SAMPLES {
         harness.step();
     }
@@ -298,7 +304,7 @@ fn memory_readout_semantic_text_present() {
     // own calm 5s cadence, and this headless run completes in microseconds —
     // so the header shows the FIRST pre-seed sample (the one that seeded the
     // cadence), exactly like a freshly launched dashboard's first 5 seconds.
-    let mut probe = ott_core::MockTelemetryProvider::preseeded_60();
+    let mut probe = ott_core::MockTelemetryProvider::preseeded();
     let memory = probe.sample().memory;
     let expected = format!(
         "{} / {}",
@@ -451,6 +457,9 @@ fn processes_semantic_text_present() {
 /// (`rgba(255,255,255, pct·12/255)` over `#242424`) must be painted on the
 /// top row's CPU cell — `cargo` at 88% under the default CPU-desc sort — and
 /// the `#AAA` legend rule must separate the header from the rows.
+///
+/// F6: the tint share is the **normalized** CPU — % of total system CPU
+/// (0.88 here), not a raw per-core reading that could saturate the clamp.
 #[test]
 fn processes_tint_and_legend_rule_pixels() {
     let img = render_frame(None, [1440, 900]);
@@ -609,14 +618,17 @@ fn net_status_semantic_text_present() {
     }
 }
 
-/// T28 error-state probe: with the default mock ping script (8 rows, the
-/// last two `Err`) and v1's 2.5s cadence over the 60-frame pre-seed run,
-/// the final frame lands on a ping error — so the standard dashboard must
-/// contain red-dominant (`#c40606`-family) pixels inside the PingWeb rect.
-/// The 5s fade may dim the ring, so the probe is dominance-based.
+/// T28 error-state probe: with the default mock ping script (8 rows, `Err`
+/// at rows 3 and 7) and v1's 2.5s cadence, ping fires every 8 headless
+/// frames (2500ms ÷ 334ms tick). The O3 100-frame pre-seed run ends on
+/// fire #13 = row 4 = Ok, so this probe steps to exactly 60 frames, where
+/// the final fire (#8, frame 56) lands on row 7 = `Err` — the standard
+/// dashboard must then contain red-dominant (`#c40606`-family) pixels
+/// inside the PingWeb rect. The 5s fade may dim the ring, so the probe is
+/// dominance-based.
 #[test]
 fn net_status_error_fill_pixel_probe() {
-    let img = render_frame(None, [1440, 900]);
+    let img = render_frames(None, [1440, 900], 60);
 
     let layout = ott_ui::layout::Layout::compute(egui::Vec2::new(1440.0, 900.0));
     let rect = layout

@@ -141,9 +141,9 @@ fn preseed_sequence_temp_orbit_mixes_the_gradient_band() {
 /// The pre-seed run is deterministic and then falls back to the wave
 /// generator with in-range values.
 #[test]
-fn preseeded_60_is_deterministic_and_continues() {
-    let mut a = MockTelemetryProvider::preseeded_60();
-    let mut b = MockTelemetryProvider::preseeded_60();
+fn preseeded_is_deterministic_and_continues() {
+    let mut a = MockTelemetryProvider::preseeded();
+    let mut b = MockTelemetryProvider::preseeded();
     for _ in 0..PRESEED_SAMPLES + 10 {
         assert_eq!(a.sample(), b.sample());
     }

@@ -8,6 +8,8 @@
 //! header only.
 
 use eframe::egui::accesskit;
+use eframe::egui::emath::GuiRounding;
+use eframe::egui::epaint;
 use eframe::egui::{self, Align2, Color32, Pos2, Rect, Vec2};
 use ott_core::MemorySnapshot;
 
@@ -213,19 +215,58 @@ pub fn paint(
     let states = cell_states(cells, snapshot.active, snapshot.total);
     let accessors = cache.accessors(metrics.rows, metrics.columns);
     let origin = body.min + metrics.offset;
+    // O2: batch the ~1.5k cells into two `epaint::Mesh`es (free/active)
+    // instead of one `Shape::Rect` per cell — REDRAW_AUDIT §3.2 measured a
+    // 10–18× win (246–258 → 24–25 µs @1440). Cells never overlap (8px cells
+    // on a 12px pitch; even the feather skirt stays inside the 4px gap), so
+    // splitting the emission into two meshes is render-identical.
+    let ppp = ctx.pixels_per_point();
+    let mut free_mesh = epaint::Mesh::default();
+    let mut active_mesh = epaint::Mesh::default();
     // v1 render order: column-major (`i` = column, `j` = row), with the fill
     // value taken through the shuffled accessor permutation.
     for col in 0..metrics.columns {
         for row in 0..metrics.rows {
             let value = states[accessors[col * metrics.rows + row]];
             let pos = origin + Vec2::new(col as f32, row as f32) * CELL_PITCH;
-            painter.rect_filled(
-                Rect::from_min_size(pos, Vec2::splat(CELL_SIZE)),
-                0.0,
-                value.color(),
-            );
+            let rect = Rect::from_min_size(pos, Vec2::splat(CELL_SIZE));
+            let mesh = match value {
+                CellState::Active => &mut active_mesh,
+                CellState::Free => &mut free_mesh,
+            };
+            push_cell(mesh, rect, value.color(), ppp);
         }
     }
+    if !free_mesh.is_empty() {
+        painter.add(epaint::Shape::Mesh(free_mesh.into()));
+    }
+    if !active_mesh.is_empty() {
+        painter.add(epaint::Shape::Mesh(active_mesh.into()));
+    }
+}
+
+/// Append one cell to `mesh` with EXACTLY the geometry egui's tessellator
+/// produces for `painter.rect_filled(rect, 0.0, color)` (O2 batching):
+/// pixel-round the rect (the `round_rects_to_pixels` default for a
+/// zero-radius filled rect), then run the same public `epaint` path pipeline
+/// the `Tessellator` itself uses — `add_line_loop` (identical corner
+/// normals) + `fill` (identical feathering skirt + fan at the
+/// `feathering_size_in_pixels = 1.0` default). The
+/// `batched_cells_are_tessellation_identical` test pins this against
+/// `Context::tessellate`, and the snapshot PNGs stay byte-identical.
+fn push_cell(mesh: &mut epaint::Mesh, rect: Rect, color: Color32, pixels_per_point: f32) {
+    // 8px cells are never "thin" (the tessellator's line-segment fallback
+    // needs width/height <= 2 * feathering = 2/ppp points, and ppp >= 1),
+    // so the rect path always applies.
+    let rect = rect.round_to_pixels(pixels_per_point);
+    let mut path = epaint::tessellator::Path::default();
+    path.add_line_loop(&[
+        rect.left_top(),
+        rect.right_top(),
+        rect.right_bottom(),
+        rect.left_bottom(),
+    ]);
+    path.fill(1.0 / pixels_per_point, color, mesh);
 }
 
 #[cfg(test)]
@@ -365,5 +406,67 @@ mod tests {
         let mut sorted = restored;
         sorted.sort_unstable();
         assert_eq!(sorted, (0..21 * 81).collect::<Vec<_>>());
+    }
+
+    /// O2: the batched cell mesh must be vertex-identical to what egui's
+    /// tessellator emits for the same `rect_filled` shapes — `push_cell`
+    /// reuses the tessellator's own public path pipeline, and this test is
+    /// the proof (exact vertex/index equality at both scale factors; the
+    /// snapshot PNGs stay byte-identical end-to-end).
+    #[test]
+    fn batched_cells_are_tessellation_identical() {
+        for ppp in [1.0, 1.5] {
+            let ctx = egui::Context::default();
+            // `Context::tessellate` reads the font atlas resolution, but
+            // `set_fonts` defers atlas creation to the first pass — run an
+            // empty pass first (same run_ui-then-tessellate order as
+            // widget_bench) and headlessly drop its font-atlas delta.
+            ctx.set_fonts(theme::font_definitions());
+            ctx.run_ui(egui::RawInput::default(), |_| {})
+                .textures_delta
+                .clear();
+            // Integer + fractional positions: pixel rounding must match too.
+            let rects = [
+                Rect::from_min_size(Pos2::new(0.0, 0.0), Vec2::splat(CELL_SIZE)),
+                Rect::from_min_size(Pos2::new(6.4, 4.2), Vec2::splat(CELL_SIZE)),
+                Rect::from_min_size(Pos2::new(100.25, 99.75), Vec2::splat(CELL_SIZE)),
+            ];
+            let color = CellState::Active.color();
+
+            // (a) the individual `rect_filled` emission the painter used to
+            // make — one per cell, merged by the tessellator into one mesh.
+            let individual = ctx.tessellate(
+                rects
+                    .iter()
+                    .map(|r| clipped_shape(egui::Shape::rect_filled(*r, 0.0, color)))
+                    .collect(),
+                ppp,
+            );
+            // (b) the batched mesh the O2 painter emits.
+            let mut mesh = epaint::Mesh::default();
+            for r in &rects {
+                push_cell(&mut mesh, *r, color, ppp);
+            }
+            let batched =
+                ctx.tessellate(vec![clipped_shape(epaint::Shape::Mesh(mesh.into()))], ppp);
+
+            assert_eq!(individual.len(), 1, "one merged primitive at ppp {ppp}");
+            assert_eq!(batched.len(), 1);
+            let (epaint::Primitive::Mesh(a), epaint::Primitive::Mesh(b)) =
+                (&individual[0].primitive, &batched[0].primitive)
+            else {
+                panic!("expected mesh primitives");
+            };
+            assert_eq!(a.vertices, b.vertices, "vertex mismatch at ppp {ppp}");
+            assert_eq!(a.indices, b.indices, "index mismatch at ppp {ppp}");
+        }
+    }
+
+    fn clipped_shape(shape: epaint::Shape) -> epaint::ClippedShape {
+        epaint::ClippedShape {
+            clip_rect: egui::Rect::EVERYTHING,
+            shape,
+            transform_after_tessellation: epaint::emath::TSTransform::IDENTITY,
+        }
     }
 }

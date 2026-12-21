@@ -14,7 +14,13 @@ pub mod sysinfo_provider;
 pub mod telemetry;
 pub mod voronoi;
 
-pub use config::Config;
+pub use config::{
+    Config, DEFAULT_CPU_TEMP_INTERVAL_MS, DEFAULT_GPU_POLL_INTERVAL_MS, DEFAULT_HISTORY_SAMPLES,
+    DEFAULT_MEMORY_POLL_INTERVAL_MS, DEFAULT_NETWORK_BANDWIDTH_INTERVAL_MS,
+    DEFAULT_NETWORK_INTERFACE, DEFAULT_PING_INTERVAL_MS, DEFAULT_PING_TARGET,
+    DEFAULT_POLL_INTERVAL_MS, DEFAULT_PROCESS_POLL_INTERVAL_MS, DEFAULT_WEB_INTERVAL_MS,
+    DEFAULT_WEB_TARGET, MIN_POLL_INTERVAL_MS,
+};
 pub use disk::{build_partitions, PartitionInfo, RawPartition};
 pub use gpu::{GpuSnapshot, NvmlGpuProvider};
 pub use mock_provider::{mock_disk_partitions, mock_process_rows, MockTelemetryProvider};
@@ -23,7 +29,9 @@ pub use probes::{
     HttpProbe, MockHttpProbe, MockPingProbe, PingProbe, PingResult, ReqwestHttpProbe,
     SurgePingProbe, WebResult,
 };
-pub use process::{reduce_by_name, sort_groups, ProcessGroup, ProcessInstance, ProcessSort};
+pub use process::{
+    normalize_process_cpu, reduce_by_name, sort_groups, ProcessGroup, ProcessInstance, ProcessSort,
+};
 pub use sysinfo_provider::SysinfoProvider;
 pub use telemetry::{
     CpuSnapshot, MemorySnapshot, RingBuffer, SystemSnapshot, TempReading, DEFAULT_RING_CAPACITY,

@@ -19,12 +19,12 @@ Build Phase 1 of the cross-platform, GPU-accelerated native desktop system monit
 2. `ott-core`:
    - `TelemetryProvider` trait, `SystemSnapshot`, `CpuSnapshot`, `MemorySnapshot` (incl. `active`, `buff_cache`, `used`, `total`), `TempReading` (`Celsius(f32)` | `Unavailable`), and `RingBuffer<T>` (fixed capacity, default 60).
    - `SysinfoProvider` (real cross-platform telemetry via `sysinfo`, Linux `hwmon` CPU temp via `procfs` or `/sys/class/hwmon`, explicit `Unavailable` where unsupported).
-   - `MockTelemetryProvider` (deterministic synthetic telemetry with step-able frames for tests and `--demo` mode; snapshot tests MUST pre-seed **60 realistic samples**, never empty — see §6.2).
+   - `MockTelemetryProvider` (deterministic synthetic telemetry with step-able frames for tests and `--demo` mode; snapshot tests MUST pre-seed **100 realistic samples** (config `history_samples`), never empty — see §6.2).
 3. `ott-ui`:
    - Monochrome palette + Exo typography (§3).
    - Dot-grid background (`egui::Painter`, 50px spacing / 25px padding, 2px dots).
    - Pure, unit-tested responsive layout calculator: standard 2D layout (`totalWidth <= totalHeight * 3`) vs. ultra-wide single-row layout (`totalWidth > totalHeight * 3`), with exact sub-rect budgets (§4).
-   - **CPU dial widget** (custom `egui::Painter` / `epaint::Shape`) replicating the v1 radial instrument: outer 60-sample radial history ring with 72-tick radial graduation, 270° GHz speed arc with curved label, per-core annulus wedges, orbital temperature dots, center `%` + `CPU` readout (§5.1).
+   - **CPU dial widget** (custom `egui::Painter` / `epaint::Shape`) replicating the v1 radial instrument: outer 100-sample radial history ring (config `history_samples`, v1 `historyNumSegments`) with 72-tick radial graduation, 270° GHz speed arc with curved label, per-core annulus wedges, orbital temperature dots, center `%` + `CPU` readout (§5.1).
    - **Memory block-matrix widget**: square-cell 2D grid (8px cells / 4px spacing) shaded by usage state (active / buff-cache / free) with top-left `MEMORY` and top-right `Used / Total GiB` header row (§5.2).
    - Live background polling thread/channel driving `eframe` repaint-on-demand (`ctx.request_repaint()`), plus `--demo` CLI flag.
 4. Automated headless UI verification (`egui_kittest` + geometry/pixel gates + PNG export to `refactor/poc/artifacts/dashboard_standard.png` (`1440x900`) and `dashboard_ultrawide.png` (`2400x600`)), plus the mandatory vision-model review gate (§6).
@@ -178,7 +178,7 @@ Single square SVG-equivalent canvas (v1 `viewBox 0 0 300 300`, `r = 145`, center
 
 | Ring | Radius band (×r) | v1 component | Rendering (v2) |
 | :--- | :--- | :--- | :--- |
-| History ring | `0.8r → r` (116→145) | `CpuHistoryGraph` | **60 radial bars** (v1 uses 100 slots; v2 uses the 60-sample `RingBuffer`). Each bar is an annulus sector spanning `2π/60` minus 0.005 rad angular padding, filled outward to `inner + (outer-inner)·usage`. Fill `PRIMARY` (`.cpu-history-bar` = `fill: #FFFFFF`); bars older than the most recent 45 samples fade to transparent over 5s (v1 `cpu-fade-out`). Radial guides behind it (§ below). |
+| History ring | `0.8r → r` (116→145) | `CpuHistoryGraph` | **100 radial bars** (config `history_samples`, default = v1's 100 slots). Each bar is an annulus sector spanning `2π/100` minus 0.005 rad angular padding, filled outward to `inner + (outer-inner)·usage`. Fill `PRIMARY` (`.cpu-history-bar` = `fill: #FFFFFF`); bars older than the most recent 75 samples (the oldest quarter of the ring) fade to transparent over 5s (v1 `cpu-fade-out`). Radial guides behind it (§ below). |
 | History tick backdrop | same band | `CpuHistoryGraphBackground` | **72 radial tick marks** every 5°: every 3rd tick (i%3==0, i.e. 24 major ticks) is `GUIDE_PRIMARY` and longer (inner end at ¾ of band), minor ticks `GUIDE_SECONDARY` ending at ⅞ of band. Plus concentric guide circles at `inner + ¼·band` and `inner + ½·band` (`GUIDE_SECONDARY`), and inner/outer boundary circles (`CPU_DIVIDER` / `GUIDE_PRIMARY`). |
 | Speed arc | `0.65r → 0.75r` (94.25→108.75) | `CpuSpeedGraph` + `SpeedBar` | **76 radial tick lines** (75 segments, `i/75`) spanning **270°** from `0.75π` to `2.25π` (gap at top-left, i.e. 135°→405°, opening at the upper-left/9-o'clock-to-12-o'clock side per v1 angles). Ticks are 1px lines from inner to outer radius; ticks ≤ `speed/maxSpeed` are `PRIMARY`, the rest `GUIDE_PRIMARY`. Value is linearly interpolated over 50 samples (v1 `LinearInterpolatedObservable`). |
 | Speed label | mid-band `(0.65+0.75)/2·r = 0.7r` | `SpeedLabel` | Curved text `"{cur:.2} GHz / {max:.2} GHz"` on a semicircular path at radius `0.7r`, centered at bottom (`M cx-ρ cy A ρ ρ 0 0 0 cx+ρ cy`), `text-anchor` at 50% offset → bottom-center; 12px Exo regular `PRIMARY`. |
@@ -186,7 +186,7 @@ Single square SVG-equivalent canvas (v1 `viewBox 0 0 300 300`, `r = 145`, center
 | Temp orbit | center band, dot ring at `0.3r` (mid of inverted 0.2r–0.4r band) | `CpuTemperatureGraph` | **12 dots, r=2px**, equally spaced on a circle of radius `(0.2r+0.4r)/2 = 0.3r` (43.5px in viewBox units); dot color lerps `#FFFFFF → #FF0000` over temp 80→100°C (`WHITE_RED_GRADIENT`), clamped; each new sample replaces the oldest dot, dots fade out 5s after half an orbit. If `TempReading::Unavailable`, draw nothing (graceful absence, no placeholder dot). |
 | Center readout | center | `CpuUsageOverall` | Two text runs at `(cx, cy-5)` and `(cx, cy+20)` (viewBox units): overall usage integer (`toFixed(0)`, no `%` glyph in v1) 30px Exo Light `PRIMARY`, and `CPU` 12px Exo Bold `PRIMARY` beneath. Update throttled 1-in-4 samples in v1; v2 may update per poll. |
 
-**Angles/geometry:** all angles start at 0 = 3-o'clock, increasing clockwise-in-screen (v1 SVG convention `y+`). Speed arc sweep = 270°. History has 60 equal sectors. Cores: `wedge = 2π/N`, no rotation.
+**Angles/geometry:** all angles start at 0 = 3-o'clock, increasing clockwise-in-screen (v1 SVG convention `y+`). Speed arc sweep = 270°. History has 100 equal sectors (config `history_samples`). Cores: `wedge = 2π/N`, no rotation.
 
 **egui mapping:** draw with `epaint::Shape::convex_path` / `circle_path` + `Mesh` vertices; curved GHz label may use `epaint` text on a path approximation (manual per-glyph rotation) or a horizontal bottom-center fallback ONLY if the vision review explicitly passes it (default: implement the curve).
 
@@ -223,11 +223,11 @@ Ground truth: **`refactor/poc/reference/v1_reference_full.png`** (97KB, full-das
 | **Tier 1 — automated** | every loop iteration, before a task can be checked off | `cargo fmt --check` + `clippy -D warnings` + `cargo test --workspace` + **geometry/non-overlap/in-bounds assertions** + **rendered PNG export & pixel checks** (below) |
 | **Tier 2 — vision review** | at each phase completion (and before marking Phase 1 done) | A vision model performs a **side-by-side comparison** of `refactor/poc/artifacts/dashboard_standard.png` / `dashboard_ultrawide.png` against `refactor/poc/reference/v1_reference_full.png` and signs off on: monochrome palette fidelity, dial ring geometry (tick counts, arc span), center number+`CPU` placement, memory grid density/header layout, dot-lattice registration. Any mismatch of palette, layout, or widget identity is a blocking defect. Tier 2 does NOT replace Tier 1; Tier 1 failures block immediately. |
 
-### 6.2 Pre-seeded 60-sample mock data (mandatory)
+### 6.2 Pre-seeded 100-sample mock data (mandatory)
 
-Snapshot tests MUST run against `MockTelemetryProvider` **pre-seeded with 60 realistic samples** — NOT 4 (or any near-empty) samples:
+Snapshot tests MUST run against `MockTelemetryProvider` **pre-seeded with 100 realistic samples** (config `history_samples`) — NOT 4 (or any near-empty) samples:
 
-- CPU history ring: 60 samples of plausible load (e.g. seeded PRNG band 20–70% with a couple of spikes to 90%+ so fade/alert states appear); ring buffer fully filled before first render.
+- CPU history ring: 100 samples of plausible load (e.g. seeded PRNG band 20–70% with a couple of spikes to 90%+ so fade/alert states appear); ring buffer fully filled before first render.
 - Per-core usages: non-uniform per-core values (0–100%) so wedge scales differ.
 - CPU speed: mid-range (e.g. 2.2 GHz) against a 3.6 GHz max → ~61% of the 270° arc active.
 - Temperature: within 80–100°C on at least one dot to exercise the white→red gradient (other dots below 80°C remain white).
@@ -240,7 +240,7 @@ Snapshot tests MUST run against `MockTelemetryProvider` **pre-seeded with 60 rea
    - For 1800×1000, 1440×900 (standard) and 2400×600 (ultra-wide): assert each widget's computed pixel rect equals the §4.2/§4.3 budget table entries exactly (±0px).
    - **Non-overlap:** all widget rect pairs are pairwise disjoint with ≥40px separation.
    - **In-bounds:** every rect lies strictly inside the window with ≥15px margin on all sides; CPU/MEM rects never intersect the 25px pad ring except where the lattice centers dictate.
-   - Dial: assert ring radii bands, 60 history sectors, 72 ticks, 76 speed ticks, 270° sweep, N core wedges == core count, 12 temp-dot slots (unit-testable via the shape-list builder).
+   - Dial: assert ring radii bands, 100 history sectors (config `history_samples`), 72 ticks, 76 speed ticks, 270° sweep, N core wedges == core count, 12 temp-dot slots (unit-testable via the shape-list builder).
    - Memory: assert `rows = floor(bodyH/12)`, `columns = floor(bodyW/12)`, grid centered, header texts present (`MEMORY`, `GiB` / `GiB` pattern) via accesskit label nodes.
 2. **PNG export:** every snapshot run writes `refactor/poc/artifacts/dashboard_standard.png` (1440×900) and `dashboard_ultrawide.png` (2400×600) — exact dimensions asserted.
 3. **Pixel checks:** background pixel at a lattice-off corner == `#242424`; ≥N pixels of pure `#FFFFFF` inside the CPU dial rect (history bars + core wedges) and inside the memory grid rect (active cells); ≥1 pixel in the `#FFFFFF→#FF0000` hot range within the temp-dot band if temp ≥80°C in mock; zero `#699CC2`/`#9E69C2`/`#C269B9` accent pixels (monochrome enforcement); mock step → non-zero pixel diff (proves data-driven rendering).
@@ -277,7 +277,7 @@ refactor/poc/
     │       ├── lib.rs          # TelemetryProvider, snapshots, RingBuffer<T>
     │       ├── config.rs       # Typed Config + defaults + TOML loader
     │       ├── sysinfo_provider.rs
-    │       └── mock_provider.rs # 60-sample pre-seeded deterministic mock
+    │       └── mock_provider.rs # 100-sample pre-seeded deterministic mock
     └── ott-ui/
         ├── Cargo.toml          # Depends on ott-core, eframe, egui (+ egui_kittest, image in dev-deps)
         ├── src/

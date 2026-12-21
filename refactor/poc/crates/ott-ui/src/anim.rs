@@ -14,6 +14,16 @@ pub const EASE_DURATION_MS: u64 = 250;
 /// (oldest slot at **exactly** 0.0). Live mode uses the wall clock instead.
 pub const HEADLESS_TICK_MS: u64 = 334;
 
+/// F7 repaint tiers (ms between frames while a primitive moves): the 250ms
+/// per-core ease (v1 CSS transition) wants frame-accurate steps, the lagged
+/// speed-arc walk stays smooth at ~15Hz, and the slow linear fades are
+/// imperceptible at ~4Hz — together they replace F1's always-on 33ms re-arm.
+pub const EASE_REPAINT_MS: u64 = 33;
+/// Coarser tier for the lagged speed-arc walk (still ~15Hz while it moves).
+pub const WALK_REPAINT_MS: u64 = 66;
+/// Coarsest tier for the slow linear fades (dial history/temp + hex badges).
+pub const FADE_REPAINT_MS: u64 = 250;
+
 /// Lagged linear interpolation of a value stream (v1
 /// `linearInterpolatedObservable.ts`): the rendered value trails the source
 /// by one update period, which is what makes v1's speed arc sweep smoothly
@@ -56,9 +66,12 @@ impl LinearInterpolator {
                 // v1: `currentTime = now - (newTime - oldTime)`, clamped to
                 // `newTime`; percent over the old→new span, clamped (v1
                 // extrapolates below `old_value` for pre-update `now`; we
-                // hold the old value instead).
+                // hold the old value instead — `saturating_sub` keeps the
+                // percent at 0 when `now` lands before `old_time`, e.g. when
+                // a sample is timestamped on the poller's clock and evaluated
+                // on the UI's).
                 let t = now_ms.saturating_sub(period).min(new_t);
-                let percent = ((t - old_t) as f32 / period as f32).clamp(0.0, 1.0);
+                let percent = ((t.saturating_sub(old_t)) as f32 / period as f32).clamp(0.0, 1.0);
                 old_v + (new_v - old_v) * percent
             }
             // v1: `else if (this.oldValue !== undefined) return this.oldValue`.
@@ -77,6 +90,34 @@ impl LinearInterpolator {
                 now_ms >= new_t.saturating_add(period)
             }
             _ => true,
+        }
+    }
+
+    /// The instant the walk completes (`new_time + period`); `None` before a
+    /// second sample lands (F7: repaint scheduling snaps to this event).
+    pub fn settles_at(&self) -> Option<u64> {
+        let old_t = self.old_time?;
+        let new_t = self.new_time?;
+        Some(new_t.saturating_add(new_t.saturating_sub(old_t)))
+    }
+
+    /// `true` while the walk actively moves the rendered value — a settled
+    /// walk, or one whose endpoints are equal, changes nothing on screen
+    /// (F7: static walks schedule no frames).
+    pub fn is_walking(&self, now_ms: u64) -> bool {
+        !self.is_settled(now_ms)
+            && self
+                .old_value
+                .is_some_and(|old| self.new_value.is_some_and(|new| old != new))
+    }
+
+    /// O4: signed change of the newest walk (`new − old`); `0.0` unless both
+    /// endpoints exist. The repaint scheduler dirty-gates walks whose visual
+    /// size falls below the rendered arc's resolution (`widgets::cpu`).
+    pub fn delta(&self) -> f32 {
+        match (self.old_value, self.new_value) {
+            (Some(old), Some(new)) => new - old,
+            _ => 0.0,
         }
     }
 }
@@ -117,6 +158,14 @@ impl EaseValue {
         self.start_ms = now_ms;
     }
 
+    /// O4: signed change of this transition (`to − from`). The repaint
+    /// scheduler dirty-gates eases whose total move stays below its visual
+    /// threshold (`widgets::cpu`) — a stable target retargets to a δ=0 ease
+    /// that would otherwise arm frames rendering identical pixels.
+    pub fn delta(&self) -> f32 {
+        self.to - self.from
+    }
+
     /// The eased value at `now_ms`: `from + (to - from) · ease(progress)`,
     /// progress clamped into 0..=1 (endpoints held exactly).
     pub fn value_at(&self, now_ms: u64) -> f32 {
@@ -129,6 +178,12 @@ impl EaseValue {
     /// changes the value).
     pub fn is_settled(&self, now_ms: u64) -> bool {
         now_ms.saturating_sub(self.start_ms) >= EASE_DURATION_MS
+    }
+
+    /// The instant this transition finishes (`start_ms + EASE_DURATION_MS`;
+    /// F7: repaint scheduling snaps to this event).
+    pub fn ends_at_ms(&self) -> u64 {
+        self.start_ms.saturating_add(EASE_DURATION_MS)
     }
 }
 
@@ -165,34 +220,58 @@ fn bezier_component(t: f32, c1: f32, c2: f32) -> f32 {
 
 /// Wall-clock `1.0 → 0.0` fade (v1 `main.scss`: `animation: fadeOut 5s
 /// forwards`): fully visible until [`Self::start`], then linear to **exactly**
-/// 0.0 at `start + FADE_DURATION_MS`, held at 0 afterwards. `None` reads 1.0.
-#[derive(Debug, Clone, Copy, Default, PartialEq)]
-pub struct FadeOut(Option<u64>);
+/// 0.0 at `start + duration_ms`, held at 0 afterwards. `None` reads 1.0.
+/// The default window is the v1 5s fade; [`Self::with_duration`] builds a
+/// fade tied to another cadence (F5: the hexagon badges use their probe
+/// interval).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct FadeOut {
+    start: Option<u64>,
+    duration_ms: u64,
+}
+
+impl Default for FadeOut {
+    fn default() -> Self {
+        Self {
+            start: None,
+            duration_ms: FADE_DURATION_MS,
+        }
+    }
+}
 
 impl FadeOut {
-    /// A fade that has not started (fully visible).
+    /// A fade that has not started (fully visible) over the v1 5s window.
     pub fn new() -> Self {
-        Self(None)
+        Self::default()
+    }
+
+    /// A fade over a custom window (never zero — keeps `alpha_at` division
+    /// safe for degenerate intervals).
+    pub fn with_duration(duration_ms: u64) -> Self {
+        Self {
+            start: None,
+            duration_ms: duration_ms.max(1),
+        }
     }
 
     /// Begin (or restart) the fade at `now_ms`.
     pub fn start(&mut self, now_ms: u64) {
-        self.0 = Some(now_ms);
+        self.start = Some(now_ms);
     }
 
     /// Clear the flag (v1 removes the `cpu-fade-out` class when the slot is
     /// rewritten): back to fully visible, animation clock stopped.
     pub fn reset(&mut self) {
-        self.0 = None;
+        self.start = None;
     }
 
     /// Opacity at `now_ms`.
     pub fn alpha_at(&self, now_ms: u64) -> f32 {
-        match self.0 {
+        match self.start {
             None => 1.0,
             Some(start) => {
                 let elapsed = now_ms.saturating_sub(start) as f32;
-                (1.0 - (elapsed / FADE_DURATION_MS as f32).clamp(0.0, 1.0)).max(0.0)
+                (1.0 - (elapsed / self.duration_ms as f32).clamp(0.0, 1.0)).max(0.0)
             }
         }
     }
@@ -200,164 +279,17 @@ impl FadeOut {
     /// `true` while a fade is in flight at `now_ms` (used to gate live-mode
     /// repaint scheduling; finished/never-started fades need no frames).
     pub fn is_active(&self, now_ms: u64) -> bool {
-        self.0
-            .is_some_and(|start| now_ms < start.saturating_add(FADE_DURATION_MS))
+        self.start
+            .is_some_and(|start| now_ms < start.saturating_add(self.duration_ms))
+    }
+
+    /// The instant this fade reaches 0 (`start + duration_ms`); `None` before
+    /// it starts (F7: repaint scheduling snaps to this event).
+    pub fn ends_at_ms(&self) -> Option<u64> {
+        self.start
+            .map(|start| start.saturating_add(self.duration_ms))
     }
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    // -- LinearInterpolator (v1 linearInterpolatedObservable.ts) ------------
-
-    #[test]
-    fn interpolator_lags_one_period_then_walks_old_to_new() {
-        let mut it = LinearInterpolator::new();
-        // v1: with no old value yet, reads 0.
-        assert_eq!(it.value_at(0), 0.0);
-        // First update: still reads 0 (oldValue undefined in v1).
-        it.update(0.2, 0);
-        assert_eq!(it.value_at(0), 0.0);
-        assert_eq!(
-            it.value_at(1_000),
-            0.0,
-            "single sample: nothing to interpolate"
-        );
-        // Second update at t=1000: period = 1000, the walk runs 0→0.2 over
-        // [1000, 2000] evaluated at now - period.
-        it.update(0.8, 1_000);
-        // Start of the lag window: holds the OLD value.
-        assert!((it.value_at(1_000) - 0.2).abs() < 1e-6);
-        assert!((it.value_at(1_000) - it.value_at(0)).abs() < 1e-6);
-        // Mid window: halfway between old and new.
-        assert!((it.value_at(1_500) - 0.5).abs() < 1e-6);
-        // End of the window: exactly the new value (clamped at new_time).
-        assert!((it.value_at(2_000) - 0.8).abs() < 1e-6);
-        // Past the window: holds the new value.
-        assert!((it.value_at(9_000) - 0.8).abs() < 1e-6);
-        // Settled exactly when the walk catches up (now >= new + period).
-        assert!(!it.is_settled(1_999));
-        assert!(it.is_settled(2_000));
-    }
-
-    #[test]
-    fn interpolator_clamps_and_degenerates() {
-        let mut it = LinearInterpolator::new();
-        it.update(1.0, 500);
-        it.update(0.0, 500); // zero period: jump straight to the new value.
-        assert!((it.value_at(500) - 0.0).abs() < 1e-6);
-        assert!((it.value_at(9_999) - 0.0).abs() < 1e-6);
-        assert!(it.is_settled(500), "zero period settles immediately");
-
-        let mut it = LinearInterpolator::new();
-        it.update(1.0, 0);
-        it.update(0.0, 1_000);
-        // Pre-update `now` never extrapolates below the old value.
-        assert!((it.value_at(0) - 1.0).abs() < 1e-6);
-        // Monotone walk across the window.
-        let mut prev = f32::MAX;
-        for now in (0..=2_000u64).step_by(100) {
-            let v = it.value_at(now);
-            assert!(v <= prev + 1e-6);
-            assert!((0.0..=1.0).contains(&v));
-            prev = v;
-        }
-    }
-
-    // -- EaseValue (v1 250ms ease-in-out) ------------------------------------
-
-    #[test]
-    fn ease_value_hits_start_mid_end_exactly() {
-        let mut e = EaseValue::new();
-        assert_eq!(e.value_at(0), 0.0, "v1 bars start at scale 0");
-        e.retarget(1.0, 100);
-        // Start: holds `from`.
-        assert!((e.value_at(100) - 0.0).abs() < 1e-6);
-        // Mid: the symmetric ease-in-out curve maps 0.5 → 0.5.
-        assert!((e.value_at(100 + EASE_DURATION_MS / 2) - 0.5).abs() < 1e-3);
-        // End: exactly `to`, and held afterwards.
-        assert!((e.value_at(100 + EASE_DURATION_MS) - 1.0).abs() < 1e-6);
-        assert!((e.value_at(100 + 10 * EASE_DURATION_MS) - 1.0).abs() < 1e-6);
-        assert!(!e.is_settled(100 + EASE_DURATION_MS - 1));
-        assert!(e.is_settled(100 + EASE_DURATION_MS));
-    }
-
-    #[test]
-    fn ease_value_curve_is_monotone_s_and_clamps() {
-        // The bezier itself: endpoints exact, symmetric midpoint, monotone.
-        assert!((ease_in_out(0.0)).abs() < 1e-6);
-        assert!((ease_in_out(1.0) - 1.0).abs() < 1e-6);
-        assert!((ease_in_out(0.5) - 0.5).abs() < 1e-3);
-        let mut prev = -1.0f32;
-        for i in 0..=100 {
-            let y = ease_in_out(i as f32 / 100.0);
-            assert!(y >= prev - 1e-6, "ease must be monotone");
-            assert!((-1e-6..=1.0 + 1e-6).contains(&y));
-            prev = y;
-        }
-        // Ease-in-out is slower than linear at the start, faster mid… and
-        // clamps outside [0,1] progress.
-        let mut e = EaseValue::new();
-        e.retarget(10.0, 0);
-        assert!(e.value_at(60) < 6.0, "ease-in starts slow");
-        assert!((e.value_at(0) - 0.0).abs() < 1e-6);
-        assert!((e.value_at(99_999) - 10.0).abs() < 1e-6);
-        // Mid-flight retarget continues from the current animated value.
-        let mut e = EaseValue::new();
-        e.retarget(1.0, 0);
-        let midway = e.value_at(125);
-        e.retarget(0.0, 125);
-        assert!(
-            (e.value_at(125) - midway).abs() < 1e-6,
-            "continuous retarget"
-        );
-        assert!((e.value_at(375) - 0.0).abs() < 1e-6);
-    }
-
-    // -- FadeOut (v1 fadeOut 5s forwards) ------------------------------------
-
-    #[test]
-    fn fade_out_ramps_one_to_exactly_zero_over_five_seconds() {
-        let f = FadeOut::new();
-        assert_eq!(f.alpha_at(0), 1.0, "unflagged reads fully visible");
-        assert!(!f.is_active(0));
-
-        let mut f = FadeOut::new();
-        f.start(1_000);
-        // Just flagged: still fully visible (v1 animation starts at opacity 1).
-        assert_eq!(f.alpha_at(1_000), 1.0);
-        assert!(f.is_active(1_000));
-        // Quarter / half / four-fifths of the 5s window.
-        assert!((f.alpha_at(1_000 + 1_250) - 0.75).abs() < 1e-6);
-        assert!((f.alpha_at(1_000 + 2_500) - 0.5).abs() < 1e-6);
-        assert!((f.alpha_at(1_000 + 4_000) - 0.2).abs() < 1e-6);
-        // EXACTLY 0.0 at the 5s mark — and held at 0 (`forwards`).
-        assert_eq!(f.alpha_at(1_000 + FADE_DURATION_MS), 0.0);
-        assert_eq!(f.alpha_at(1_000 + 10 * FADE_DURATION_MS), 0.0);
-        assert!(!f.is_active(1_000 + FADE_DURATION_MS));
-        // Monotone ramp into zero, never negative.
-        let mut prev = f32::MAX;
-        for elapsed in (0..=FADE_DURATION_MS).step_by(50) {
-            let a = f.alpha_at(1_000 + elapsed);
-            assert!(a <= prev + 1e-6);
-            assert!((0.0..=1.0).contains(&a));
-            prev = a;
-        }
-    }
-
-    #[test]
-    fn fade_out_reset_restarts_and_pre_start_reads_one() {
-        let mut f = FadeOut::new();
-        f.start(0);
-        assert_eq!(f.alpha_at(0), 1.0);
-        // Restarting mid-fade re-arms the clock from 1.0.
-        f.start(3_000);
-        assert_eq!(f.alpha_at(3_000), 1.0);
-        assert!((f.alpha_at(5_500) - 0.5).abs() < 1e-6);
-        // Reset clears the flag (slot rewritten): visible again.
-        f.reset();
-        assert_eq!(f.alpha_at(8_000), 1.0);
-        assert!(!f.is_active(8_000));
-    }
-}
+mod tests;

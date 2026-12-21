@@ -19,8 +19,10 @@ const MOCK_VRAM_TOTAL_BYTES: u64 = 8 * 1024 * 1024 * 1024;
 const MOCK_CORES: usize = 8;
 /// Rated (max) frequency of the fake CPU, GHz — the speed arc's 100% mark.
 const MOCK_MAX_FREQ_GHZ: f32 = 3.6;
-/// Number of pre-seeded history samples (SPEC §6.2: never render a near-empty ring).
-pub const PRESEED_SAMPLES: usize = 60;
+/// Number of pre-seeded history samples (SPEC §6.2: never render a near-empty
+/// ring). O3: matches the 100-segment dial history ring (v1
+/// `historyNumSegments: 100`), so a pre-seeded render fills it exactly.
+pub const PRESEED_SAMPLES: usize = 100;
 /// Fixed PRNG seed for the pre-seeded sequence (`SPEC.md` §6.2 determinism rule).
 const PRESEED_SEED: u64 = 0x0DEAD;
 
@@ -57,7 +59,8 @@ impl Rng {
     }
 }
 
-/// The deterministic SPEC §6.2 pre-seed sequence (60 snapshots, fixed seed).
+/// The deterministic SPEC §6.2 pre-seed sequence (100 snapshots, fixed
+/// seed).
 ///
 /// Shape of the run:
 /// * overall load: smooth-ish wave inside the 20–70% band with two spikes
@@ -139,14 +142,14 @@ const TEMP_HOT_TAIL: usize = 6;
 /// each snapshot differs from the previous one — ideal for exercising history
 /// rings and repaint logic without waiting on real hardware.
 ///
-/// [`preseeded_60`](Self::preseeded_60) hands out a leading run of
+/// [`preseeded`](Self::preseeded) hands out a leading run of
 /// SPEC §6.2-compliant "realistic" snapshots before falling back to the wave
 /// generator below.
 #[derive(Debug, Clone)]
 pub struct MockTelemetryProvider {
     frame: u64,
     /// Leading deterministic sequence handed out before wave generation
-    /// (see [`preseeded_60`](Self::preseeded_60)); empty for [`new`](Self::new).
+    /// (see [`preseeded`](Self::preseeded)); empty for [`new`](Self::new).
     preseed: Vec<SystemSnapshot>,
     preseed_idx: usize,
     /// T26: independent frame counter driving [`sample_network`](Self::sample_network).
@@ -173,7 +176,7 @@ impl MockTelemetryProvider {
     /// against the rated max, temps climbing into the 80–100°C gradient band,
     /// realistic active + buff/cache RAM). Later samples fall back to the
     /// wave generator, so history keeps evolving.
-    pub fn preseeded_60() -> Self {
+    pub fn preseeded() -> Self {
         Self {
             frame: 0,
             preseed: preseed_sequence(),
@@ -273,7 +276,8 @@ impl Default for MockTelemetryProvider {
 ///
 /// Includes a `System Idle Process` row so [`reduce_by_name`](crate::reduce_by_name)'s
 /// idle filter is exercised end-to-end, plus multi-instance groups (`chrome`,
-/// `node`) whose summed CPU/mem the grouping tests assert.
+/// `node`) whose summed CPU/mem the grouping tests assert. CPU values are
+/// already on F6's normalized scale — % of **total** system CPU, 0.0–100.0.
 pub fn mock_process_rows() -> Vec<ProcessInstance> {
     let row = |pid: u32, name: &str, command: &str, cpu: f32, mem_mib: u64| ProcessInstance {
         pid,

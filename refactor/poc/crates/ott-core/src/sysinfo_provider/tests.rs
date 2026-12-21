@@ -30,25 +30,77 @@ fn sysinfo_provider_smoke() {
     }
 }
 
-/// T22: the 3s cadence gate fires on the first call, stays cached inside
-/// the interval, and refreshes again once the interval elapses.
+/// T22: the cadence gate fires on the first call, stays cached inside
+/// the interval, and refreshes again once the interval elapses. O3: the
+/// interval is injected (v1 default: 3s).
 #[test]
 fn process_refresh_gate_fires_first_then_on_interval() {
+    let interval = Duration::from_millis(Config::default().process_poll_interval_ms);
     let now = Instant::now();
-    assert!(process_refresh_due(None, now), "first call must fire");
+    assert!(
+        process_refresh_due(None, now, interval),
+        "first call must fire"
+    );
 
     let recent = now
         .checked_sub(Duration::from_millis(500))
         .expect("instant arithmetic");
-    assert!(!process_refresh_due(Some(recent), now), "inside 3s: cached");
-
-    let elapsed = now
-        .checked_sub(PROCESS_REFRESH_INTERVAL)
-        .expect("instant arithmetic");
     assert!(
-        process_refresh_due(Some(elapsed), now),
+        !process_refresh_due(Some(recent), now, interval),
+        "inside 3s: cached"
+    );
+
+    let elapsed = now.checked_sub(interval).expect("instant arithmetic");
+    assert!(
+        process_refresh_due(Some(elapsed), now, interval),
         "exactly at the interval: refresh"
     );
+}
+
+/// O3: `with_config` wires the v1 cadences/targets — the process gate uses
+/// the configured interval (not a hardcoded 3s) and the interface preference
+/// wins over default-route resolution when present.
+#[test]
+fn with_config_wires_intervals_and_interface_preference() {
+    let config = Config {
+        process_poll_interval_ms: 7_000,
+        cpu_temp_interval_ms: 2_000,
+        network_interface: "lo".to_string(),
+        ..Config::default()
+    };
+    let provider = SysinfoProvider::with_config(&config);
+    assert_eq!(provider.process_interval, Duration::from_millis(7_000));
+    assert_eq!(provider.temp_interval, Duration::from_millis(2_000));
+    assert_eq!(provider.interface, "lo");
+
+    // `lo` is a real interface on every host: the preference resolves to it.
+    let Ok(networks) = Networks::new_with_refreshed_list() else {
+        return; // No interface table on this host: nothing to assert.
+    };
+    assert_eq!(
+        resolve_interface("lo", &networks).as_deref(),
+        Some("lo"),
+        "a configured, present interface wins"
+    );
+    // "default" (and a vanished name) fall back to auto-resolution.
+    assert!(resolve_interface("definitely-not-an-iface", &networks).is_some());
+    assert!(resolve_interface("default", &networks).is_some());
+}
+
+/// O3: the temp cadence caches between fires — two back-to-back reads inside
+/// the interval share one sysfs read (identical stamp), and the first call
+/// always reads (the dashboard must not start temp-less).
+#[test]
+fn temp_cadence_caches_between_fires() {
+    let config = Config {
+        cpu_temp_interval_ms: 60_000, // far beyond the test run
+        ..Config::default()
+    };
+    let mut provider = SysinfoProvider::with_config(&config);
+    let first = provider.sample_temp();
+    assert!(provider.last_temp_read.is_some(), "first call must read");
+    let second = provider.sample_temp();
+    assert_eq!(first, second, "inside the interval: cached reading");
 }
 
 /// T22 real smoke: the process engine enumerates, groups, and caches
@@ -78,10 +130,35 @@ fn sysinfo_process_smoke() {
             cpu,
             g.cpu
         );
+        // F6: every reading is on the normalized total-capacity scale —
+        // never a raw per-core value above 100.
+        for p in &g.processes {
+            assert!(
+                (0.0..=100.0).contains(&p.cpu),
+                "process {} cpu {}% outside the 0–100 total-capacity band",
+                p.name,
+                p.cpu
+            );
+        }
     }
 
     // Immediate second call: inside the 3s window → cached, not refreshed.
     assert_eq!(provider.sample_processes(), groups);
+}
+
+/// F6: the normalization denominator is sysinfo's detected CPU list (the
+/// same count its `cores × 100` per-process cap uses), never zero.
+#[test]
+fn logical_core_count_matches_the_hosts_cpu_list() {
+    let provider = SysinfoProvider::new();
+    let Ok(system) = provider.system.as_ref() else {
+        return; // sysinfo unavailable on this host — nothing to compare.
+    };
+    let cores = logical_core_count(system);
+    assert!(cores >= 1, "core count must never be zero");
+    if !system.cpus().is_empty() {
+        assert_eq!(cores, system.cpus().len());
+    }
 }
 
 /// T26 smoke: the first sample only baselines the counters (`None`), the

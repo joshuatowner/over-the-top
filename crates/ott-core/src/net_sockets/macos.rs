@@ -493,7 +493,7 @@ fn process_name(pid: i32) -> Option<String> {
     let end = buf[..len].iter().position(|&b| b == 0).unwrap_or(len);
     let path = std::str::from_utf8(&buf[..end]).ok()?;
     let base = path
-        .rsplit(|c| c == '/' || c == '\\')
+        .rsplit(['/', '\\'])
         .next()
         .filter(|name| !name.is_empty())?;
     Some(base.to_owned())

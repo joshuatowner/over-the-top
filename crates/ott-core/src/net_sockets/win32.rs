@@ -413,7 +413,7 @@ fn process_image_name(pid: u32) -> Option<String> {
         let end = buf[..len].iter().position(|&c| c == 0).unwrap_or(len);
         let path = String::from_utf16_lossy(&buf[..end]);
         let base = path
-            .rsplit(|c| c == '\\' || c == '/')
+            .rsplit(['\\', '/'])
             .next()
             .filter(|name| !name.is_empty())?;
         Some(base.to_owned())

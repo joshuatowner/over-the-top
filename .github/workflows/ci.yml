@@ -65,11 +65,15 @@ jobs:
       # --- Linux prep: software Vulkan (lavapipe) for the egui_kittest
       # wgpu renders in `cargo test`; not preinstalled on runner images
       # (03a §2.1/§4.2). xvfb is for the windowed smoke below.
-      - name: Install lavapipe + xvfb (Linux)
+      # `libxkbcommon-x11-0` (pulls `libxkbcommon0`): winit's X11 backend
+      # dlopens `libxkbcommon-x11.so.0` at window creation — without it the
+      # smoke binary panics "Library libxkbcommon-x11.so could not be loaded"
+      # (run 51278921388). Rendering itself is wgpu/Vulkan → lavapipe.
+      - name: Install lavapipe + xvfb + xkbcommon (Linux)
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y mesa-vulkan-drivers vulkan-tools xvfb
+          sudo apt-get install -y mesa-vulkan-drivers vulkan-tools xvfb libxkbcommon-x11-0
 
       - name: Vulkan sanity check — fail fast if lavapipe did not register (Linux)
         if: runner.os == 'Linux'
@@ -110,8 +114,11 @@ jobs:
           esac
 
       # --- debuggability: upload whatever the renderers left behind (03a §4.4)
+      # v7 = Node.js 24 runtime (v4 is Node 20 → deprecation warning; Node 20
+      # was removed from runners 2026-09-16). `name`/`path`/`if-no-files-found`
+      # inputs are unchanged v4 → v7.
       - name: Upload UI artifacts on failure
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         if: failure()
         with:
           name: ui-artifacts-${{ matrix.os }}

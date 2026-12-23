@@ -269,7 +269,7 @@ pub(crate) fn io_entry_properties(entry: IOObject) -> Option<CFDictionaryRef> {
             0, // no recursive/parent iteration — object-local properties only
         ) == KERN_SUCCESS
     };
-    ok.then(|| properties as CFDictionaryRef)
+    ok.then_some(properties as CFDictionaryRef)
 }
 
 /// Whether `entry` dynamically casts to `class_name` (subclasses count).

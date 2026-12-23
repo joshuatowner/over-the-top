@@ -1,53 +1,55 @@
-# electron-quick-start-typescript
+# Over-the-Top
 
-**Clone and run for a quick way to see Electron in action.**
+A native, GPU-accelerated monochrome HUD system monitor written in Rust (`egui`/`eframe`).
 
-This is a typescript port of the [Electron Quick Start repo](https://github.com/electron/electron-quick-start) -- a minimal Electron application based on the [Quick Start Guide](http://electron.atom.io/docs/tutorial/quick-start) within the Electron documentation.
+Replaces the legacy Electron app (preserved on tag `v1-legacy` and branch `backup/pre-ui-refresh`).
 
-**Use this app along with the [Electron API Demos](http://electron.atom.io/#get-started) app for API code examples to help you get started.**
+## Architecture
 
-A basic Electron application needs just these files:
+- **`crates/ott-core`** — strictly UI-free telemetry engine (CPU, memory, disks, processes, GPU, network, socket ownership, diagnostics, GeoIP, alerts).
+- **`crates/ott-ui`** — `egui`/`eframe` `0.38` dashboard rendered on a charcoal `#242424` monochrome palette with `#c40606` reserved for critical/firing states.
+- **`packaging/`** — Linux desktop entry, icons (`.svg`/`.ico`/`.icns`), AppStream metainfo, and `package_linux.sh`.
 
-- `package.json` - Points to the app's main file and lists its details and dependencies.
-- `main.ts` - Starts the app and creates a browser window to render HTML. This is the app's **main process**.
-- `index.html` - A web page to render. This is the app's **renderer process**.
+## Features
 
-You can learn more about each of these components within the [Quick Start Guide](http://electron.atom.io/docs/tutorial/quick-start).
+- **Concentric CPU dial** with live per-core bars, history ring, and optical speed readout.
+- **Memory block-matrix** and responsive ultrawide (`2560×733`) layouts.
+- **GPU strip** via runtime-loaded NVIDIA NVML (default-on, auto-hides if absent) plus Linux AMD `sysfs`/`hwmon` fallback.
+- **Disk Voronoi + Deep-Dive** with live `/proc/self/mounts` partitions, `hwmon` NVMe temp, and honest no-SMART status.
+- **File Usage analyzer** (`SUNBURST │ TREEMAP`) launched from any mounted partition.
+- **Unified Network Hub** (`GLOBAL │ PORTS │ DIAG`, auto-hides `WI-FI` when no radio exists) with one-click offline **DB-IP Lite** GeoIP download (CC BY 4.0, hot-reload).
+- **System Info panel** with authentic monochrome OS identity icons.
+- **Toggleable Alerts bar & drawer** (`Alt+A`), rules engine, and lightweight Settings view.
 
-## To Use
-
-To clone and run this repository you'll need [Git](https://git-scm.com) and [Node.js](https://nodejs.org/en/download/) (which comes with [npm](http://npmjs.com)) installed on your computer. From your command line:
-
-```bash
-# Clone this repository
-git clone https://github.com/electron/electron-quick-start-typescript
-# Go into the repository
-cd electron-quick-start-typescript
-# Install dependencies
-npm install
-# Run the app
-npm start
-```
-
-Note: If you're using Linux Bash for Windows, [see this guide](https://www.howtogeek.com/261575/how-to-run-graphical-linux-desktop-applications-from-windows-10s-bash-shell/) or use `node` from the command prompt.
-
-## Re-compile automatically
-
-To recompile automatically and to allow using [electron-reload](https://github.com/yan-foto/electron-reload), run this in a separate terminal:
+## Build & Run
 
 ```bash
-npm run watch
+cargo build --release -p ott-ui
+./target/release/ott-ui          # live telemetry
+./target/release/ott-ui --demo   # deterministic animated demo
 ```
 
-## Resources for Learning Electron
+### Optional Cargo Features (`ott-ui`)
 
-- [electron.atom.io/docs](http://electron.atom.io/docs) - all of Electron's documentation
-- [electron.atom.io/community/#boilerplates](http://electron.atom.io/community/#boilerplates) - sample starter apps created by the community
-- [electron/electron-quick-start](https://github.com/electron/electron-quick-start) - a very basic starter Electron app
-- [electron/simple-samples](https://github.com/electron/simple-samples) - small applications with ideas for taking them further
-- [electron/electron-api-demos](https://github.com/electron/electron-api-demos) - an Electron app that teaches you how to use Electron
-- [hokein/electron-sample-apps](https://github.com/hokein/electron-sample-apps) - small demo apps for the various Electron APIs
+- `nvml` *(default on)* — runtime-loaded NVIDIA telemetry via `libnvidia-ml.so.1`.
+- `desktop-notify` *(off by default)* — XDG D-Bus desktop notifications via `notify-rust`.
+- `gpu-shaders` *(off by default)* — experimental instanced WGSL SDF shader POC for dense dot layers.
+
+### Verify
+
+```bash
+./scripts/check_file_len.sh
+cargo fmt --all -- --check
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace
+```
+
+### Linux Packaging
+
+```bash
+./packaging/package_linux.sh   # outputs .tar.gz, .deb, and SHA256SUMS.txt in packaging/dist/
+```
 
 ## License
 
-[CC0 1.0 (Public Domain)](LICENSE.md)
+MIT — see [LICENSE](LICENSE). Third-party OS icon attributions are in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).

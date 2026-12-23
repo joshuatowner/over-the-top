@@ -1,7 +1,0 @@
-export function onlyUnique<T>(value: T, index: number, self: Array<T>) {
-  return self.indexOf(value) === index;
-}
-
-export function notUndefined<T>(value: T | undefined | null): value is T {
-  return !!value;
-}

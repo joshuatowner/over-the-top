@@ -1,0 +1,60 @@
+[package]
+name = "ott-ui"
+description = "Over-the-Top egui/eframe dashboard"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+
+[lints]
+workspace = true
+
+[features]
+# V2: NVML is compiled in by default so standard builds
+# (`cargo build --release -p ott-ui`) carry real NVIDIA GPU/VRAM telemetry
+# without extra flags. Graceful disable is runtime-only: if
+# `libnvidia-ml.so.1` fails to load or no NVIDIA GPU is present, the boot
+# probe reports no GPU and the VRAM strip stays hidden (visibility is
+# probe-driven — there is no config toggle). `--no-default-features` builds
+# the inert stub path in `ott-core` (byte-identical dashboards without NVML).
+# T34: forwards to `ott-core/nvml`.
+default = ["nvml"]
+nvml = ["ott-core/nvml"]
+# AL4: forwards to `ott-core/desktop-notify` — the rate-limited desktop
+# D-Bus notifier sink (E19 §7/§10). Off by default so standard builds stay
+# zero-D-Bus (`notify-rust`/`zbus` never compile); the default sink is the
+# silent `NoopNotifier` and the in-app annunciator stays the source of
+# truth. The desktop notifier's one-shot server probe degrades to a silent
+# no-op on headless hosts.
+desktop-notify = ["ott-core/desktop-notify"]
+# SH2 GPU instanced shader POC — strictly OFF by default: the default CPU
+# `Painter` build never compiles `widgets/gpu_shaders/` (the whole module is
+# `#[cfg(feature = "gpu-shaders")]`-gated), so standard builds stay
+# behavior-identical. `--features gpu-shaders` adds the reusable instanced
+# SDF pipeline skeleton (SH2) that later POC steps chain widgets onto.
+gpu-shaders = ["dep:bytemuck"]
+
+[dependencies]
+ott-core = { workspace = true }
+egui = { workspace = true }
+eframe = { workspace = true }
+# OI2: PNG decode for the embedded OS icon masks — the png-only feature set
+# keeps the release binary free of unused format decoders (image 0.25 is
+# already locked in the workspace: zero new runtime crates). Tests/examples
+# only ever touch PNGs, so the single entry serves every target.
+image = { workspace = true, features = ["png"] }
+# SH2: instance-POD safety (`Pod`/`Zeroable`/`cast_slice`) for the
+# feature-gated `gpu_shaders` module only — optional, so the default build's
+# dependency graph is untouched. bytemuck 1.x is already locked transitively
+# via egui/epaint (zero new crates compile); `derive` is requested explicitly
+# for stability even though the graph feature-unifies it on today.
+bytemuck = { version = "1", features = ["derive"], optional = true }
+
+[dev-dependencies]
+egui_kittest = { workspace = true, features = ["wgpu", "snapshot", "eframe"] }
+# SH2: hermetic WGSL syntax/semantic validation for the `gpu_shaders` unit
+# tests — naga parses + validates `sdf.wgsl` with no GPU device required.
+# naga 30 is already locked transitively via wgpu (zero new crates); the
+# `wgsl-in` feature gates the WGSL front end.
+naga = { version = "30", features = ["wgsl-in"] }

@@ -1,79 +1,346 @@
+# PK6 — Over-the-Top v2/v3 release workflow POC (staged, not yet activated).
+#
+# To activate: replace the obsolete `.github/workflows/release.yml` (2021
+# Electron/Wine pipeline — see 01_EXISTING_AUDIT.md) with this file, then push
+# a `v*` tag. Validated locally 2026-12-22: pyyaml (no duplicate keys) +
+# actionlint v1.7.12 — both clean.
+#
+# Design inputs: 02_PACKAGING_SURVEY.md §5 (hand-rolled tag-triggered native
+# 3-OS matrix; artifact set; unsigned phase 1), 03a §1 (runner labels),
+# 03b §4.3 option A (Linux old-base container — the glibc 2.44/libssl.so.4
+# wall), 04_LINUX_POC.md §4 (AppImage CI recipe), PK4/PK5 handoffs.
+#
+# Artifact set (all unsigned — phase-1 plan, 02 §4):
+#   Windows x86_64 : portable .zip + WiX 4 .msi        (windows-latest)
+#   macOS aarch64  : .dmg (.app inside) + .tar.gz      (macos-latest, native)
+#   macOS x86_64   : .dmg (.app inside) + .tar.gz      (cross-built on the
+#                   same ARM64 runner — 02 §5 "+x86_64 via cross"; never use
+#                   the deprecated -intel runner labels, 03a §2.3)
+#   Linux x86_64   : .tar.gz + .deb + .AppImage        (ubuntu:22.04 container
+#                   → floor glibc 2.35 + libssl.so.3, i.e. Ubuntu 22.04+/
+#                   Debian 12+; a native 26.04 build would need glibc 2.44)
+#   all            : SHA256SUMS.txt (global, computed in the release job)
+#
+# The release is created as a DRAFT so the first tagged run can be inspected
+# before anyone downloads it; flip `draft: false` once the pipeline is trusted.
+
 name: release
 
 on:
   push:
-    tags:
-    - 'v*' # Push events to matching v*, i.e. v1.0, v20.15.10
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
 
 jobs:
-  build:
-    runs-on: ubuntu-latest
-
+  windows:
+    name: windows-x86_64
+    runs-on: windows-latest
+    defaults:
+      run:
+        working-directory: .
     steps:
-    - uses: actions/checkout@v2
+      - uses: actions/checkout@v5
 
-    - name: Tag name
-      id: tag_name
-      run: |
-        echo ::set-output name=SOURCE_TAG::${GITHUB_REF#refs/tags/}
+      - name: Install Rust (stable)
+        uses: dtolnay/rust-toolchain@stable
 
-    - name: Update apt
-      run: |
-        sudo apt update
+      - name: Rust cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: .
 
-    - name: Install wine
-      run: |
-        sudo apt install wine64
-        sudo ln -sf /usr/bin/wine /usr/bin/wine64
+      - name: Read version
+        shell: pwsh
+        run: |
+          $Version = (Get-Content Cargo.toml | Select-String '^version = "(.*?)"').Matches[0].Groups[1].Value
+          "VERSION=$Version" | Out-File -FilePath $env:GITHUB_ENV -Append
+          echo "version=$Version"
 
-    - name: Install dependencies
-      run: yarn install
+      - name: cargo build --release
+        run: cargo build --release -p ott-ui
 
-    - name: Build package
-      run: yarn package
+      - name: Portable .zip
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force pkg | Out-Null
+          Compress-Archive -Path target/release/ott-ui.exe `
+            -DestinationPath "pkg/over-the-top-$env:VERSION-windows-x86_64.zip"
 
-    - name: Zip package
-      run: |
-        zip -r over-the-top-${{ steps.tag_name.outputs.SOURCE_TAG }}-win.zip out/over-the-top-win32-x64
-        zip -r over-the-top-${{ steps.tag_name.outputs.SOURCE_TAG }}-linux.zip out/over-the-top-linux-x64
-        zip -r over-the-top-${{ steps.tag_name.outputs.SOURCE_TAG }}-mac.zip out/over-the-top-darwin-x64
+      # WiX 4 MSI — Alacritty-proven pin (02 §1/§2.3); raw `wix build`, no
+      # cargo-wix wrapper. Scope defaults to per-machine; switch Package
+      # Scope="perUser" if the UAC prompt is unwanted. Unsigned (phase 1):
+      # SmartScreen will warn — that is the documented plan (02 §4.1).
+      - name: WiX 4 .msi installer
+        shell: pwsh
+        run: |
+          dotnet tool install --global wix --version 4.0.5
+          New-Item -ItemType Directory -Force msi-stage | Out-Null
+          Copy-Item target/release/ott-ui.exe msi-stage/
+          Copy-Item packaging/over-the-top.ico msi-stage/
+          $Wxs = @"
+          <?xml version="1.0" encoding="utf-8"?>
+          <Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+            <Package Name="Over-the-Top" Manufacturer="Over-the-Top contributors"
+                     Version="$env:VERSION" UpgradeCode="df4db6e4-5ae3-4a90-8261-c3b842fa7376">
+              <MajorUpgrade DowngradeErrorMessage="A newer version of Over-the-Top is already installed." />
+              <MediaTemplate EmbedCab="yes" />
+              <Icon Id="AppIcon" SourceFile="over-the-top.ico" />
+              <Property Id="ARPPRODUCTICON" Value="AppIcon" />
+              <StandardDirectory Id="ProgramFiles64Folder">
+                <Directory Id="INSTALLFOLDER" Name="Over-the-Top" />
+              </StandardDirectory>
+              <ComponentGroup Id="ProductComponents" Directory="INSTALLFOLDER">
+                <Component Id="MainExecutable" Guid="*">
+                  <File Id="AppExe" Source="ott-ui.exe" KeyPath="yes" />
+                  <Shortcut Id="StartMenuShortcut" Directory="ProgramMenuFolder"
+                            Name="Over-the-Top" WorkingDirectory="INSTALLFOLDER"
+                            Target="[INSTALLFOLDER]ott-ui.exe"
+                            Icon="AppIcon" IconIndex="0" />
+                </Component>
+              </ComponentGroup>
+              <Feature Id="Product" Title="Over-the-Top" Level="1">
+                <ComponentGroupRef Id="ProductComponents" />
+              </Feature>
+            </Package>
+          </Wix>
+          "@
+          Set-Content -Path msi-stage/over-the-top.wxs -Value $Wxs -Encoding utf8
+          wix build msi-stage/over-the-top.wxs -o "pkg/over-the-top-$env:VERSION-windows-x86_64.msi"
 
-    - name: Create a Release
-      id: create_release
-      uses: actions/create-release@v1
-      env:
-        GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-      with:
-        tag_name: ${{ github.ref }}
-        release_name: Release ${{ github.ref }}
+      - name: Upload artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: over-the-top-windows
+          path: pkg/*
 
-    - name: Upload Windows Release Zip
-      uses: actions/upload-release-asset@v1.0.2
-      env:
-        GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-      with:
-        upload_url: ${{ steps.create_release.outputs.upload_url }}
-        asset_path: ./over-the-top-${{ steps.tag_name.outputs.SOURCE_TAG }}-win.zip
-        asset_name: over-the-top-${{ steps.tag_name.outputs.SOURCE_TAG }}-win.zip
-        asset_content_type: application/zip
+  macos:
+    name: macos-${{ matrix.target }}
+    runs-on: macos-latest # macOS 26 ARM64 (macos-14 retired Nov 2026 — 03a §1)
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [aarch64-apple-darwin, x86_64-apple-darwin]
+    defaults:
+      run:
+        working-directory: .
+    steps:
+      - uses: actions/checkout@v5
 
-    - name: Upload Linux Release Zip
-      uses: actions/upload-release-asset@v1.0.2
-      env:
-        GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-      with:
-        upload_url: ${{ steps.create_release.outputs.upload_url }}
-        asset_path: ./over-the-top-${{ steps.tag_name.outputs.SOURCE_TAG }}-linux.zip
-        asset_name: over-the-top-${{ steps.tag_name.outputs.SOURCE_TAG }}-linux.zip
-        asset_content_type: application/zip
+      - name: Install Rust (stable + target)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
 
-    - name: Upload Mac Release Zip
-      uses: actions/upload-release-asset@v1.0.2
-      env:
-        GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-      with:
-        upload_url: ${{ steps.create_release.outputs.upload_url }}
-        asset_path: ./over-the-top-${{ steps.tag_name.outputs.SOURCE_TAG }}-mac.zip
-        asset_name: over-the-top-${{ steps.tag_name.outputs.SOURCE_TAG }}-mac.zip
-        asset_content_type: application/zip
+      - name: Rust cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: .
 
+      - name: Read version
+        run: |
+          VERSION="$(grep -m1 '^version = ' Cargo.toml | sed -E 's/.*"([^"]+)".*/\1/')"
+          echo "VERSION=$VERSION" >> "$GITHUB_ENV"
+
+      - name: cargo build --release
+        run: cargo build --release -p ott-ui --target "${{ matrix.target }}"
+
+      # Hand-rolled .app bundle (02 §2.4: "a hand-rolled Info.plist + cp -R,
+      # which is ~20 lines"). Unsigned + ad-hoc codesign: Apple Silicon needs
+      # a valid signature to launch (the linker usually ad-hoc-signs anyway;
+      # explicit is insurance). Gatekeeper still treats this as unsigned —
+      # that is the phase-1 plan with documented workarounds (02 §4.2).
+      - name: Build .app bundle
+        run: |
+          APP="Over-the-Top.app"
+          rm -rf "$APP"
+          mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
+          cp "target/${{ matrix.target }}/release/ott-ui" "$APP/Contents/MacOS/ott-ui"
+          cp packaging/over-the-top.icns "$APP/Contents/Resources/"
+          cat > "$APP/Contents/Info.plist" <<PLIST
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0">
+          <dict>
+            <key>CFBundleIdentifier</key><string>io.github.joshuatowner.OverTheTop</string>
+            <key>CFBundleName</key><string>Over-the-Top</string>
+            <key>CFBundleDisplayName</key><string>Over-the-Top</string>
+            <key>CFBundleExecutable</key><string>ott-ui</string>
+            <key>CFBundleIconFile</key><string>over-the-top</string>
+            <key>CFBundleShortVersionString</key><string>$VERSION</string>
+            <key>CFBundleVersion</key><string>$VERSION</string>
+            <key>CFBundlePackageType</key><string>APPL</string>
+            <key>LSMinimumSystemVersion</key><string>11.0</string>
+            <key>LSApplicationCategoryType</key><string>public.app-category.utilities</string>
+            <key>NSHighResolutionCapable</key><true/>
+          </dict>
+          </plist>
+          PLIST
+          codesign --force --sign - "$APP"
+
+      - name: .dmg (create-dmg) + .tar.gz
+        run: |
+          ARCH="${{ matrix.target }}"
+          mkdir -p pkg
+          brew install create-dmg
+          create-dmg --volname "Over-the-Top $VERSION" --app-dmg-folder \
+            "pkg/over-the-top-$VERSION-macos-${ARCH%%-*}.dmg" "Over-the-Top.app"
+          tar -czf "pkg/over-the-top-$VERSION-macos-${ARCH%%-*}.tar.gz" "Over-the-Top.app"
+
+      - name: Upload artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: over-the-top-macos-${{ matrix.target }}
+          path: pkg/*
+
+  linux:
+    name: linux-x86_64
+    runs-on: ubuntu-latest
+    # Old-base container (03b §4.3 option A — the recommended default):
+    # a native ubuntu-26.04 build links glibc 2.44 + libssl.so.4 and only
+    # runs on rolling distros (PK3b/PK5 measured). Building on 22.04 gives
+    # a glibc 2.35 / libssl.so.3 floor = Ubuntu 22.04+, Debian 12+, Fedora 36+.
+    # The rustls migration (option C) stays a logged follow-up refactor.
+    container: ubuntu:22.04
+    env:
+      CARGO_HOME: /cargo
+      RUSTUP_HOME: /rustup
+    defaults:
+      run:
+        working-directory: .
+    steps:
+      # The base image has no git; actions/checkout needs it. (No sudo in
+      # container jobs — everything runs as root.)
+      - name: Install git
+        run: |
+          apt-get update
+          DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends git ca-certificates
+
+      - uses: actions/checkout@v5
+
+      - name: Install build + packaging deps
+        run: |
+          DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+            build-essential pkg-config libssl-dev curl wget \
+            librsvg2-bin desktop-file-utils squashfs-tools
+
+      # Manual rustup (not dtolnay/rust-toolchain): explicit CARGO_HOME/
+      # RUSTUP_HOME keep the container job deterministic.
+      - name: Install Rust (stable)
+        run: |
+          curl -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain stable
+          echo "$CARGO_HOME/bin" >> "$GITHUB_PATH"
+
+      - name: Rust cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: .
+
+      - name: Read version
+        run: |
+          VERSION="$(grep -m1 '^version = ' Cargo.toml | sed -E 's/.*"([^"]+)".*/\1/')"
+          echo "VERSION=$VERSION" >> "$GITHUB_ENV"
+
+      # PK5's script: builds the release binary, stages the FHS tree
+      # (icons from over-the-top.svg via rsvg-convert), emits
+      # dist/over-the-top-<ver>-linux-x86_64.tar.gz + over-the-top_<ver>_amd64.deb.
+      # (Its per-job SHA256SUMS.txt is not uploaded — the release job writes
+      # the global one; the upload pattern below skips it.)
+      - name: Package .tar.gz + .deb (package_linux.sh)
+        run: ./packaging/package_linux.sh
+
+      # AppImage per 04_LINUX_POC.md §4. Job containers have no /dev/fuse,
+      # so both tools run via --appimage-extract-and-run (no FUSE mount).
+      - name: Package .AppImage (linuxdeploy + appimagetool)
+        run: |
+          wget -q https://github.com/linuxdeploy/linuxdeploy/releases/download/continuous/linuxdeploy-x86_64.AppImage
+          wget -q https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage
+          chmod +x linuxdeploy-x86_64.AppImage appimagetool-x86_64.AppImage
+          mkdir -p AppDir
+          cp -r packaging/dist/over-the-top/usr AppDir/
+          cp packaging/dist/over-the-top/usr/share/applications/over-the-top.desktop AppDir/
+          cp packaging/dist/over-the-top/usr/share/icons/hicolor/512x512/apps/over-the-top.png AppDir/
+          ./linuxdeploy-x86_64.AppImage --appimage-extract-and-run --appdir AppDir
+          ./appimagetool-x86_64.AppImage --appimage-extract-and-run \
+            AppDir "packaging/dist/over-the-top-$VERSION-linux-x86_64.AppImage"
+
+      - name: Upload artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: over-the-top-linux
+          # explicit extensions: the deb uses an underscore
+          # (over-the-top_<ver>_amd64.deb), and the bare `over-the-top`
+          # staging dir must not match.
+          path: |
+            packaging/dist/*.tar.gz
+            packaging/dist/*.deb
+            packaging/dist/*.AppImage
+
+  release:
+    name: GitHub Release
+    needs: [windows, macos, linux]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write # create the draft release + upload assets
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Download all artifacts
+        uses: actions/download-artifact@v4
+        with:
+          pattern: over-the-top-*
+          path: release
+          merge-multiple: true
+
+      - name: SHA256SUMS.txt (global)
+        run: |
+          cd release
+          # `over-the-top*` (no dash): the deb is over-the-top_<ver>_amd64.deb
+          sha256sum over-the-top* > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Release notes
+        run: |
+          VERSION="$(grep -m1 '^version = ' Cargo.toml | sed -E 's/.*"([^"]+)".*/\1/')"
+          cat > "$RUNNER_TEMP/release-notes.md" <<EOF
+          ## Over-the-Top $VERSION
+
+          Native, monochrome HUD system monitor (Rust / egui / wgpu).
+
+          ### Downloads
+
+          | Platform | Artifact |
+          |---|---|
+          | Windows x86_64 | \`over-the-top-$VERSION-windows-x86_64.zip\` (portable) · \`over-the-top-$VERSION-windows-x86_64.msi\` (installer) |
+          | macOS Apple Silicon | \`over-the-top-$VERSION-macos-aarch64.dmg\` · \`.tar.gz\` |
+          | macOS Intel | \`over-the-top-$VERSION-macos-x86_64.dmg\` · \`.tar.gz\` |
+          | Linux x86_64 | \`over-the-top-$VERSION-linux-x86_64.AppImage\` · \`over-the-top_${VERSION}_amd64.deb\` · \`over-the-top-$VERSION-linux-x86_64.tar.gz\` |
+
+          Verify downloads: \`sha256sum -c SHA256SUMS.txt\`
+
+          ### Trust notes (unsigned build — phase-1 plan)
+
+          - **Windows:** SmartScreen will show "Windows protected your PC" →
+            *More info* → *Run anyway*.
+          - **macOS 15+ (Sequoia and later):** the right-click→Open bypass is
+            gone. First launch: *System Settings → Privacy & Security → Open
+            Anyway* — or \`xattr -d com.apple.quarantine /Applications/Over-the-Top.app\`.
+          - **Linux:** no signing requirement. On distros without FUSE 2, run
+            the AppImage with \`--appimage-extract-and-run\`.
+          EOF
+
+      - name: Create draft GitHub release
+        uses: softprops/action-gh-release@v2 # spec pin; check for a newer major at activation
+        with:
+          tag_name: ${{ github.ref_name }}
+          name: Over-the-Top ${{ github.ref_name }}
+          body_path: ${{ runner.temp }}/release-notes.md
+          files: |
+            release/over-the-top*
+            release/SHA256SUMS.txt
+          draft: true # flip to false once the pipeline is trusted
+          fail_on_unmatched_files: true

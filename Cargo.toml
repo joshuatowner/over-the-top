@@ -1,0 +1,54 @@
+[workspace]
+resolver = "2"
+members = ["crates/ott-core", "crates/ott-ui"]
+
+[workspace.package]
+edition = "2021"
+version = "0.13.0"
+license = "MIT"
+authors = ["Joshua Towner <josh@towner.xyz>"]
+repository = "https://github.com/joshuatowner/over-the-top"
+
+# T24: complexity/length lints (thresholds live in clippy.toml). `missing_docs_in_private_items`
+# is deliberately NOT enabled; the CI gate escalates these warnings via `-D warnings`.
+[workspace.lints.clippy]
+too_many_lines = "warn"
+cognitive_complexity = "warn"
+too_many_arguments = "warn"
+
+[workspace.dependencies]
+ott-core = { path = "crates/ott-core" }
+egui = "0.38"
+eframe = "0.38"
+egui_kittest = "0.38"
+sysinfo = "0.40"
+serde = { version = "1", features = ["derive"] }
+toml = "0.9"
+directories = "6"
+# OI2: png-only by default — member crates opt into extra formats via
+# `features`; ott-ui (the only user) needs just the PNG decoder for its
+# embedded OS icon masks, so the release binary carries no unused codecs.
+image = { version = "0.25", default-features = false }
+# T26: real network probes (ott-core stays UI-free: none of these are UI crates).
+surge-ping = "0.9"
+reqwest = { version = "0.12", features = ["blocking"] }
+tokio = { version = "1", features = ["rt", "time", "net"] }
+# T34: real NVIDIA GPU telemetry behind ott-core's optional `nvml` feature
+# (dlopenes libnvidia-ml.so.1 at runtime — never a subprocess).
+nvml-wrapper = "0.13"
+# T38: statvfs `f_bfree` for df-consistent disk usage (Linux-only dependency).
+libc = "0.2"
+# GN2: offline-first GeoIP MMDB reader (user-supplied DB, zero network calls).
+# Pure Rust, tiny footprint (ipnetwork + memchr + serde + thiserror); the
+# default feature set is used — `mmap` stays off because its `open_mmap` is
+# `unsafe` and a user-swapped DB file makes that contract a footgun.
+maxminddb = "0.34"
+# PA9: gunzip the DB-IP Lite `.mmdb.gz` one-click download. Tiny pure-Rust
+# addition — `miniz_oxide` (its default backend) is already in the tree via
+# `image`, so this adds no new dependency compile, and zero shell is used.
+flate2 = "1"
+# AL2: XDG D-Bus desktop notifications — ott-core only, strictly behind the
+# off-by-default `desktop-notify` feature so the default build stays
+# zero-D-Bus (zbus compile churn can never block overnight builds). The
+# `AlertNotifier` trait isolates all of it behind one `send` seam.
+notify-rust = "4.19"

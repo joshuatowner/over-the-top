@@ -1,0 +1,122 @@
+# PK6 — Over-the-Top v2/v3 CI workflow POC (staged, not yet activated).
+#
+# To activate: copy to `.github/workflows/ci.yml` (replacing nothing — the repo
+# currently has no CI workflow, only the obsolete 2021 `release.yml`; see
+# 01_EXISTING_AUDIT.md). Validated locally 2026-12-22: pyyaml (no duplicate
+# keys) + actionlint v1.7.12 — both clean.
+#
+# Design inputs:
+#   - 03a_GH_ACTIONS_TESTING.md §1/§4/§5 (runner reality Dec 2026, lavapipe
+#     prep, xvfb smoke pattern, artifact upload on failure).
+#   - 02_PACKAGING_SURVEY.md §5 / PK4+PK5 handoffs (gates, Windows test job
+#     unblocked by PK4, check_file_len.sh scoping).
+#
+# Notes:
+#   - `macos-14` (named in the original task text) was RETIRED 2026-11-02
+#     (03a §1); `macos-latest` = macOS 26 ARM64, the supported label.
+#   - `check_file_len.sh` is a bash script using process substitution + GNU
+#     find; per the PK4 handoff it is scoped to the POSIX jobs. It checks
+#     file *content* of the same checkout, so one POSIX run covers all OSes.
+#   - The windowed-binary smoke is Linux-only for now (03a §4.1: the xvfb
+#     pattern is verified; Windows/macOS runner smokes are a follow-up).
+
+name: ci
+
+on:
+  pull_request:
+  push:
+    branches: [master]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  test:
+    name: ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false # one OS's WARP/Metal flake must not hide a Linux break (03a §5)
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    defaults:
+      run:
+        working-directory: .
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Install Rust (stable + rustfmt + clippy)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - name: Rust cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: .
+
+      # --- Linux prep: software Vulkan (lavapipe) for the egui_kittest
+      # wgpu renders in `cargo test`; not preinstalled on runner images
+      # (03a §2.1/§4.2). xvfb is for the windowed smoke below.
+      - name: Install lavapipe + xvfb (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y mesa-vulkan-drivers vulkan-tools xvfb
+
+      - name: Vulkan sanity check — fail fast if lavapipe did not register (Linux)
+        if: runner.os == 'Linux'
+        run: vulkaninfo --summary
+
+      # --- gates (order mirrors the local PK4 gate) ---
+      - name: check_file_len.sh (POSIX jobs; content check, see header)
+        if: runner.os != 'Windows'
+        run: ./scripts/check_file_len.sh
+
+      - name: cargo fmt
+        run: cargo fmt --all -- --check
+
+      - name: cargo clippy
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      # Includes crates/ott-ui/tests/ui_snapshots.rs (headless wgpu renders:
+      # lavapipe on Linux, WARP on Windows, Metal on macOS; GPU_LOCK in the
+      # test harness serializes rendering — emilk/egui#8918, 03a §2.2/§3.3).
+      - name: cargo test
+        run: cargo test --workspace
+
+      # --- Linux-only windowed-binary smoke (03a §4.3 / PK5 §3.2 pattern).
+      # OTT_HEADLESS=1 alone still dies in winit without a display server, so
+      # this must run under xvfb; --demo animates forever, so "survived 20 s"
+      # (timeout kill) is the pass condition.
+      - name: Release build + headless demo smoke (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          cargo build --release -p ott-ui
+          set +e
+          timeout --preserve-status 20 xvfb-run -a env OTT_HEADLESS=1 ./target/release/ott-ui --demo
+          code=$?
+          set -e
+          case "$code" in
+            0|124|143) echo "smoke OK (exit $code — survived, killed by timeout)" ;;
+            *) echo "smoke FAILED (exit $code)"; exit 1 ;;
+          esac
+
+      # --- debuggability: upload whatever the renderers left behind (03a §4.4)
+      - name: Upload UI artifacts on failure
+        uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: ui-artifacts-${{ matrix.os }}
+          path: |
+            artifacts/*.png
+            crates/ott-ui/tests/snapshots/**/*.new.png
+            crates/ott-ui/tests/snapshots/**/*.diff.png
+          if-no-files-found: ignore

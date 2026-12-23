@@ -1,0 +1,102 @@
+//! PA10 unit tests: the GeoIP hot-reload edge — the Ready transition
+//! fires the provider reload + socket-table resample exactly once per run,
+//! a busy provider keeps the edge armed, and a new Downloading run rearms
+//! it (the UPDATE path). The mock provider's `reload_geo` is the trait
+//! default (no-op); its deterministic 18-row socket table is the
+//! observable "the reload landed" signal.
+
+use super::*;
+use ott_core::{DownloadStatus, GeoStatus};
+
+/// Direct-mode app over the deterministic mock provider (the
+/// `direct_mode_pushes_one_sample_per_frame` construction).
+fn direct_app() -> OverTheTopApp {
+    let provider: ProviderHandle =
+        Arc::new(Mutex::new(Box::new(ott_core::MockTelemetryProvider::new())));
+    let config = ott_core::Config::default();
+    let probes = probes::ProbeSource::direct(&config);
+    OverTheTopApp::assemble(provider, None, config, probes)
+}
+
+/// The Ready edge fires once per run: the first Ready poll reloads (the
+/// mock provider's 18-row GEO LOADED table lands in the shared surface
+/// state), a second Ready poll is a no-op, and a fresh Downloading status
+/// rearms the edge so the next Ready fires again.
+#[test]
+fn geoip_ready_edge_reloads_once_per_run() {
+    let mut app = direct_app();
+    // Fresh app: the honest zero table (GEO-OFFLINE, zero rows).
+    assert!(app.global_net.rows().is_empty());
+    assert!(matches!(app.global_net.geo(), GeoStatus::Missing));
+
+    // First Ready: the reload lands — rows + GEO LOADED chip state.
+    app.geoip_apply(DownloadStatus::Ready);
+    assert!(app.geoip.reloaded, "the edge fires");
+    assert_eq!(app.global_net.rows().len(), 18);
+    assert!(matches!(app.global_net.geo(), GeoStatus::Loaded { .. }));
+
+    // Second Ready: the one-shot guard holds — wipe the surface, poll
+    // again, and nothing re-lands.
+    app.global_net
+        .refresh_sample(Vec::new(), GeoStatus::Missing, Vec::new());
+    app.geoip_apply(DownloadStatus::Ready);
+    assert!(
+        app.global_net.rows().is_empty(),
+        "the edge fires exactly once"
+    );
+
+    // A new run rearms: Downloading resets the guard, the next Ready fires.
+    app.geoip_apply(DownloadStatus::Downloading {
+        bytes: 0,
+        total: None,
+    });
+    assert!(!app.geoip.reloaded, "a new run re-arms the edge");
+    app.geoip_apply(DownloadStatus::Ready);
+    assert_eq!(app.global_net.rows().len(), 18, "the re-armed edge fires");
+}
+
+/// A busy provider lock keeps the edge armed: the Ready poll while the
+/// mutex is held reloads nothing, and the next poll (lock free) lands.
+#[test]
+fn geoip_ready_edge_retries_while_provider_is_busy() {
+    let mut app = direct_app();
+    // Clone the Arc so the guard never borrows `app` across the call.
+    let handle = app.provider.clone();
+    let guard = handle.lock().expect("provider lock");
+    app.geoip_apply(DownloadStatus::Ready);
+    assert!(
+        !app.geoip.reloaded,
+        "a busy provider keeps the edge armed (retry next frame)"
+    );
+    assert!(app.global_net.rows().is_empty());
+    drop(guard);
+    app.geoip_apply(DownloadStatus::Ready);
+    assert!(app.geoip.reloaded, "the retry lands once the lock frees");
+    assert_eq!(app.global_net.rows().len(), 18);
+}
+
+/// The view mapping: the surfaces read the drop-dir truth + the polled
+/// status; a failed run reports through the view's error line (UI-ready
+/// text, PA9 contract).
+#[test]
+fn geoip_view_maps_the_polled_status() {
+    let app = direct_app();
+    let view = app.geoip_view();
+    assert_eq!(view.status, DownloadStatus::Idle);
+    // The installed name mirrors the drop dir (None on a fresh box, or the
+    // real file when a DB is installed — both honest; just pin the shape).
+    assert_eq!(
+        view.installed.is_some(),
+        ott_core::geoip_data_dir().is_some_and(|dir| ott_core::discover_mmdb(&dir).is_some())
+    );
+    let mut app = direct_app();
+    app.geoip_apply(DownloadStatus::Failed("offline".to_owned()));
+    let view = app.geoip_view();
+    assert_eq!(view.error_line(), Some("offline"));
+    assert!(!view.busy());
+    // The status published into the view is the polled one (the surfaces'
+    // button/row input).
+    app.geoip_apply(DownloadStatus::Verifying);
+    assert_eq!(app.geoip_view().status, DownloadStatus::Verifying);
+    assert!(app.geoip_view().busy());
+}

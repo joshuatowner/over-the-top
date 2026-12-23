@@ -1,6 +1,13 @@
-node_modules/
-out/
-dist/
-.idea/
-yarn-error.log
-over-the-top.zip
+/target
+/artifacts
+/packaging/dist
+*.new.png
+*.diff.png
+__pycache__/
+*.pyc
+# Keep local research/archive & legacy JS dirs untouched on disk
+/refactor
+/node_modules
+/dist
+/out
+/.idea

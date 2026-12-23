@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Over-the-Top
+GenericName=System Monitor
+Comment=Native GPU-accelerated desktop system monitor
+Keywords=system;monitor;telemetry;cpu;memory;network;disk;gpu;
+Exec=ott-ui
+Icon=over-the-top
+Terminal=false
+Categories=System;Monitor;
+StartupNotify=true

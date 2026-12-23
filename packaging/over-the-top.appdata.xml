@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- AppStream metainfo for Over-the-Top (installed to
+     /usr/share/metainfo/ by packaging/package_linux.sh; consumed by App
+     centers, the .deb and future AppImage/Flatpak builds). Validated with
+     `appstreamcli validate` in the packaging script. -->
+<component type="desktop-application">
+  <id>io.github.joshuatowner.OverTheTop</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>MIT</project_license>
+  <name>Over-the-Top</name>
+  <summary>Native GPU-accelerated desktop system monitor</summary>
+  <description>
+    <p>
+      Over-the-Top is a native, monochrome HUD system monitor written in Rust
+      with egui/eframe. It ports the v1 dashboard: a concentric CPU dial, a
+      2D memory block-matrix, dotflow network lanes, hex status badges and
+      process/disk lists.
+    </p>
+    <p>
+      Telemetry comes from a UI-agnostic core (sysinfo on Linux, with an
+      optional NVML backend that dlopens libnvidia-ml.so.1 at runtime for
+      real GPU/VRAM figures). The Exo font family is embedded in the binary,
+      so the app is fully self-contained.
+    </p>
+  </description>
+  <url type="homepage">https://github.com/joshuatowner/over-the-top</url>
+  <launchable type="desktop-id">over-the-top.desktop</launchable>
+  <releases>
+    <release version="0.13.0" date="2026-12-22">
+      <description>
+        <p>Initial Linux packaging POC: portable tarball plus a
+        structurally valid .deb built from an FHS-style staging tree.</p>
+      </description>
+    </release>
+  </releases>
+</component>

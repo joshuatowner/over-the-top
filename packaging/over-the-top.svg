@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Over-the-Top app icon — source vector for the hicolor PNG set rendered by
+     packaging/package_linux.sh. Monochrome HUD palette (SPEC §3.1): charcoal
+     #242424 frame, white main peak, #444444 back peak, summit dot = "over the
+     top". Kept bold so it stays readable down to the 16px hicolor size. -->
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <rect width="512" height="512" rx="96" fill="#242424"/>
+  <circle cx="256" cy="96" r="24" fill="#FFFFFF"/>
+  <path d="M272 408 L384 240 L488 408 Z" fill="#444444"/>
+  <path d="M80 408 L256 168 L432 408 Z" fill="#FFFFFF"/>
+</svg>

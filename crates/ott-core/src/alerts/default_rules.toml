@@ -1,0 +1,56 @@
+# AL1 / E19 §8: bundled default alert rules — the merge-by-id base.
+#
+# A user `alerts.toml` overlays these rules **field-by-field by `id`**
+# (override just `threshold`, or set `enabled = false` to silence one);
+# new `id`s are appended. All four are dormant while their metric is
+# `Unavailable` — no false alarms on sensorless machines/desktops.
+#
+# Schema + rationale: refactor/research/v3_explorations/08_alerts_rules/TECH_SPEC.md §3/§8.
+
+[engine]
+warmup_seconds = 5.0 # boot transient guard (Glances warmup_cycles analogue)
+history_size = 200   # capped recent-alert ring for the UI (Glances parity)
+
+[[rule]]
+id = "cpu_temp_high"
+metric = "cpu_temp_c"
+op = ">="
+threshold = 90.0
+for_seconds = 10.0
+cooldown_seconds = 300.0
+severity = "crit"
+desktop_notify = true
+scope = "global"
+
+[[rule]]
+id = "disk_usage_high"
+metric = "disk_used_pct"
+op = ">="
+threshold = 90.0
+for_seconds = 60.0
+cooldown_seconds = 3600.0
+severity = "warn"
+desktop_notify = true
+scope = "disk"
+
+[[rule]]
+id = "ram_usage_high"
+metric = "ram_used_pct"
+op = ">="
+threshold = 90.0
+for_seconds = 30.0
+cooldown_seconds = 600.0
+severity = "warn"
+desktop_notify = true
+scope = "global"
+
+[[rule]]
+id = "network_down"
+metric = "ping_up"
+op = "=="
+threshold = false
+for_seconds = 30.0
+cooldown_seconds = 300.0
+severity = "crit"
+desktop_notify = true
+scope = "host"

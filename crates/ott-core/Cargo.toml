@@ -1,0 +1,52 @@
+[package]
+name = "ott-core"
+description = "Over-the-Top telemetry core (zero UI dependencies)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+
+[lints]
+workspace = true
+
+[features]
+# T34: real NVIDIA GPU/VRAM telemetry via NVML (dlopened at runtime).
+# Off here by default — `ott-ui` forwards it via its own default features
+# (V2). Without the feature the boot probe reports no GPU and the
+# dashboard's VRAM strip stays hidden.
+nvml = ["dep:nvml-wrapper"]
+# AL2: real XDG D-Bus desktop notifications via `notify-rust` (E19 §7),
+# behind `alerts::notifier::desktop::DesktopNotifier`. Off by default so
+# the default build stays zero-D-Bus and `zbus` compile churn can never
+# block overnight builds — `NoopNotifier` is the silent fallback and the
+# in-app annunciator remains the source of truth. `zbus` is already in the
+# tree via egui/accesskit, so enabling this adds no new heavy dependency.
+desktop-notify = ["dep:notify-rust"]
+# DD3 (planned hook, deliberately NOT declared yet): `udisks = ["dep:zbus"]`
+# would gate an unprivileged UDisks2 D-Bus SMART backend (E10 §3.1(d))
+# replacing `disk_smart::NoSmartBackend`'s `Unavailable(NoClient)`
+# fallback. The default build stays zero-D-Bus so heavy `zbus` compile
+# churn can never block overnight builds — see the `disk_smart` module
+# docs for the exact interface contract the feature would implement.
+
+[dependencies]
+serde = { workspace = true }
+toml = { workspace = true }
+directories = { workspace = true }
+sysinfo = { workspace = true }
+surge-ping = { workspace = true }
+reqwest = { workspace = true }
+tokio = { workspace = true }
+nvml-wrapper = { workspace = true, optional = true }
+maxminddb = { workspace = true }
+flate2 = { workspace = true }
+notify-rust = { workspace = true, optional = true }
+
+[target.'cfg(unix)'.dependencies]
+# T38: statvfs `f_bfree` (df's `Used` excludes reserved blocks; sysinfo drops it).
+# CG5: widened from `linux` to `unix` — the macOS socket fd-walk consumes
+# libc's `vinfo_stat` record (the `socket_info` head) plus its libproc
+# declarations (`proc_listpids`/`proc_pidinfo`/`proc_pidfdinfo`), per
+# `XPLAT_COLLECTORS.md` §5. Linux builds are unchanged.
+libc = { workspace = true }

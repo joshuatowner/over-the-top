@@ -14,8 +14,9 @@ use ott_core::DiskIoProvider;
 /// BA5: unix seconds for the BA2 history ring — the horizon's 2h window is
 /// real-time. The battery never enters the byte-pinned snapshot suite (the
 /// default mock stays battery-free), so the wall clock stays out of the
-/// determinism contract.
-fn unix_now_s() -> u64 {
+/// determinism contract. P7: the calm lane stamps its diskstats deliveries
+/// with it too (the rate-window anchor travels with the counters).
+pub(super) fn unix_now_s() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs())
@@ -41,44 +42,33 @@ impl OverTheTopApp {
         // geo resolver + re-samples the socket table (zero restart).
         self.poll_geoip_download();
         self.refresh_memory_if_due(&snapshot);
+        // DD5: direct mode reads `/proc/diskstats` here; live mode's
+        // counters ride the poller's calm slot (P7 — zero `/proc` on the
+        // UI thread; the Group B host rows arrive the same way).
         self.sample_disk_io();
-        // SA4: the cheap host metrics feed before the engine tick — the
-        // Group B rows read this frame's window.
-        self.sample_host_stats();
         // AL4: one engine tick per frame (after the probes tick, so the
         // ping badge is fresh) — the bar + drawer read the engine's live
-        // state.
+        // state. SA4/P7: the host readings were committed by the calm
+        // drain inside `drain_live_snapshot`, before this tick.
         self.tick_alerts(&snapshot);
         snapshot
     }
 
-    /// SA4: feed the cheap global host metrics (iowait %, load/core, PSI,
-    /// net err/drop rate) at ~1 Hz — the same app-owned procfs discipline
-    /// as [`sample_disk_io`] (world-readable reads on the UI thread, no
-    /// provider lock). Live mode only: headless/`--demo` runs keep the
-    /// bundle dormant so the byte-pinned snapshot suite stays
-    /// deterministic (every Group B row reads `Unavailable` there).
-    fn sample_host_stats(&mut self) {
-        if self.poller.is_none() {
-            return;
-        }
-        if !self
-            .host_stats_cadence
-            .due(self.started.elapsed().as_millis() as u64)
-        {
-            return;
-        }
-        self.host_stats.tick(std::time::Instant::now());
-    }
-
     /// DD5: feed the 60 s I/O ring at ~1 Hz — the DD2 ring's design
-    /// cadence (the r2's `T−60S > NOW` window). A plain `/proc/diskstats`
-    /// read on the UI thread, no provider lock (the tracker is app-owned
-    /// state, not provider state), so the deep-dive opens onto a warm
-    /// window instead of a cold `NO DATA` band. Devices that leave the
-    /// table are dropped (unplug hygiene — a reappearing device simply
-    /// re-baselines).
+    /// cadence (the r2's `T−60S > NOW` window). Direct mode reads
+    /// `/proc/diskstats` here (no provider lock — the tracker is
+    /// app-owned state); live mode (P7) receives the counters through the
+    /// calm slot instead — the poller thread does the read — and applies
+    /// them with the sample-time stamp in
+    /// [`refresh_calm_instruments_live`](Self::refresh_calm_instruments_live).
+    /// Either way the deep-dive opens onto a warm window instead of a cold
+    /// `NO DATA` band. Devices that leave the table are dropped (unplug
+    /// hygiene — a reappearing device simply re-baselines).
     fn sample_disk_io(&mut self) {
+        if self.poller.is_some() {
+            // P7: the live counters ride the calm slot, not this thread.
+            return;
+        }
         if !self
             .disk_io_cadence
             .due(self.started.elapsed().as_millis() as u64)
@@ -145,62 +135,52 @@ impl OverTheTopApp {
         snapshot
     }
 
-    /// T29/T34/BA5: the calm-cadence instruments (disk 5s, GPU 4s, battery
-    /// 30s) under the live never-block `try_lock` contract — a busy provider
-    /// reads as "not due this frame", never as a UI stall.
+    /// P7: the calm-cadence instruments (T29 disks 5s + Z/D, T34 GPU 4s,
+    /// BA5 battery 30s, GN6 socket table 1s, SA4 host bundle 1 Hz, DD5
+    /// diskstats 1 Hz) — all sampled on the poller thread's calm grid and
+    /// delivered through the latest-value slots. The UI frame only drains
+    /// the slots (takes, never blocks — the T6 contract): zero `/proc`
+    /// reads and zero provider-mutex waits on the UI thread. A generation
+    /// stored this instant waits in its slot for the next frame.
     fn refresh_calm_instruments_live(&mut self) {
-        // T29: partitions on the same calm cadence + never-block contract.
-        if self
-            .disk_cadence
-            .due(self.started.elapsed().as_millis() as u64)
-        {
-            if let Ok(mut provider) = self.provider.try_lock() {
-                self.disk_partitions = provider.sample_disks();
-                // SA4: the Z/D counts ride the same calm cadence — a
-                // plain cache read of the provider's last process walk
-                // (no walk, no I/O; never blocks).
-                self.proc_status = provider.sample_proc_status();
-            }
+        let Some(poller) = self.poller.as_ref() else {
+            return;
+        };
+        let drained = poller.drain_calm();
+        // T29: the partition table + the SA4 Z/D counts (the provider's
+        // cached process-walk read) land together on the calm 5s cadence.
+        if let Some(disks) = drained.disks {
+            self.disk_partitions = disks.partitions;
+            self.proc_status = disks.proc_status;
         }
-        // T34: GPU/VRAM at v1's calm 4s cadence (same never-block contract).
-        if self.gpu_enabled
-            && self
-                .gpu_cadence
-                .due(self.started.elapsed().as_millis() as u64)
-        {
-            if let Ok(mut provider) = self.provider.try_lock() {
-                self.gpu_snapshot = provider.sample_gpu();
-            }
+        // T34: the GPU sample — the inner `None` still clears the strip,
+        // exactly like the old UI-thread assignment.
+        if let Some(gpu) = drained.gpu {
+            self.gpu_snapshot = gpu;
         }
-        // BA5: battery at the calm E06 §4 cadence; the guard drops before
-        // the commit so the ring write stays a plain `&mut self` call.
-        if self.battery_enabled
-            && self
-                .battery_cadence
-                .due(self.started.elapsed().as_millis() as u64)
-        {
-            let sample = match self.provider.try_lock() {
-                Ok(mut provider) => provider.sample_battery(),
-                Err(_) => None,
-            };
-            if let Some(sample) = sample {
-                self.commit_battery_sample(sample);
-            }
+        // BA5: a battery sample commits into the BA2 ring (the poller only
+        // stores `Some` samples — the commit-on-`Some` semantics).
+        if let Some(sample) = drained.battery {
+            self.commit_battery_sample(sample);
         }
-        // GN6: the socket table at the E15 §2.5 cadence — same never-block
-        // contract; the guard drops before the commit (plain `&mut self`).
-        if self.global_net_enabled
-            && self
-                .global_net_cadence
-                .due(self.started.elapsed().as_millis() as u64)
-        {
-            let table = match self.provider.try_lock() {
-                Ok(mut provider) => Some(provider.sample_socket_table()),
-                Err(_) => None,
-            };
-            if let Some(table) = table {
-                self.commit_socket_table(table);
+        // GN6: the socket table at the E15 §2.5 cadence.
+        if let Some(table) = drained.socket {
+            self.commit_socket_table(table);
+        }
+        // SA4/P7: the immutable host-readings bundle (the tracker ticks on
+        // the poller thread now — the Group B rows read these fields).
+        if let Some(readings) = drained.host {
+            self.host_readings = readings;
+        }
+        // DD5: the diskstats counters with their SAMPLE-time stamp — the
+        // 60s rate ring's windows anchor exactly as they did when the UI
+        // thread did the reading.
+        if let Some(io) = drained.diskio {
+            for counters in &io.counters {
+                self.disk_io.observe(counters, io.ts_s);
             }
+            self.disk_io
+                .retain(|name| io.counters.iter().any(|c| c.name == *name));
         }
     }
 

@@ -61,10 +61,18 @@ impl OverTheTopApp {
         }
     }
 
-    /// PA10: the Ready-edge payload — re-scan the drop dir + re-sample the
-    /// socket table under the never-block `try_lock` contract; `false` when
-    /// the provider lock is busy (the caller keeps the edge armed).
+    /// PA10/P7: the Ready-edge payload. Live mode routes through the
+    /// poller thread — the request flag is consumed on its next calm tick
+    /// (≤1s), where the resolver reload (drop-dir scan + MMDB open) and
+    /// the socket resample run: zero `/proc` / file walks on the UI thread
+    /// during `update()`. Direct mode keeps the synchronous never-block
+    /// `try_lock` path (`false` when the provider lock is busy — the
+    /// caller keeps the edge armed).
     fn reload_geo_now(&mut self) -> bool {
+        if let Some(poller) = &self.poller {
+            poller.request_geo_reload();
+            return true;
+        }
         // The guard drops before the commit (the never-block idiom: the
         // frame write is a plain `&mut self` call).
         let table = {

@@ -9,26 +9,27 @@ use ott_core::alerts::{Metric, MetricSnapshot, MetricValue};
 
 impl OverTheTopApp {
     /// SA4: the Group B rows — the cheap global host metrics (iowait %,
-    /// load/core, PSI, net err/drop rate) from the app-owned
-    /// [`HostStats`](ott_core::HostStats) bundle, and the zombie/D-state
-    /// counts from the provider's cached process walk. Every reading
-    /// degrades to `Unavailable` until its first valid window lands
-    /// (off-Linux, pre-baseline, or a dormant collector: the rule never
-    /// fires on a fabricated reading).
+    /// load/core, PSI, net err/drop rate) from the P7-delivered
+    /// [`HostReadings`](ott_core::HostReadings) bundle (the poller thread
+    /// owns the [`HostStats`](ott_core::HostStats) tracker now), and the
+    /// zombie/D-state counts from the provider's cached process walk.
+    /// Every reading degrades to `Unavailable` until its first valid
+    /// window lands (off-Linux, pre-baseline, or a dormant collector: the
+    /// rule never fires on a fabricated reading).
     pub(super) fn set_group_b_metrics(&self, out: &mut MetricSnapshot) {
         out.set(
             Metric::CpuIowaitPct,
-            self.host_stats
-                .iowait_pct()
+            self.host_readings
+                .iowait_pct
                 .map_or(MetricValue::Unavailable, MetricValue::F),
         );
         out.set(
             Metric::LoadPerCore,
-            self.host_stats
-                .load_per_core()
+            self.host_readings
+                .load_per_core
                 .map_or(MetricValue::Unavailable, MetricValue::F),
         );
-        let psi = self.host_stats.psi();
+        let psi = self.host_readings.psi;
         out.set(
             Metric::CpuPressurePct,
             psi.cpu.map_or(MetricValue::Unavailable, MetricValue::F),
@@ -43,8 +44,8 @@ impl OverTheTopApp {
         );
         out.set(
             Metric::NetErrRate,
-            self.host_stats
-                .net_err_per_sec()
+            self.host_readings
+                .net_err_per_sec
                 .map_or(MetricValue::Unavailable, MetricValue::F),
         );
         // The Z/D counts: `None` before the first walk or off-Linux

@@ -7,6 +7,7 @@ use std::time::{Duration, Instant};
 
 use super::{
     load_per_core, parse_cpu_stat_line, parse_psi_some_avg10, CpuIowaitTracker, CpuStatTimes,
+    HostReadings, HostStats,
 };
 #[cfg(target_os = "linux")]
 use super::{psi_some_avg10, read_cpu_stat, PsiResource};
@@ -134,6 +135,24 @@ fn load_per_core_is_honest() {
         load_per_core().is_some(),
         "every Unix host reports a load average"
     );
+}
+
+/// P7: the readings bundle mirrors the getters exactly — a fresh bundle
+/// is dormant (every reading `None`, the default), and one tick's bundle
+/// equals the four getter calls (the poller-seam delivery is the plain
+/// data, so the UI side never touches the tracker state).
+#[test]
+fn readings_bundle_mirrors_the_getters() {
+    let mut stats = HostStats::new();
+    assert_eq!(stats.readings(), HostReadings::default(), "fresh: dormant");
+
+    let t0 = Instant::now();
+    stats.tick(t0);
+    let bundle = stats.readings();
+    assert_eq!(bundle.iowait_pct, stats.iowait_pct());
+    assert_eq!(bundle.load_per_core, stats.load_per_core());
+    assert_eq!(bundle.psi, stats.psi());
+    assert_eq!(bundle.net_err_per_sec, stats.net_err_per_sec());
 }
 
 /// SA4 live smoke (Linux): the aggregate `/proc/stat` line parses, and

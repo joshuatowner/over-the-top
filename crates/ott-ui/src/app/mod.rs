@@ -10,6 +10,9 @@ mod alerts_metrics;
 /// SA4 split: the pill-grammar free helpers (subject/readout formatting).
 mod alerts_pills;
 mod cadence;
+/// P7: the calm-instrument lane — the poller thread's calm grid + the
+/// latest-value delivery slots (zero `/proc` on the UI thread).
+mod calm;
 /// UN5: the DIAG probe-run driver (bounded real-probe sweep off the UI
 /// thread; drained per frame while the hub's DIAG tab renders).
 mod diag;
@@ -31,6 +34,7 @@ mod scale;
 mod wifi;
 
 pub use cadence::UpdateCadence;
+pub use calm::CalmCadences;
 pub use poller::{PollCadences, TelemetryPoller, NET_LOG_CAPACITY};
 pub use sample_log::{SampleLog, SharedLog, Timed};
 
@@ -89,10 +93,9 @@ pub struct OverTheTopApp {
     overlays: overlays::Overlays,
     /// T27: network dotflow state (per-lane interpolators + column ring).
     network: widgets::network::NetworkState,
-    /// T29: partition list for the disk widget (providers filter + sort).
+    /// T29: partition list for the disk widget (providers filter + sort;
+    /// live mode refreshed by the P7 calm lane on its 5s sub-cadence).
     disk_partitions: Vec<ott_core::PartitionInfo>,
-    /// T29: live-mode disk sampling cadence (calm 5s; v1 loads once on mount).
-    disk_cadence: UpdateCadence,
     /// T33: Voronoi blob chart cache (the T30–T32 pipeline reruns only when
     /// the partition table changes).
     disk_blobs: widgets::disk_blobs::DiskBlobsState,
@@ -110,14 +113,12 @@ pub struct OverTheTopApp {
     disk_io_provider: ott_core::SystemDiskIo,
     /// DD5: I/O sampling cadence (the DD2 ring's design cadence: 1 s).
     disk_io_cadence: UpdateCadence,
-    /// SA4: the cheap global host-metrics bundle (iowait %, load/core,
-    /// PSI, net err/drop rate) — app-owned procfs state fed at the 1 Hz
-    /// proc-metrics cadence (the `DiskIoTracker` discipline: plain
-    /// world-readable reads on the UI thread, no provider lock).
-    host_stats: ott_core::HostStats,
-    /// SA4: host-metrics sampling cadence (1 s — the iowait/net-delta
-    /// windows need a steady feed; PSI/load are kernel-maintained).
-    host_stats_cadence: UpdateCadence,
+    /// P7/SA4: the latest immutable host-metrics readings bundle (iowait
+    /// %, load/core, PSI, net err/drop rate). The poller thread owns the
+    /// [`HostStats`](ott_core::HostStats) tracker (its `/proc` reads never
+    /// run on the UI thread) and delivers bundles through the calm slots;
+    /// direct mode stays dormant (every reading `None`).
+    host_readings: ott_core::HostReadings,
     /// SA4: the last zombie (Z) / D-state counts from the provider's
     /// cached process walk (`None` before the first walk or off-Linux).
     proc_status: Option<ott_core::ProcStatusCounts>,
@@ -232,8 +233,11 @@ impl OverTheTopApp {
         let net_interval = network_bandwidth_interval(&config);
         // T34: boot-probe GPU availability BEFORE the poller thread can hold
         // the provider lock (v1 `gpuPresent()` semantics) — the strip is
-        // auto-on when a GPU is present, no config toggle.
+        // auto-on when a GPU is present, no config toggle. P7: the battery
+        // probe rides along — the poller's calm grid gates its instruments
+        // with the same two flags.
         let gpu_enabled = panels::provider_gpu_available(&provider);
+        let battery_enabled = panels::provider_battery_available(&provider);
         let ctx = cc.egui_ctx.clone();
         // F2: shared timestamped logs — the poller thread records every
         // sample, the UI drains them, so history survives frame-less frames.
@@ -248,6 +252,7 @@ impl OverTheTopApp {
             PollCadences {
                 cpu: interval,
                 net: net_interval,
+                calm: calm::CalmCadences::production(&config, gpu_enabled, battery_enabled),
             },
             ctx.clone(),
             cpu_log,
@@ -327,19 +332,15 @@ impl OverTheTopApp {
             overlays,
             network: widgets::network::NetworkState::new(network_bandwidth_interval(&config)),
             disk_partitions: Vec::new(),
-            disk_cadence: UpdateCadence::new(Duration::from_millis(
-                widgets::disk::POLL_INTERVAL_MS,
-            )),
             disk_blobs: widgets::disk_blobs::DiskBlobsState::default(),
             disk_hovered: None,
             // DD5: the 60 s I/O ring feeds at the ring's design cadence.
             disk_io: ott_core::DiskIoTracker::new(),
             disk_io_provider: ott_core::SystemDiskIo,
             disk_io_cadence: UpdateCadence::new(Duration::from_secs(1)),
-            // SA4: the host-metrics bundle starts dormant (every reading
-            // `None` until its first valid window lands).
-            host_stats: ott_core::HostStats::new(),
-            host_stats_cadence: UpdateCadence::new(Duration::from_secs(1)),
+            // P7/SA4: the host readings start dormant (every reading
+            // `None` until the poller's first bundle lands).
+            host_readings: ott_core::HostReadings::default(),
             proc_status: None,
             gpu_snapshot: None,
             gpu_cadence: UpdateCadence::new(gpu_poll_interval(&config)),
@@ -482,6 +483,8 @@ mod alerts_drawer_tests;
 mod alerts_tests;
 #[cfg(test)]
 mod battery_tests;
+#[cfg(test)]
+mod calm_tests;
 #[cfg(test)]
 mod diag_tests;
 #[cfg(test)]

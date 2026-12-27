@@ -81,7 +81,7 @@ pub use geoip::{
 pub use gpu::{GpuSnapshot, NvmlGpuProvider};
 // SA4: the cheap global host-metrics bundle (iowait / load / PSI / net
 // errors+drops) behind one 1 Hz feed.
-pub use host_stats::{HostStats, PsiResource, PsiSample};
+pub use host_stats::{HostReadings, HostStats, PsiResource, PsiSample};
 pub use mock_provider::{mock_disk_partitions, mock_process_rows, MockTelemetryProvider};
 pub use net_diag::{
     build_dns_query, is_stub_resolver, live_default_route_v4, live_default_route_v6,

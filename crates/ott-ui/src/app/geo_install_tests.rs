@@ -75,6 +75,29 @@ fn geoip_ready_edge_retries_while_provider_is_busy() {
     assert_eq!(app.global_net.rows().len(), 18);
 }
 
+/// P7: in live mode the Ready edge routes through the poller thread —
+/// the request flag fires without touching the provider mutex (the edge
+/// lands even while the lock is held; the reload + resample ride the
+/// poller's next calm tick, never the UI thread). The direct-mode
+/// synchronous path above is what the tests pin for `--demo`/headless.
+#[test]
+fn geoip_ready_edge_routes_through_the_poller_in_live_mode() {
+    let (mut app, _cpu_log, _net_log) = super::tests::live_app();
+    // Clone the Arc so the guard never borrows `app` across the call.
+    let handle = app.provider.clone();
+    let guard = handle.lock().expect("provider lock");
+    app.geoip_apply(DownloadStatus::Ready);
+    assert!(
+        app.geoip.reloaded,
+        "the live edge fires without the provider lock"
+    );
+    assert!(
+        app.global_net.rows().is_empty(),
+        "the resample rides the poller thread, not this frame"
+    );
+    drop(guard);
+}
+
 /// The view mapping: the surfaces read the drop-dir truth + the polled
 /// status; a failed run reports through the view's error line (UI-ready
 /// text, PA9 contract).

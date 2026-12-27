@@ -246,6 +246,25 @@ pub struct PsiSample {
     pub io: Option<f64>,
 }
 
+/// P7: the immutable readings bundle — the [`HostStats`] getters' latest
+/// values in one plain-data snapshot. The app's poller thread owns the
+/// [`HostStats`] tracker state (its `/proc` reads never run on the UI
+/// thread) and delivers this bundle across the latest-value slot seam;
+/// every field degrades to `None` until its first valid window lands,
+/// exactly like the getter it mirrors (the engine stays dormant instead
+/// of firing on stale or fabricated readings).
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct HostReadings {
+    /// The latest iowait % (or `None` until the first valid window).
+    pub iowait_pct: Option<f64>,
+    /// The latest 1-minute load per logical core.
+    pub load_per_core: Option<f64>,
+    /// The latest PSI `some avg10` triple.
+    pub psi: PsiSample,
+    /// The latest `/proc/net/dev` errors+drops rate, per second.
+    pub net_err_per_sec: Option<f64>,
+}
+
 /// The SA4 bundle: the cheap global host metrics behind one 1 Hz feed.
 /// App-owned state (the same discipline as `DiskIoTracker` — plain
 /// world-readable proc reads, no provider lock); every getter degrades
@@ -302,6 +321,17 @@ impl HostStats {
     /// across interfaces (see [`crate::net_err`]).
     pub fn net_err_per_sec(&self) -> Option<f64> {
         self.net_err.last()
+    }
+
+    /// P7: one immutable [`HostReadings`] bundle — the getters' latest
+    /// values in one plain-data snapshot for the poller-seam delivery.
+    pub fn readings(&self) -> HostReadings {
+        HostReadings {
+            iowait_pct: self.iowait.last(),
+            load_per_core: self.load,
+            psi: self.psi,
+            net_err_per_sec: self.net_err.last(),
+        }
     }
 }
 

@@ -13,6 +13,35 @@
 //! an undetectable radio never earns a stub tab, so the hub treats
 //! `Unsupported` exactly like [`WifiDetection::Absent`]: the tab
 //! disappears, never a dimmed-empty frame.
+//!
+//! WF1 adds the **data lane** over the same contract (WIFI_FEASIBILITY
+//! §1.2/§1.6): a hand-rolled, zero-shell, zero-new-crate Linux
+//! `nl80211` generic-netlink collector ([`nl80211`] + [`parse`] +
+//! [`channel`] + [`rfkill`]) reading the four unprivileged dumps
+//! (`GET_INTERFACE` / `GET_STATION` / `GET_SCAN` cache / `GET_SURVEY`)
+//! plus the rfkill sysfs switches — with a deterministic
+//! [`MockWifiProvider`] for `--demo` / snapshots and an honest
+//! [`WifiSample::Unavailable`] degrade off-Linux. `TRIGGER_SCAN` is
+//! never sent: OTT reads the kernel's scan cache and carries its age.
+
+mod channel;
+mod mock;
+#[cfg(target_os = "linux")]
+mod nl80211;
+mod parse;
+mod rfkill;
+mod rows;
+mod types;
+
+pub use channel::{band_from_mhz, channel_from_mhz};
+pub use mock::MockWifiProvider;
+#[cfg(target_os = "linux")]
+pub use nl80211::Nl80211WifiProvider;
+pub use rfkill::{live_rfkill, rfkill_from};
+pub use types::{
+    RfkillEntry, RfkillKind, WifiAssociation, WifiBand, WifiChannel, WifiChannelWidth, WifiIfType,
+    WifiNeighbor, WifiRadio, WifiSecurity, WifiSnapshot, WifiStationStats, WifiSurveyEntry,
+};
 
 use std::path::Path;
 
@@ -77,5 +106,64 @@ pub fn detect_from(root: &Path) -> WifiDetection {
     }
 }
 
+/// One Wi-Fi sweep's honest outcome (the [`RttReading`] capability
+/// grammar, UN1/NP2 §1.3): real data, or a capability state — never an
+/// empty-but-real frame standing in for a lane that could not run.
+#[derive(Debug, Clone, PartialEq)]
+pub enum WifiSample {
+    /// Real readings from the host (sections degrade per driver
+    /// honesty — e.g. an empty survey lane is `NO SURVEY DATA`, never
+    /// a zero).
+    Data(WifiSnapshot),
+    /// The collection lane could not run on this host (non-Linux build,
+    /// netlink socket refused, nl80211 family absent) — a capability
+    /// state, never fabricated radios or zeros.
+    Unavailable { reason: String },
+}
+
+/// Source of the Wi-Fi radio lane (the [`SocketProvider`] /
+/// [`crate::probes::PingProbe`] seam pattern): the app layer drives one
+/// per tick; implementations stay cheap and blocking-work-free on the
+/// caller's thread.
+pub trait WifiProvider: Send {
+    /// One sweep of every 802.11 interface + the rfkill switches.
+    /// Default: the honest capability state (a build with no lane).
+    fn sample(&mut self) -> WifiSample {
+        WifiSample::Unavailable {
+            reason: "no Wi-Fi collection lane in this build".to_owned(),
+        }
+    }
+}
+
+/// The provider the app layer ships: the live `nl80211` collector on
+/// Linux, the honest [`UnsupportedWifiProvider`] everywhere else (the
+/// wlanapi / CoreWLAN lanes are P3, WIFI_FEASIBILITY §6).
+pub fn live_wifi_provider() -> Box<dyn WifiProvider + Send> {
+    #[cfg(target_os = "linux")]
+    {
+        Box::new(Nl80211WifiProvider::new())
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        Box::new(UnsupportedWifiProvider)
+    }
+}
+
+/// The off-Linux seam: every sample reports the honest capability
+/// state (the hub hides the `WI-FI` tab via [`WifiDetection`] anyway —
+/// this is the belt-and-suspenders half).
+#[derive(Debug, Clone, Copy)]
+pub struct UnsupportedWifiProvider;
+
+impl WifiProvider for UnsupportedWifiProvider {
+    fn sample(&mut self) -> WifiSample {
+        WifiSample::Unavailable {
+            reason: "the nl80211 Wi-Fi lane is Linux-only".to_owned(),
+        }
+    }
+}
+
+#[cfg(test)]
+mod parse_tests;
 #[cfg(test)]
 mod tests;

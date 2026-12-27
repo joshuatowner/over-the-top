@@ -98,7 +98,13 @@ pub use net_sockets::{
     owner_coverage, surface_host, surface_user, MockSocketProvider, OwnerCoverage, ProcNetSockets,
     Proto, SocketChurnTracker, SocketDiff, SocketProvider, SocketRow, SocketState, SocketTable,
 };
-pub use net_wifi::{detect as detect_wifi_radios, WifiDetection};
+pub use net_wifi::{
+    band_from_mhz, channel_from_mhz, detect as detect_wifi_radios, live_rfkill, live_wifi_provider,
+    rfkill_from, MockWifiProvider, RfkillEntry, RfkillKind, UnsupportedWifiProvider,
+    WifiAssociation, WifiBand, WifiChannel, WifiChannelWidth, WifiDetection, WifiIfType,
+    WifiNeighbor, WifiProvider, WifiRadio, WifiSample, WifiSecurity, WifiSnapshot,
+    WifiStationStats, WifiSurveyEntry,
+};
 pub use network::{
     list_interface_names, resolve_default_interface, NetworkRateTracker, NetworkSnapshot,
 };

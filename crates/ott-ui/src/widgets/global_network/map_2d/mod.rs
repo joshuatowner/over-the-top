@@ -31,6 +31,9 @@ pub(crate) mod bands;
 /// QW5d: the pure pointer-hit seam (nearest-target selection + the tooltip
 /// readout grammar) — the painters stay thin, the hit contract testable.
 pub mod hover;
+/// P1: the static land-mask dot mesh cache — both 2D lenses tessellate the
+/// world dots once per (body rect, ppp) and ride one `Shape::Mesh` per frame.
+pub(crate) mod land_mesh;
 pub mod mask;
 /// The world painter split (the line-budget precedent): everything inside
 /// the lens body — graticule / continents / arcs / markers / the hover layer.
@@ -45,6 +48,8 @@ pub use arcs::{
     BOW_MAX, BOW_MIN, FAN_REF_DIM, FAN_SCALE_MIN, HOME_PAD, MARKER_PAD,
 };
 
+#[cfg(test)]
+mod land_mesh_tests;
 #[cfg(test)]
 mod tally_tests;
 #[cfg(test)]

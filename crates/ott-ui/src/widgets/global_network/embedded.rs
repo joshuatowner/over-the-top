@@ -34,11 +34,7 @@ use crate::{
     theme,
     widgets::{
         file_usage::viz,
-        global_network::{
-            label_node,
-            map_2d::{self, mask},
-            GlobalNetworkState,
-        },
+        global_network::{label_node, map_2d, GlobalNetworkState},
         processes,
     },
 };
@@ -280,24 +276,13 @@ fn paint_identity_band(ctx: &egui::Context, painter: &egui::Painter, layout: &Em
     }
 }
 
-/// The dot-matrix continents: the GN4 square-pitch rhythm (the row count
-/// derived from the column pitch), stripped to land dots — no graticule, no
-/// labels at the compact scale.
+/// The dot-matrix continents: P1 — the cached land-dot mesh (the embedded
+/// lens's own cache slot, keyed on this body rect + ppp; the GN4 square-pitch
+/// resampling lives verbatim in `map_2d::land_mesh`), stripped to land dots
+/// — no graticule, no labels at the compact scale. Rebuilds only on
+/// resize/move/DPI change; steady-state frames pay one `Shape::Mesh` add.
 fn paint_dot_matrix(painter: &egui::Painter, proj: &map_2d::Projection) {
-    let pitch = proj.body.width() / mask::COLS as f32;
-    let rows = ((proj.body.height() / pitch).round().max(1.0)) as usize;
-    let dlat = (map_2d::LAT_TOP - map_2d::LAT_BOT) / rows as f32;
-    for row in 0..rows {
-        let lat = map_2d::LAT_TOP - (row as f32 + 0.5) * dlat;
-        let mrow = (((90.0 - lat) / mask::STEP) as usize).min(mask::ROWS - 1);
-        for col in 0..mask::COLS {
-            if let Some(p) = proj.project(-180.0 + (col as f32 + 0.5) * mask::STEP, lat) {
-                if mask::is_land(col, mrow) {
-                    painter.circle_filled(p, map_2d::DOT_R, theme::INK_DIM);
-                }
-            }
-        }
-    }
+    map_2d::land_mesh::paint_embedded_dots(painter, proj.body);
 }
 
 /// The arc preview: the GN4 arc plan over the same projection — crisp/dim

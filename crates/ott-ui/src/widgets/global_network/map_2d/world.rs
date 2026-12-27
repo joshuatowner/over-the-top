@@ -18,7 +18,7 @@ use crate::{
 use super::{
     arc_plan, bezier_points, bow_controls_fit, contained, est_tally,
     hover::{hit_test, tooltip_lines},
-    mask, ArcPlan, Projection, DOT_R, HOME_LAT, HOME_LON, HOME_PAD, LAT_BOT, LAT_TOP,
+    land_mesh, ArcPlan, Projection, HOME_LAT, HOME_LON, HOME_PAD, LAT_BOT, LAT_TOP,
 };
 
 /// PA5 GN-1 cluster spread: the label anchor slots tried in order from the
@@ -140,23 +140,12 @@ pub(super) fn paint_world(ui: &mut egui::Ui, proj: &Projection, state: &GlobalNe
     // so even a sub-pixel dot graze at the frame cannot paint outside it.
     painter.set_clip_rect(proj.body);
     paint_graticule(&painter, proj);
-    // Square dot pitch: the row count is derived from the column pitch so
-    // the matrix keeps the r2 pattern's uniform ~7px rhythm (the 2° mask
-    // rows resample onto the finer latitude band).
-    let pitch = proj.body.width() / mask::COLS as f32;
-    let rows = ((proj.body.height() / pitch).round().max(1.0)) as usize;
-    let dlat = (LAT_TOP - LAT_BOT) / rows as f32;
-    for row in 0..rows {
-        let lat = LAT_TOP - (row as f32 + 0.5) * dlat;
-        let mrow = (((90.0 - lat) / mask::STEP) as usize).min(mask::ROWS - 1);
-        for col in 0..mask::COLS {
-            if let Some(p) = proj.project(-180.0 + (col as f32 + 0.5) * mask::STEP, lat) {
-                if mask::is_land(col, mrow) {
-                    painter.circle_filled(p, DOT_R, theme::INK_DIM);
-                }
-            }
-        }
-    }
+    // P1: the static land-mask dots tessellate ONCE per (body rect, ppp) and
+    // ride as one cached `Shape::Mesh` — zero per-frame circle tessellation.
+    // The square-pitch resampling of the 2° mask (row count derived from the
+    // column pitch, the mask rows onto the finer latitude band) lives verbatim
+    // in `land_mesh`; the mesh rebuilds only on resize/move/DPI change.
+    land_mesh::paint_map_2d_dots(&painter, proj.body);
     let plan = arc_plan(state, *proj);
     let home = contained(
         proj.project(HOME_LON, HOME_LAT)

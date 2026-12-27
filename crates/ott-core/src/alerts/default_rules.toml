@@ -1,15 +1,23 @@
-# AL1 / E19 §8: bundled default alert rules — the merge-by-id base.
+# AL1 / E19 §8 + SA5 (ALERTS_V2_SPEC §6): bundled default alert rules —
+# the merge-by-id base.
 #
 # A user `alerts.toml` overlays these rules **field-by-field by `id`**
 # (override just `threshold`, or set `enabled = false` to silence one);
-# new `id`s are appended. All four are dormant while their metric is
+# new `id`s are appended. All rules are dormant while their metric is
 # `Unavailable` — no false alarms on sensorless machines/desktops.
 #
-# Schema + rationale: refactor/research/v3_explorations/08_alerts_rules/TECH_SPEC.md §3/§8.
+# Schema + rationale: refactor/research/v3_explorations/08_alerts_rules/
+# TECH_SPEC.md §3/§8. The nine v2 additions (SA5 — the ALERTS_V2_SPEC §6
+# ladder) keep the two-severity schema: the Glances "careful" tier is a
+# *policy*, not a third severity — `severity = "warn"` + `desktop_notify
+# = false` lights the in-band story (bar pill + drawer) but never fires a
+# desktop notification.
 
 [engine]
 warmup_seconds = 5.0 # boot transient guard (Glances warmup_cycles analogue)
 history_size = 200   # capped recent-alert ring for the UI (Glances parity)
+
+# ── E19 §8 originals (ids + thresholds preserved verbatim) ─────────────────
 
 [[rule]]
 id = "cpu_temp_high"
@@ -54,3 +62,108 @@ cooldown_seconds = 300.0
 severity = "crit"
 desktop_notify = true
 scope = "host"
+
+# ── SA5 careful (quiet) tier: in-band only — warn + desktop_notify = false ──
+
+[[rule]]
+id = "cpu_iowait_watch"
+metric = "cpu_iowait_pct"
+op = ">="
+threshold = 30.0
+for_seconds = 60.0
+cooldown_seconds = 600.0
+severity = "warn"
+desktop_notify = false
+scope = "global"
+
+[[rule]]
+id = "load_watch"
+metric = "load_per_core"
+op = ">="
+threshold = 1.0
+for_seconds = 120.0
+cooldown_seconds = 600.0
+severity = "warn"
+desktop_notify = false
+scope = "global"
+
+[[rule]]
+id = "net_util_watch"
+metric = "net_util_pct"
+op = ">="
+threshold = 70.0
+for_seconds = 60.0
+cooldown_seconds = 300.0
+severity = "warn"
+desktop_notify = false
+scope = "global"
+
+[[rule]]
+id = "disk_busy_watch"
+metric = "disk_busy_pct"
+op = ">="
+threshold = 90.0
+for_seconds = 120.0
+cooldown_seconds = 600.0
+severity = "warn"
+desktop_notify = false
+scope = "disk"
+
+# ── SA5 warn tier: in-band + desktop notification ───────────────────────────
+
+[[rule]]
+id = "swap_usage_high"
+metric = "swap_used_pct"
+op = ">="
+threshold = 80.0
+for_seconds = 60.0
+cooldown_seconds = 600.0
+severity = "warn"
+desktop_notify = true
+scope = "global"
+
+[[rule]]
+id = "battery_low"
+metric = "battery_soc_pct"
+op = "<="
+threshold = 15.0
+for_seconds = 0.0
+cooldown_seconds = 900.0
+severity = "warn"
+desktop_notify = true
+scope = "global"
+
+[[rule]]
+id = "proc_zombie_high"
+metric = "zombie_proc_count"
+op = ">="
+threshold = 5.0
+for_seconds = 30.0
+cooldown_seconds = 600.0
+severity = "warn"
+desktop_notify = false # quiet even at warn: zombies are diagnostic, not urgent
+scope = "global"
+
+# ── SA5 crit tier: persistent, must-not-be-missed (the #c40606 tone) ────────
+
+[[rule]]
+id = "disk_usage_critical"
+metric = "disk_used_pct"
+op = ">="
+threshold = 97.0
+for_seconds = 30.0
+cooldown_seconds = 3600.0
+severity = "crit"
+desktop_notify = true
+scope = "disk"
+
+[[rule]]
+id = "d_state_stall"
+metric = "d_state_proc_count"
+op = ">="
+threshold = 3.0
+for_seconds = 30.0
+cooldown_seconds = 300.0
+severity = "crit"
+desktop_notify = true
+scope = "global"

@@ -1,30 +1,26 @@
-//! AL1 config tests: the bundled-defaults contract (E19 §8) and the
-//! merge-by-id matrix (E19 §3 — degraded, never fatal).
+//! AL1 config tests: the bundled-defaults contract (E19 §8 + the SA5
+//! ALERTS_V2_SPEC §6 ladder) and the merge-by-id matrix (E19 §3 — degraded,
+//! never fatal).
 
 use super::config::{load_rules, DEFAULT_RULES_TOML};
 use super::rule::{Metric, Op, Scope, Severity, Threshold};
+use super::testutil::BUNDLED_IDS;
 
 fn ids(loaded: &super::config::LoadedRules) -> Vec<&str> {
     loaded.rules.iter().map(|r| r.id.as_str()).collect()
 }
 
+/// The bundled ladder loads warning-free with exactly the pinned 13 ids in
+/// file order (the E19 §8 four keep their slots; the v2 additions append).
 #[test]
-fn bundled_defaults_pin_the_e19_section_8_table() {
+fn bundled_defaults_pin_the_sa5_ladder() {
     let loaded = load_rules(DEFAULT_RULES_TOML, None);
     assert!(
         loaded.warnings.is_empty(),
         "warnings: {:?}",
         loaded.warnings
     );
-    assert_eq!(
-        ids(&loaded),
-        [
-            "cpu_temp_high",
-            "disk_usage_high",
-            "ram_usage_high",
-            "network_down"
-        ]
-    );
+    assert_eq!(ids(&loaded), BUNDLED_IDS);
     pin_cpu_temp_default(&loaded.rules[0]);
     pin_disk_default(&loaded.rules[1]);
     pin_ram_default(&loaded.rules[2]);
@@ -93,7 +89,11 @@ fn user_overlay_replaces_only_the_listed_fields() {
         "#;
     let loaded = load_rules(DEFAULT_RULES_TOML, Some(user));
     assert!(loaded.warnings.is_empty());
-    assert_eq!(loaded.rules.len(), 4, "overlay must not add or drop rules");
+    assert_eq!(
+        loaded.rules.len(),
+        BUNDLED_IDS.len(),
+        "overlay must not add or drop rules"
+    );
     let cpu = &loaded.rules[0];
     assert_eq!(cpu.id, "cpu_temp_high");
     assert_eq!(cpu.threshold, Threshold::F(85.0));
@@ -136,16 +136,9 @@ fn new_user_ids_append_after_the_defaults() {
         "#;
     let loaded = load_rules(DEFAULT_RULES_TOML, Some(user));
     assert!(loaded.warnings.is_empty());
-    assert_eq!(
-        ids(&loaded),
-        [
-            "cpu_temp_high",
-            "disk_usage_high",
-            "ram_usage_high",
-            "network_down",
-            "gpu_toasty"
-        ]
-    );
+    let mut expected: Vec<&str> = BUNDLED_IDS.to_vec();
+    expected.push("gpu_toasty");
+    assert_eq!(ids(&loaded), expected);
 }
 
 #[test]
@@ -214,15 +207,11 @@ fn invalid_rules_are_skipped_and_the_rest_keep_running() {
         severity = "warn"
         "#;
     let loaded = load_rules(DEFAULT_RULES_TOML, Some(user));
+    let mut expected: Vec<&str> = BUNDLED_IDS.to_vec();
+    expected.push("fine");
     assert_eq!(
         ids(&loaded),
-        [
-            "cpu_temp_high",
-            "disk_usage_high",
-            "ram_usage_high",
-            "network_down",
-            "fine"
-        ],
+        expected,
         "only the valid user rule survives alongside the defaults"
     );
     for expected in [
@@ -249,22 +238,14 @@ fn rule_without_id_is_skipped() {
         severity = "warn"
         "#;
     let loaded = load_rules(DEFAULT_RULES_TOML, Some(user));
-    assert_eq!(loaded.rules.len(), 4, "defaults untouched");
+    assert_eq!(loaded.rules.len(), BUNDLED_IDS.len(), "defaults untouched");
     assert!(loaded.warnings.iter().any(|w| w.contains("without id")));
 }
 
 #[test]
 fn unparseable_user_toml_keeps_the_bundled_defaults() {
     let loaded = load_rules(DEFAULT_RULES_TOML, Some("this is not toml ="));
-    assert_eq!(
-        ids(&loaded),
-        [
-            "cpu_temp_high",
-            "disk_usage_high",
-            "ram_usage_high",
-            "network_down"
-        ]
-    );
+    assert_eq!(ids(&loaded), BUNDLED_IDS);
     assert!(loaded
         .warnings
         .iter()
@@ -281,7 +262,7 @@ fn malformed_engine_settings_degrade_to_defaults() {
         .warnings
         .iter()
         .any(|w| w.contains("engine settings") && w.contains("defaults applied")));
-    assert_eq!(loaded.rules.len(), 4, "rules still load");
+    assert_eq!(loaded.rules.len(), BUNDLED_IDS.len(), "rules still load");
 }
 
 #[test]

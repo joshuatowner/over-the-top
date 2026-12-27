@@ -1,7 +1,8 @@
 //! AL1: bundled default rules + user-file merge (E19 §3/§8).
 //!
 //! The bundled defaults ship via [`include_str!`] of `default_rules.toml`
-//! (the four E19 §8 rules). A user `alerts.toml` **merges by `id`**:
+//! (E19 §8's four rules + the SA5 ALERTS_V2_SPEC §6 ladder). A user
+//! `alerts.toml` **merges by `id`**:
 //! field-level overlay over a matching default (override just `threshold`,
 //! or set `enabled = false` to silence), new `id`s are appended.
 //!
@@ -16,7 +17,8 @@ use serde::Deserialize;
 
 use super::rule::Rule;
 
-/// The bundled default rules (E19 §8 — CPU temp / disk / RAM / ping-down).
+/// The bundled default rules (E19 §8's four + the SA5 ALERTS_V2_SPEC §6
+/// ladder — 13 rules in file order, see `testutil::BUNDLED_IDS`).
 pub(crate) const DEFAULT_RULES_TOML: &str = include_str!("default_rules.toml");
 
 /// The user rules overlay path (E19 §3): `alerts.toml` in OTT's config

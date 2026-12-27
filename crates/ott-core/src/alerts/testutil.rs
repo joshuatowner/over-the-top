@@ -5,6 +5,26 @@ use std::time::{Duration, Instant};
 
 use super::{AlertEngine, AlertEvent};
 
+/// The bundled ladder's rule ids in file order (SA5): E19 §8's four
+/// originals followed by the nine ALERTS_V2_SPEC §6 additions. The pinned
+/// contract for the config/engine surface tests — a ladder edit that moves
+/// or drops an id fails them.
+pub const BUNDLED_IDS: [&str; 13] = [
+    "cpu_temp_high",
+    "disk_usage_high",
+    "ram_usage_high",
+    "network_down",
+    "cpu_iowait_watch",
+    "load_watch",
+    "net_util_watch",
+    "disk_busy_watch",
+    "swap_usage_high",
+    "battery_low",
+    "proc_zombie_high",
+    "disk_usage_critical",
+    "d_state_stall",
+];
+
 /// A bundled-doc header with warmup disabled — most state-machine tests
 /// want transitions on the first true sample (the warmup hold gets its own
 /// dedicated test).

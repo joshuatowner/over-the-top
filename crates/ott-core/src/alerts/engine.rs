@@ -70,7 +70,7 @@ impl AlertEngine {
         Self::from_loaded(bundled.to_string(), loaded)
     }
 
-    /// Engine over the bundled defaults only (E19 §8 — the four rules).
+    /// Engine over the bundled defaults only (E19 §8 + the SA5 v2 ladder).
     pub fn with_defaults() -> Self {
         Self::load(config::DEFAULT_RULES_TOML, None)
     }

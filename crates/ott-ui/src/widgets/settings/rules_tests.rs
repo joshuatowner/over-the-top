@@ -36,8 +36,8 @@ fn content() -> egui::Rect {
     .content
 }
 
-/// The rule views under test (engine order: `cpu_temp_high` first — the
-/// bundled defaults).
+/// The rule views under test — the 13-rule SA5 ladder in engine order
+/// (`cpu_temp_high` first, the E19 §8 originals keeping their slots).
 fn views() -> Vec<RuleView> {
     AlertEngine::with_defaults().rules_view()
 }
@@ -201,8 +201,13 @@ fn action_band_reports_and_add_opens_draft() {
     state.rules_mode = true;
     let mut action = None;
     let rect = content();
-    // The band sits under the head + the four default rows.
-    let band_cy = rect.top() + 24.0 + 4.0 * 28.0 + 8.0 + 11.0;
+    // The band sits under the head + the table rows: the 13-rule ladder
+    // overflows the panel's 12-slot room, so the fit is `room` rows (11
+    // rules + the `+N MORE` indicator slot — the renderer's fit, derived
+    // here so the fixture never drifts from the paint).
+    let room = ((rect.bottom() - 4.0 - rect.top() - 24.0) / 28.0) as usize;
+    let rows = views.len().min(room);
+    let band_cy = rect.top() + 24.0 + rows as f32 * 28.0 + 8.0 + 11.0;
     click(
         &mut state,
         &mut action,
@@ -220,6 +225,55 @@ fn action_band_reports_and_add_opens_draft() {
     assert!(state.rules_editor.draft_open(), "ADD RULE opens the draft");
 }
 
+/// SA5: every bundled rule — including the nine v2 additions with their
+/// new metric variants — opens a draft and round-trips through the editor
+/// state (metric/op/scope fixed at open; the threshold stepper, severity
+/// cycle and notify toggle return every control to origin; the APPLY-shaped
+/// `to_rule` keeps every field). No panic on any metric kind (bool included).
+#[test]
+fn draft_round_trips_every_bundled_rule() {
+    let views = views();
+    assert_eq!(views.len(), 13, "the SA5 ladder");
+    for (index, view) in views.iter().enumerate() {
+        let mut state = SettingsState::new(None, None);
+        state.rules_mode = true;
+        state.rules_editor.toggle_row(index, view);
+        assert!(state.rules_editor.draft_open(), "{} draft opens", view.id);
+        // Step, cycle and toggle — then return every control to origin.
+        // (±1 keeps the 97 % crit threshold clear of the stepper's 0–100
+        // clamp; the ±5 dispatch grammar is pinned by the stepper test.)
+        state.rules_editor.step_threshold(1.0);
+        state.rules_editor.step_threshold(-1.0);
+        state.rules_editor.cycle_severity();
+        state.rules_editor.cycle_severity();
+        state.rules_editor.toggle_notify();
+        state.rules_editor.toggle_notify();
+        let rule = state
+            .rules_editor
+            .to_rule()
+            .expect("APPLY builds a rule from every draft");
+        assert_eq!(rule.id, view.id);
+        assert_eq!(rule.metric, view.metric, "{} metric", view.id);
+        assert_eq!(rule.op, view.op, "{} op", view.id);
+        assert_eq!(rule.scope, view.scope, "{} scope", view.id);
+        assert_eq!(rule.threshold, view.threshold, "{} threshold", view.id);
+        assert_eq!(rule.severity, view.severity, "{} severity", view.id);
+        assert_eq!(
+            rule.desktop_notify, view.desktop_notify,
+            "{} notify",
+            view.id
+        );
+        assert_eq!(rule.enabled, view.enabled, "{} enabled", view.id);
+        assert_eq!(rule.for_seconds, view.for_seconds, "{} hold", view.id);
+        assert_eq!(
+            rule.cooldown_seconds, view.cooldown_seconds,
+            "{} cooldown",
+            view.id
+        );
+        assert_eq!(rule.message, view.message, "{} message", view.id);
+    }
+}
+
 /// The `RuleView` condition grammar (shared by the drawer's quick-rules
 /// ledger and this editor): op + integer-trimmed threshold + unit + hold +
 /// severity + scope.
@@ -233,6 +287,23 @@ fn condition_grammar() {
         .find(|v| v.id == "network_down")
         .expect("the bundled network rule");
     assert_eq!(network.condition_text(), "== FALSE · 30S · CRIT · HOST");
+    // The SA5 ladder reads the same grammar across the new metric kinds:
+    // percent metrics carry `%`, the dimensionless counts read bare.
+    let iowait = views
+        .iter()
+        .find(|v| v.id == "cpu_iowait_watch")
+        .expect("the bundled iowait rule");
+    assert_eq!(iowait.condition_text(), ">= 30% · 60S · WARN · GLOBAL");
+    let battery = views
+        .iter()
+        .find(|v| v.id == "battery_low")
+        .expect("the bundled battery rule");
+    assert_eq!(battery.condition_text(), "<= 15% · 0S · WARN · GLOBAL");
+    let dstate = views
+        .iter()
+        .find(|v| v.id == "d_state_stall")
+        .expect("the bundled D-state rule");
+    assert_eq!(dstate.condition_text(), ">= 3 · 30S · CRIT · GLOBAL");
     // A hand-built view reads the same grammar.
     let view = RuleView {
         id: "custom_1".to_owned(),

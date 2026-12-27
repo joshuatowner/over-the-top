@@ -16,8 +16,9 @@ use super::PreviewApp;
 
 /// The §12 overlay: the disk rule flips to crit with an instant hold (the
 /// red path), the ping rule gets an instant hold (fire→resolve in two
-/// synthetic ticks), and a global battery rule joins — with no battery
-/// sample on a desktop it reads `Unavailable` and paints the dormant pill.
+/// synthetic ticks), and the bundled battery rule (SA5) takes the overlay's
+/// 20 % threshold by id — with no battery sample on a desktop it reads
+/// `Unavailable` and paints the dormant pill.
 const USER_OVERLAY: &str = r#"
 [[rule]]
 id = "disk_usage_high"

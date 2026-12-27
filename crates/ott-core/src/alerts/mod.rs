@@ -1,9 +1,12 @@
 //! AL1: UI-agnostic alerts & rules engine (E19 — `08_alerts_rules/TECH_SPEC.md`).
 //!
-//! Over-the-Top v3 alerting: a TOML rule schema merged by `id` over four
-//! bundled defaults (CPU temp ≥90 °C crit, disk ≥90 % warn, RAM ≥90 % warn,
-//! ping down ≥30 s crit), and an `Ok → Pending → Firing → Cooldown` state
-//! machine per rule × scope instance.
+//! Over-the-Top v3 alerting: a TOML rule schema merged by `id` over the
+//! bundled default ladder (E19 §8's four — CPU temp ≥90 °C crit, disk
+//! ≥90 % warn, RAM ≥90 % warn, ping down ≥30 s crit — plus the SA5
+//! ALERTS_V2_SPEC §6 additions: the quiet iowait/load/net-util/disk-busy
+//! watch tier, the swap/battery/zombie warn tier and the disk-crit +
+//! D-state-stall crit escalations), and an `Ok → Pending → Firing →
+//! Cooldown` state machine per rule × scope instance.
 //!
 //! Contract highlights (E19 §2/§5):
 //!
@@ -148,6 +151,8 @@ mod config_tests;
 mod engine_surface_tests;
 #[cfg(test)]
 mod engine_tests;
+#[cfg(test)]
+mod ladder_tests;
 #[cfg(test)]
 mod rule_tests;
 #[cfg(test)]

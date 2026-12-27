@@ -4,7 +4,9 @@
 
 use std::time::UNIX_EPOCH;
 
-use super::testutil::{at, base, engine_with, summarize, DISK_RULE, INSTANT_RULE, PING_DOWN_RULE};
+use super::testutil::{
+    at, base, engine_with, summarize, BUNDLED_IDS, DISK_RULE, INSTANT_RULE, PING_DOWN_RULE,
+};
 use super::{AlertEngine, AlertEvent, Metric, MetricSnapshot, MetricValue, Severity};
 
 #[test]
@@ -239,15 +241,7 @@ fn rules_view_pins_defaults_and_live_state() {
     let mut engine = AlertEngine::with_defaults();
     let views = engine.rules_view();
     let ids: Vec<&str> = views.iter().map(|v| v.id.as_str()).collect();
-    assert_eq!(
-        ids,
-        [
-            "cpu_temp_high",
-            "disk_usage_high",
-            "ram_usage_high",
-            "network_down"
-        ]
-    );
+    assert_eq!(ids, BUNDLED_IDS);
     let labels: Vec<&str> = views.iter().map(|v| v.label.as_str()).collect();
     assert_eq!(
         labels,
@@ -255,12 +249,23 @@ fn rules_view_pins_defaults_and_live_state() {
             "CPU temperature critical",
             "Disk usage warning",
             "RAM usage warning",
-            "Ping connectivity critical"
+            "Ping connectivity critical",
+            "CPU iowait warning",
+            "Load per core warning",
+            "Network utilization warning",
+            "Disk busy warning",
+            "Swap usage warning",
+            "Battery charge warning",
+            "Zombie processes warning",
+            "Disk usage critical",
+            "D-state processes critical",
         ]
     );
+    // Everything is enabled, unfired and uninstanced pre-tick (the quiet
+    // tier's notify policy is pinned field-for-field in `ladder_tests`).
     assert!(views
         .iter()
-        .all(|v| v.enabled && v.desktop_notify && !v.firing && v.instances == 0));
+        .all(|v| v.enabled && !v.firing && v.instances == 0));
 
     // Fire the disk default (60 s hold, warmup 5 s) → the view goes live.
     let t0 = base();
@@ -271,11 +276,14 @@ fn rules_view_pins_defaults_and_live_state() {
     let views = engine.rules_view();
     assert!(views[1].instances == 1 && views[1].firing);
     // The global rules materialize exactly one (dormant) instance on the
-    // first tick — E19 §3.1 "global = exactly one instance"; the host-scoped
-    // rule has no row, hence no instance. Nothing but the disk fires.
-    assert!(views[0].instances == 1 && !views[0].firing);
-    assert!(views[2].instances == 1 && !views[2].firing);
-    assert!(views[3].instances == 0 && !views[3].firing);
+    // first tick — E19 §3.1 "global = exactly one instance"; `disk_busy_watch`
+    // (no `disk_busy_pct` row) and the host rule stay at zero, while both
+    // `disk_used_pct` rules take the sda instance. Nothing but the disk
+    // usage warn fires (95 % ≥ 90 %; the 97 % crit stays dormant).
+    let expected_instances = [1, 1, 1, 0, 1, 1, 1, 0, 1, 1, 1, 1, 1];
+    for (view, expected) in views.iter().zip(expected_instances) {
+        assert_eq!(view.instances, expected, "{}", view.id);
+    }
     // The firing disk's payload matches the §8 default (90 % ≥, warn).
     let alert = &engine.active_alerts()[0];
     assert_eq!(alert.rule_id, "disk_usage_high");
@@ -291,19 +299,11 @@ fn with_user_overlays_defaults_and_rule_accessor_resolves() {
     let user = "[[rule]]\nid = \"disk_usage_high\"\nseverity = \"crit\"\nfor_seconds = 0.0\n";
     let engine = AlertEngine::with_user(Some(user));
 
-    // The four bundled ids survive the merge; the disk rule carries the
+    // The bundled ids survive the merge; the disk rule carries the
     // overlay's crit severity + instant hold (the §12 red-path variant).
     let views = engine.rules_view();
     let ids: Vec<&str> = views.iter().map(|v| v.id.as_str()).collect();
-    assert_eq!(
-        ids,
-        [
-            "cpu_temp_high",
-            "disk_usage_high",
-            "ram_usage_high",
-            "network_down"
-        ]
-    );
+    assert_eq!(ids, BUNDLED_IDS);
     let disk = engine.rule("disk_usage_high").expect("bundled id");
     assert_eq!(disk.severity, Severity::Crit);
     assert_eq!(disk.for_seconds, 0.0);

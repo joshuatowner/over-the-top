@@ -77,7 +77,7 @@ fn firing_card_grammar_and_ack_key() {
     assert_eq!(data.history_cap, 200);
     assert!(
         data.engine_meta
-            .starts_with("ENGINE OK · 4 RULES · SINK: NONE"),
+            .starts_with("ENGINE OK · 13 RULES · SINK: NONE"),
         "got: {}",
         data.engine_meta
     );
@@ -145,7 +145,9 @@ fn cooldown_row_and_history_order() {
 fn rule_ledger_and_instant_toggle() {
     let mut app = app_with(ott_core::Config::default());
     let data = app.build_drawer_data();
-    assert_eq!(data.rules.len(), 4);
+    // The full 13-rule SA5 ladder rides the ledger (the drawer's own
+    // fit overflow is the widget's `+N MORE` contract).
+    assert_eq!(data.rules.len(), 13);
     assert_eq!(data.rule_ids[0], "cpu_temp_high");
     assert_eq!(data.rules[0].id, "CPU_TEMP_HIGH");
     assert_eq!(data.rules[0].condition, ">= 90°C · 10S · CRIT · GLOBAL");

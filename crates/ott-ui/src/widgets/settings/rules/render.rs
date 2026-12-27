@@ -65,10 +65,18 @@ pub fn render_rules_editor(
         rect.bottom() - 4.0
     };
     let room = ((floor - rect.top() - HEAD_H) / ROW_H).max(0.0) as usize;
-    let shown = views.len().min(room);
-    // The table's bottom: under the last shown row, never past the floor
-    // (the action band anchors here).
-    let table_bottom = (rect.top() + HEAD_H + shown as f32 * ROW_H).min(floor);
+    // Overflow (the 13-rule SA5 ladder exceeds this panel): the `+N MORE`
+    // indicator takes the last table slot, so the action band — which
+    // anchors under `table_bottom` — never collides with the indicator.
+    let (shown, overflow) = if views.len() > room {
+        (room.saturating_sub(1), true)
+    } else {
+        (views.len(), false)
+    };
+    // The table's bottom: under the last shown row (+ the indicator slot),
+    // never past the floor (the action band anchors here).
+    let table_bottom =
+        (rect.top() + HEAD_H + (shown + usize::from(overflow)) as f32 * ROW_H).min(floor);
     // ── Hit pass (before the painter handle — the two-pass contract) ─────
     let hits = EditorHits {
         table: table_hits(ui, rect, shown),
@@ -98,9 +106,10 @@ pub fn render_rules_editor(
             state.rules_editor.selected == Some(i),
         );
     }
-    if views.len() > shown {
+    if overflow {
+        // The indicator rides the reserved last slot — above the band.
         painter.text(
-            Pos2::new(rect.min.x + 20.0, table_bottom + 10.0),
+            Pos2::new(rect.min.x + 20.0, table_bottom - ROW_H / 2.0),
             egui::Align2::LEFT_CENTER,
             format!("+{} MORE", views.len() - shown),
             theme::exo(theme::CAP_SIZE),

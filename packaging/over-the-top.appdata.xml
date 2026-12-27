@@ -26,7 +26,7 @@
   <url type="homepage">https://github.com/joshuatowner/over-the-top</url>
   <launchable type="desktop-id">over-the-top.desktop</launchable>
   <releases>
-    <release version="0.13.0" date="2026-12-22">
+    <release version="0.13.1" date="2026-12-27">
       <description>
         <p>Initial Linux packaging POC: portable tarball plus a
         structurally valid .deb built from an FHS-style staging tree.</p>

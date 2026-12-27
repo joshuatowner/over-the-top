@@ -261,6 +261,29 @@ fn udisks_smart_snapshot(disk: &str) -> Option<SmartSnapshot> {
     Some(snapshot)
 }
 
+/// T7c: the Windows unprivileged SMART path — `Win32SmartBackend`
+/// (query-only `\\.\PhysicalDrive<N>` opens; the NVMe SMART/Health log
+/// page or `IOCTL_STORAGE_PREDICT_FAILURE`) behind the same ≥60 s
+/// [`CachedSmartBackend`] sleeping-drive guard as the UDisks seam. Same
+/// process-wide static shape: one SMART cache per process (the host's
+/// drives are provider-independent); poison is ignored (immutable
+/// clones). No hwmon temp fill — the NVMe log page carries the composite
+/// temperature itself, and the predict lane degrades it to `None`
+/// honestly (the admin-only ATA attribute table stays deferred, DE1 §0).
+#[cfg(target_os = "windows")]
+fn win32_smart_snapshot(disk: &str) -> Option<SmartSnapshot> {
+    use std::sync::Mutex;
+    static SMART_CACHE: Mutex<Option<CachedSmartBackend<disk_smart::Win32SmartBackend>>> =
+        Mutex::new(None);
+    let mut guard = SMART_CACHE.lock().unwrap_or_else(|p| p.into_inner());
+    let cache = guard.get_or_insert_with(|| CachedSmartBackend::new(disk_smart::Win32SmartBackend));
+    let now_s = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    cache.poll(disk, now_s)
+}
+
 impl TelemetryProvider for SysinfoProvider {
     fn sample(&mut self) -> SystemSnapshot {
         sysinfo_provider::SysinfoProvider::sample(self)
@@ -309,11 +332,18 @@ impl TelemetryProvider for SysinfoProvider {
         // `udisks_smart_snapshot` above.
         #[cfg(all(feature = "udisks", target_os = "linux"))]
         return udisks_smart_snapshot(disk);
+        // T7c (Windows): the unprivileged query-only lane — the NVMe
+        // SMART/Health log page / `IOCTL_STORAGE_PREDICT_FAILURE`
+        // behind the same ≥60 s guard, zero UAC, zero D-Bus (the
+        // `udisks` feature is Linux-only, so the two branches never
+        // overlap).
+        #[cfg(target_os = "windows")]
+        return win32_smart_snapshot(disk);
         // DD5/E10 §4 default build (no `udisks` feature): zero D-Bus —
         // every drive answers `Unavailable(NoClient)` (DF2 §3.1: the
         // honest build-lacks-client story, true even where `udisksd`
         // runs).
-        #[cfg(not(all(feature = "udisks", target_os = "linux")))]
+        #[cfg(not(any(target_os = "windows", all(feature = "udisks", target_os = "linux"))))]
         {
             let mut backend = disk_smart::NoSmartBackend;
             let mut snapshot = backend.smart_for(disk)?;

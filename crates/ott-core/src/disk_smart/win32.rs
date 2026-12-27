@@ -35,7 +35,7 @@
 //! what an escalation would unlock). Health ladders mirror the UDisks
 //! backend; temperature keeps its 0–200 °C band. Parsers are pure
 //! byte-buffer functions, fixture-tested on every OS in
-//! `win32_tests.rs`; provider-seam wiring is T7c.
+//! `win32_tests.rs`; the provider seam is wired (T7c).
 
 #![cfg_attr(not(target_os = "windows"), allow(dead_code))]
 

@@ -64,7 +64,8 @@ pub use mock::MockSmartBackend;
 #[cfg(all(feature = "udisks", target_os = "linux"))]
 pub use udisks::UdisksSmartBackend;
 
-// T7b: the Windows SMART backend (the provider-seam wiring is T7c).
+// T7b: the Windows SMART backend, wired at the provider seam by T7c
+// (`win32_smart_snapshot` in the crate root).
 #[cfg(target_os = "windows")]
 pub use win32::Win32SmartBackend;
 

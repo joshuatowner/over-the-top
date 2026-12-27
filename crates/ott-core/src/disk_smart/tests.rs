@@ -92,29 +92,44 @@ fn no_smart_backend_answers_unavailable_for_every_drive() {
 /// provider answers the honest build-lacks-client story for every drive
 /// (DF2 §3.1); **with** it the seam rides the cached UDisks backend —
 /// real stories or honest per-drive reasons, never the build-lacks-client
-/// line. The hwmon temp fill only ever *adds* a field, and its NVMe-only
-/// reader never resolves a SATA name (host-independent: the reader
-/// rejects every non-NVMe name before touching sysfs).
+/// line. **On Windows (T7c)** the seam rides the cached
+/// `Win32SmartBackend`, whose vocabulary is `PhysicalDrive<N>`: the
+/// Linux-style names below fall outside it, so the honest answer is
+/// `None` (no story — pure name parse, zero drive I/O), never a
+/// fabricated snapshot. The hwmon temp fill only ever *adds* a field,
+/// and its NVMe-only reader never resolves a SATA name (host-
+/// independent: the reader rejects every non-NVMe name before touching
+/// sysfs).
 #[test]
 fn provider_seam_is_honest_and_hwmon_fill_is_nvme_only() {
     use crate::TelemetryProvider as _;
     let mut provider = crate::SysinfoProvider::new();
     for name in ["nvme0n1", "sda", "sdb"] {
-        let snapshot = provider
-            .smart_snapshot(name)
-            .unwrap_or_else(|| panic!("{name} must always get a snapshot"));
-        assert_eq!(snapshot.disk, name);
-        #[cfg(all(feature = "udisks", target_os = "linux"))]
-        assert_ne!(
-            snapshot.status,
-            SmartHealth::Unavailable(SmartUnavailableReason::NoClient),
-            "the udisks seam never blames the build for a missing client"
-        );
-        #[cfg(not(all(feature = "udisks", target_os = "linux")))]
-        assert_eq!(
-            snapshot.status,
-            SmartHealth::Unavailable(SmartUnavailableReason::NoClient)
-        );
+        #[cfg(target_os = "windows")]
+        {
+            assert!(
+                provider.smart_snapshot(name).is_none(),
+                "{name} is outside the PhysicalDrive<N> vocabulary — honest no-story"
+            );
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            let snapshot = provider
+                .smart_snapshot(name)
+                .unwrap_or_else(|| panic!("{name} must always get a snapshot"));
+            assert_eq!(snapshot.disk, name);
+            #[cfg(all(feature = "udisks", target_os = "linux"))]
+            assert_ne!(
+                snapshot.status,
+                SmartHealth::Unavailable(SmartUnavailableReason::NoClient),
+                "the udisks seam never blames the build for a missing client"
+            );
+            #[cfg(not(all(feature = "udisks", target_os = "linux")))]
+            assert_eq!(
+                snapshot.status,
+                SmartHealth::Unavailable(SmartUnavailableReason::NoClient)
+            );
+        }
     }
     // The fill is NVMe-only: a SATA drive never resolves the hwmon
     // reader, so its degrade stays honest on every host.

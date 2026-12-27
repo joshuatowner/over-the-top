@@ -317,4 +317,14 @@ impl OverTheTopApp {
             self.open_disk_detail(&label);
         }
     }
+
+    /// T1: restore the boot-probed GPU/battery availability flags after
+    /// [`OverTheTopApp::assemble`] in the live constructor. `assemble`
+    /// re-probes through `try_lock`, which reads `false` while the
+    /// just-spawned poller thread holds the provider mutex — the pre-spawn
+    /// probe results are authoritative (v1 `gpuPresent()`/battery semantics).
+    pub(super) fn restore_boot_probes(&mut self, gpu_enabled: bool, battery_enabled: bool) {
+        self.gpu_enabled = gpu_enabled;
+        self.battery_enabled = battery_enabled;
+    }
 }

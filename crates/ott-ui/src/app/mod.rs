@@ -260,7 +260,8 @@ impl OverTheTopApp {
         );
         let probes = probes::ProbeSource::spawn_live(ctx, &config);
         let mut app = Self::assemble(provider, Some(poller), config, probes);
-        app.gpu_enabled = gpu_enabled;
+        // T1: restore the boot-probed flags (`assemble`'s try_lock re-probe can read false).
+        app.restore_boot_probes(gpu_enabled, battery_enabled);
         app
     }
 
@@ -345,10 +346,9 @@ impl OverTheTopApp {
             gpu_snapshot: None,
             gpu_cadence: UpdateCadence::new(gpu_poll_interval(&config)),
             // T34: GPU visibility follows the runtime provider probe only
-            // (v1 `gpuPresent()`) — auto-on when a GPU is present, cleanly
-            // collapsed when absent. Never blocks: a busy provider reads as
-            // unavailable (the live constructor re-probes before the poller
-            // thread can hold the lock).
+            // (v1 `gpuPresent()`) — auto-on when present, collapsed when
+            // absent. Never blocks: a busy provider reads as unavailable
+            // (the live constructor restores its boot-probed flags after).
             gpu_enabled: panels::provider_gpu_available(&provider),
             // BA5/E06 §4: the battery band follows the provider probe only —
             // a desktop reads `false` and reserves exactly 0px.

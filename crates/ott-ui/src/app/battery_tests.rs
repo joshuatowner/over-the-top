@@ -51,3 +51,31 @@ fn seed_battery_preview_installs_snapshot_and_history() {
     assert_eq!(app.battery_snapshot.map(|s| s.soc_pct), Some(78));
     assert_eq!(app.battery_history.samples().len(), 1);
 }
+
+/// T1 regression: with the provider mutex held during assembly (the live
+/// constructor's poller-thread contention), `assemble`'s `try_lock` re-probe
+/// reads `false` — the boot-probed flags must be restored so a battery-
+/// bearing laptop keeps its band instead of collapsing to the desktop state.
+#[test]
+fn locked_provider_during_assembly_keeps_battery_enabled() {
+    let provider: ProviderHandle = Arc::new(Mutex::new(Box::new(
+        MockTelemetryProvider::new().with_battery(MockBatteryProvider::discharging()),
+    )));
+    // Boot probe before anything can hold the lock — the authoritative read.
+    let gpu_enabled = panels::provider_gpu_available(&provider);
+    let battery_enabled = panels::provider_battery_available(&provider);
+    assert!(battery_enabled, "boot probe sees the mock battery");
+    // Simulate the poller holding the provider mutex through assembly.
+    let _held = provider.lock().unwrap();
+    let config = ott_core::Config::default();
+    let probes = probes::ProbeSource::direct(&config);
+    let mut app = OverTheTopApp::assemble(provider.clone(), None, config, probes);
+    // The contended re-probe reads absent — the exact bug mechanism.
+    assert!(
+        !app.battery_enabled,
+        "busy provider try_lock probe reads false"
+    );
+    // The live constructor restores the boot-probed values (T1 fix).
+    app.restore_boot_probes(gpu_enabled, battery_enabled);
+    assert!(app.battery_enabled, "restored boot probe keeps the band on");
+}

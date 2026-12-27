@@ -1,8 +1,9 @@
-//! QW5b: the 2D lens's pure arc geometry — the bezier bow seam, the
-//! same-country fan-out spiral and the containment math that keeps every
-//! dot and arc pixel inside the lens body (the compact mini widget's
-//! starved rect included). Split out of [`super`] for the line budget;
-//! [`super`] re-exports the seams verbatim.
+//! QW5b: the 2D lens's pure arc geometry — the bezier bow seam and the
+//! containment math that keeps every dot and arc pixel inside the lens body
+//! (the compact mini widget's starved rect included). G1 retired the
+//! same-country fan-out spiral: deduped destinations land directly on their
+//! exact coordinates, one marker per city. Split out of [`super`] for the
+//! line budget; [`super`] re-exports the seams verbatim.
 
 use eframe::egui::{Pos2, Rect, Vec2};
 
@@ -13,13 +14,6 @@ pub const BOW_MIN: f32 = 10.0;
 pub const BOW_MAX: f32 = 80.0;
 /// Bezier tessellation segment count.
 pub const BEZIER_STEPS: usize = 24;
-/// Fan-out reference body min-dim: the spiral radius scales with the body
-/// (capped at 1.0) so the compact mini lens keeps same-country rows a
-/// rosette beside their centroid instead of flinging them across the lens
-/// (QW5b). The full sheet's lens exceeds it — its fan stays byte-identical.
-pub const FAN_REF_DIM: f32 = 400.0;
-/// Fan scale floor (starved rects keep a visible rosette, never zero).
-pub const FAN_SCALE_MIN: f32 = 0.2;
 /// Endpoint-marker containment pad: ring 3.0 + stroke 0.5 + hairline
 /// margin — a contained centre never paints outside `body`.
 pub const MARKER_PAD: f32 = 5.0;
@@ -41,34 +35,6 @@ pub fn contained(at: Pos2, body: Rect, pad: f32) -> Pos2 {
     } else {
         body.center()
     }
-}
-
-/// The fan scale for `body`: [`FAN_REF_DIM`] is the reference the r2 fan was
-/// designed at (the GN7 pin's 720×400 lens), capped at 1.0 so roomy lenses
-/// keep their exact spiral; compact lenses shrink the rosette with the body.
-fn fan_scale(body: Rect) -> f32 {
-    (body.width().min(body.height()) / FAN_REF_DIM).clamp(FAN_SCALE_MIN, 1.0)
-}
-
-/// Same-country fan-out: the first row sits on the centroid; later rows walk
-/// a deterministic spiral ring (no random, no per-frame flicker). The ring
-/// radius stays clear of the 6px marker diameter + cc label so the r2 sheet's
-/// dense clusters (US ×3 beside home, JP ×2) never collide (GN7). The radius
-/// scales with the body ([`fan_scale`]) and the landing point is clamped
-/// inside it ([`contained`]) — the compact mini lens's fan can no longer fly
-/// out of `map_rect` (QW5b).
-pub(crate) fn jitter(base: Pos2, ordinal: usize, body: Rect) -> Pos2 {
-    if ordinal <= 1 {
-        return contained(base, body, MARKER_PAD);
-    }
-    let k = ordinal as f32;
-    let angle = k * 2.4;
-    let radius = (6.0 + 4.5 * k) * fan_scale(body);
-    contained(
-        base + Vec2::new(angle.cos(), angle.sin()) * radius,
-        body,
-        MARKER_PAD,
-    )
 }
 
 /// Cubic-bezier control points for a home→target arc, bowing away from the

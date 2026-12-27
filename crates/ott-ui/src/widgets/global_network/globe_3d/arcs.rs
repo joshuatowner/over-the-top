@@ -14,9 +14,10 @@
 //! - **Limb splits (hidden, not warped):** far-side samples break the run —
 //!   the graticule's run grammar — so a great circle that dips behind the
 //!   globe vanishes cleanly at the horizon instead of cutting across the disc.
-//! - **Fan on the sphere:** the same-country fan-out rotates the centroid
-//!   vector ([`fan_latlon`]), keeping every landing point on the surface —
-//!   the marker can never fly off the disc and the slerp arc ends exactly on it.
+//! - **One landing per destination (G1):** the same-country fan ring is
+//!   retired — deduped destinations land directly on their exact coordinates,
+//!   so the marker ring can never fly off the disc and the slerp arc ends
+//!   exactly on it.
 
 use eframe::egui::Pos2;
 
@@ -25,11 +26,6 @@ use super::Ortho;
 /// Sample step along each great circle (degrees of arc — the graticule's
 /// sampling grammar).
 pub const ARC_SAMPLE_DEG: f32 = 3.0;
-/// Same-country fan radius base (degrees of arc — the reference-disc px
-/// grammar `6 + 5k` px at ~4.1 px/°, QW6b).
-pub const FAN_DEG_BASE: f32 = 1.5;
-/// Same-country fan radius step per ordinal (degrees of arc).
-pub const FAN_DEG_STEP: f32 = 1.2;
 /// Coincident-endpoint guard (radians): a zero-length great circle has no
 /// sweep — the marker already paints the point.
 const COINCIDENT_EPS: f64 = 1e-6;
@@ -48,41 +44,6 @@ fn latlon(v: [f64; 3]) -> (f32, f32) {
     let lat = v[2].clamp(-1.0, 1.0).asin().to_degrees() as f32;
     let lon = v[1].atan2(v[0]).to_degrees() as f32;
     (lat, lon)
-}
-
-/// QW6b fan-out, on the sphere: later same-country rows walk a deterministic
-/// ring around the centroid — `FAN_DEG_BASE + FAN_DEG_STEP·k` degrees of arc
-/// at direction `k·2.4` rad (the 2D map's angle grammar, measured as a
-/// rotation of the centroid vector along the geographic north/east tangent
-/// basis). The landing point stays on the surface, so the marker ring can
-/// never fly off the disc and the great-circle arc ends exactly on it.
-/// Ordinal 1 sits on the centroid itself.
-pub fn fan_latlon(centroid: (f32, f32), ordinal: usize) -> (f32, f32) {
-    if ordinal <= 1 {
-        return centroid;
-    }
-    let k = ordinal as f32;
-    let rho = (FAN_DEG_BASE + FAN_DEG_STEP * k) as f64;
-    let rho = rho.to_radians();
-    let angle = (k * 2.4) as f64;
-    let (lat, lon) = centroid;
-    let v = unit(lat, lon);
-    let (p, l) = ((lat.to_radians()) as f64, (lon.to_radians()) as f64);
-    // Geographic tangent basis at the centroid: north + east, orthonormal
-    // with `v` everywhere (the pole keeps a valid meridian tangent).
-    let north = [-p.sin() * l.cos(), -p.sin() * l.sin(), p.cos()];
-    let east = [-l.sin(), l.cos(), 0.0];
-    let dir = [
-        angle.cos() * north[0] + angle.sin() * east[0],
-        angle.cos() * north[1] + angle.sin() * east[1],
-        angle.cos() * north[2] + angle.sin() * east[2],
-    ];
-    let v2 = [
-        rho.cos() * v[0] + rho.sin() * dir[0],
-        rho.cos() * v[1] + rho.sin() * dir[1],
-        rho.cos() * v[2] + rho.sin() * dir[2],
-    ];
-    latlon(v2)
 }
 
 /// The great-circle runs from `(lat0, lon0)` to `(lat1, lon1)` (degrees):

@@ -109,6 +109,29 @@ pub fn marker_box(at: Pos2) -> Rect {
     Rect::from_center_size(at, Vec2::splat(11.0))
 }
 
+/// City-label budget (G1): a name longer than this gets its parenthetical
+/// sub-district stripped before painting — the decluttered map carries the
+/// short city name, never a fused sub-district run.
+pub const CITY_LABEL_MAX: usize = 24;
+
+/// G1: the clean city label for the lens label pass — strips a trailing
+/// parenthetical sub-district (`Frankfurt am Main (Hessen)`) when the full
+/// name runs past [`CITY_LABEL_MAX`]; short names paint verbatim. Country-only
+/// DBs never reach here (their arcs ride the bare `cc`).
+pub fn city_label(city: &str) -> String {
+    match city.find('(') {
+        Some(open) if city.len() > CITY_LABEL_MAX => {
+            let head = city[..open].trim();
+            if head.is_empty() {
+                city.to_owned()
+            } else {
+                head.to_owned()
+            }
+        }
+        _ => city.to_owned(),
+    }
+}
+
 /// The QW5d highlight grammar: the hovered row's target goes PRIMARY at a
 /// heavier stroke (hover is the explicit pointer intent — it outranks the
 /// filter's dim-not-hide dimming); a crisp row keeps the r2 1.0px sweep.
@@ -196,13 +219,16 @@ fn paint_marker_rings(painter: &egui::Painter, plan: &[ArcPlan], hot_of: &dyn Fn
     }
 }
 
-/// The cc label pass: the home caption and the marker boxes seed the
-/// placement set, and each cc label takes the first slot that clears it
-/// (the PA5 GN-1 cluster spread). QW8a-H2: the placement order follows the
-/// tally count descending (stable first-appearance tiebreak) — in a dense
-/// plate-carrée cluster the busiest country claims the first clean slot and
-/// the quiet ones take the secondary slots or skip honestly, never a fused
-/// clump.
+/// The label pass (G1): the home caption and the marker boxes seed the
+/// placement set, and each label takes the first slot that clears it (the
+/// PA5 GN-1 cluster spread). The label text is the dedup destination's clean
+/// city name when the City DB resolved one ([`city_label`]), else the bare
+/// `cc` (Country-only DBs) — two cities of one country label distinctly, and
+/// a label that clears nothing stays ledger-only. QW8a-H2: the placement
+/// order follows the tally count descending (stable first-appearance
+/// tiebreak) — in a dense plate-carrée cluster the busiest country claims the
+/// first clean slot and the quiet ones take the secondary slots or skip
+/// honestly, never a fused clump.
 #[allow(clippy::too_many_arguments)]
 fn place_cc_labels(
     ui: &mut egui::Ui,
@@ -235,15 +261,19 @@ fn place_cc_labels(
     };
     let mut order: Vec<usize> = (0..plan.len()).collect();
     order.sort_by_key(|&i| rank(plan[i].cc.as_str()));
-    let mut labelled: Vec<&str> = Vec::new();
+    let mut labelled: Vec<String> = Vec::new();
     for &i in &order {
         let arc = &plan[i];
-        if labelled.contains(&arc.cc.as_str()) {
+        let label = match arc.city.as_deref().filter(|c| !c.is_empty()) {
+            Some(city) => city_label(city),
+            None => arc.cc.clone(),
+        };
+        if labelled.contains(&label) {
             continue;
         }
         let (ink, _) = arc_style(arc.crisp, hot_of(i));
-        if place_cc_label(ui, body, arc.at, &arc.cc, ink, &mut placed) {
-            labelled.push(&arc.cc);
+        if place_cc_label(ui, body, arc.at, &label, ink, &mut placed) {
+            labelled.push(label);
         }
     }
 }
@@ -309,9 +339,9 @@ fn paint_home_marker(
         return;
     }
     label_node(ctx, &caption);
-    // Below the fan-out ring (the r2 home grammar): at the old +12px offset
-    // the caption band cut straight through the US ×3 jitter cluster beside
-    // home (GN7 overlap fix).
+    // The r2 home grammar offset: at the old +12px offset the caption band
+    // cut straight through the dense endpoint cluster beside home (GN7
+    // overlap fix); G1's dedupe keeps one exact landing per destination.
     painter.text(
         Pos2::new(at.x - 9.0, at.y + 26.0),
         Align2::RIGHT_CENTER,

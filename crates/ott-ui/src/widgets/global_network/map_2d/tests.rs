@@ -1,5 +1,5 @@
 //! GN4 unit tests: the plate-carrée projection + crop, the rasterised land
-//! mask contract, the EST-only country tally, the arc plan (fan-out jitter,
+//! mask contract, the EST-only country tally, the arc plan (G1 dedupe,
 //! dim-not-hide crispness) and the bezier bow/tessellation seams.
 
 use eframe::egui::{pos2, vec2, Pos2, Rect};
@@ -9,8 +9,8 @@ use ott_core::SocketState;
 use super::hover::{self, hit_test, tooltip_lines, Hit, ARC_HIT_R, DOT_HIT_R};
 use super::{
     arc_plan, bezier_points, bow_controls, bow_controls_fit, centroid, contained, est_tally,
-    jitter, label_slot_box, marker_box, mask, pick_label_slot, ArcPlan, Projection, ARC_PAD,
-    HOME_LAT, HOME_LON, HOME_PAD, LABEL_CLEAR, LAT_BOT, LAT_TOP, MARKER_PAD,
+    label_slot_box, marker_box, mask, pick_label_slot, ArcPlan, Projection, ARC_PAD, HOME_LAT,
+    HOME_LON, HOME_PAD, LABEL_CLEAR, LAT_BOT, LAT_TOP, MARKER_PAD,
 };
 use crate::widgets::global_network::{GlobalNetworkState, LOCAL, UNRESOLVED};
 
@@ -125,24 +125,32 @@ fn est_tally_is_established_only() {
     assert_eq!(tally.iter().map(|(_, n)| n).sum::<usize>(), 12);
 }
 
-/// The arc plan plots every resolvable EST row (10 of 12: LOCAL + the
-/// TEST-NET-3 unresolved stay ledger-only) and fans same-country rows out.
+/// The arc plan dedupes (G1): the 10 plottable EST rows fold into 7
+/// destination arcs (US ×3 · JP ×2 aggregate; LOCAL + the TEST-NET-3
+/// unresolved stay ledger-only), each landing directly on its exact point —
+/// zero jitter — and the aggregated count rides the entry.
 #[test]
-fn arc_plan_fans_out_same_country_rows() {
-    let plan = arc_plan(&mock(), proj());
-    assert_eq!(plan.len(), 10);
+fn arc_plan_dedupes_same_destination_rows() {
+    let p = proj();
+    let plan = arc_plan(&mock(), p);
+    assert_eq!(plan.len(), 7, "US·DE·JP·SG·BR·GB·FR — one arc each");
     assert!(plan.iter().all(|a| a.cc != LOCAL && a.cc != UNRESOLVED));
-    let jp: Vec<_> = plan.iter().filter(|a| a.cc == "JP").collect();
-    assert_eq!(jp.len(), 2);
-    assert_ne!(jp[0].at, jp[1].at, "same-country rows fan out");
+    let us = plan.iter().find(|a| a.cc == "US").expect("US plots");
+    assert_eq!(us.count, 3, "the three US rows fold into one arc");
+    let jp = plan.iter().find(|a| a.cc == "JP").expect("JP plots");
+    assert_eq!(jp.count, 2, "the two JP rows fold into one arc");
+    // Zero jitter: the deduped marker sits on the exact centroid point.
+    let (lat, lon) = centroid("US").expect("US centroid");
+    assert_eq!(us.at, p.project(lon, lat).expect("in crop"));
     assert!(plan.iter().all(|a| a.crisp), "no filter → all crisp");
 }
 
-/// GN7 fan-out regression: every marker pair keeps clear of the 6px marker
-/// diameter so the r2 sheet's dense clusters (US ×3 beside home, JP ×2) never
-/// collide with each other, their cc labels or the home caption band.
+/// G1 regression: the deduped markers sit on distinct destinations, so every
+/// marker pair keeps clear of the 6px marker diameter — the r2 sheet's dense
+/// plate-carrée clusters never collide with each other, their labels or the
+/// home caption band.
 #[test]
-fn fan_out_markers_stay_separated() {
+fn deduped_markers_stay_separated() {
     let plan = arc_plan(&mock(), proj());
     for (i, a) in plan.iter().enumerate() {
         for b in &plan[i + 1..] {
@@ -209,16 +217,18 @@ fn above_slot_clears_the_own_marker_box() {
     assert_eq!(pick_label_slot(at, w, body, &occupied), Some(2));
 }
 
-/// Dim-not-hide on the map: the discord filter keeps 4 crisp arcs and dims
-/// (never removes) the other 6.
+/// Dim-not-hide on the map: the discord filter keeps 4 crisp destination arcs
+/// (US / DE / JP / SG each carry a discord row — G1: any group row match) and
+/// dims (never removes) the other 3.
 #[test]
 fn arc_plan_dims_without_hiding() {
     let mut state = mock();
     state.set_process(Some("discord"));
     let plan = arc_plan(&state, proj());
-    assert_eq!(plan.len(), 10, "nothing is filtered out of the lens");
+    assert_eq!(plan.len(), 7, "nothing is filtered out of the lens");
     assert_eq!(plan.iter().filter(|a| a.crisp).count(), 4);
     assert_eq!(plan.iter().filter(|a| a.crisp && a.cc == "DE").count(), 1);
+    assert_eq!(plan.iter().filter(|a| a.crisp && a.cc == "US").count(), 1);
 }
 
 /// The bow sweeps upward for horizontal targets and east for downward ones
@@ -244,6 +254,7 @@ fn bow_and_tessellation_seams() {
 /// cross-ocean (AU/SG/BR) endpoints keep every marker and arc pixel inside
 /// the lens body — at the full sheet's geometry, the screenshot's compact
 /// mini (593×203), a starved compact rect and a degenerate 60×60 body alike.
+/// G1: each destination has exactly one contained landing (no fan ring).
 #[test]
 fn arcs_and_markers_stay_inside_the_lens_body() {
     let bodies = [
@@ -274,19 +285,17 @@ fn arcs_and_markers_stay_inside_the_lens_body() {
             let Some(base) = p.project(lon, lat) else {
                 continue;
             };
-            for ordinal in 1..=14 {
-                let at = jitter(base, ordinal, body);
-                assert!(
-                    body.shrink(MARKER_PAD - 1.0).contains(at),
-                    "{cc} #{ordinal} marker {at} escapes {body}"
-                );
-                let (c0, c1) = bow_controls_fit(home, at, body);
-                let pts = bezier_points(home, c0, c1, at);
-                assert!(
-                    pts.iter().all(|q| body.shrink(1.0).contains(*q)),
-                    "{cc} #{ordinal} arc escapes {body}"
-                );
-            }
+            let at = contained(base, body, MARKER_PAD);
+            assert!(
+                body.shrink(MARKER_PAD - 1.0).contains(at),
+                "{cc} marker {at} escapes {body}"
+            );
+            let (c0, c1) = bow_controls_fit(home, at, body);
+            let pts = bezier_points(home, c0, c1, at);
+            assert!(
+                pts.iter().all(|q| body.shrink(1.0).contains(*q)),
+                "{cc} arc escapes {body}"
+            );
         }
     }
 }
@@ -331,7 +340,7 @@ fn centroid_table_degrades_honestly() {
 
 /// The QW5d fixture: a synthetic four-row plan over the 720×400 body with
 /// known markers (AA/CC beside home, BB/DD in the Pacific corner) — the
-/// hit contract pinned without the mock sheet's fan-out noise.
+/// hit contract pinned without the mock sheet's dedupe noise.
 fn hover_fixture() -> (Vec<ArcPlan>, Pos2, Rect) {
     let body = Rect::from_min_size(pos2(0.0, 0.0), vec2(720.0, 400.0));
     let home = pos2(100.0, 200.0);
@@ -339,6 +348,7 @@ fn hover_fixture() -> (Vec<ArcPlan>, Pos2, Rect) {
         cc: cc.to_owned(),
         city: None,
         at,
+        count: 1,
         crisp: true,
         proc: format!("{cc}-proc"),
         remote: "10.0.0.1:443".to_owned(),
@@ -406,37 +416,29 @@ fn hit_test_locks_the_nearest_arc_sweep() {
     );
 }
 
-/// QW5d: the tooltip readout grammar — the bright `CC` over the dim
-/// `{n} ROW[S] · {PROC} · {IP:port}` meta line: the count is the country's
-/// plotted rows, the meta names the hovered row's process + remote.
+/// QW5d + G1: the tooltip readout grammar — the bright place line over the
+/// dim `{PROC} · {IP:port}` meta line: a single-row destination shows the
+/// bare place, an aggregated group carries the ` · {n}` count on the place
+/// line, and the meta names the representative row's process + remote.
 #[test]
 fn tooltip_lines_follow_the_grammar() {
     let (plan, _, _) = hover_fixture();
     assert_eq!(
         tooltip_lines(&plan, 0),
-        vec!["AA".to_owned(), "1 ROW · AA-proc · 10.0.0.1:443".to_owned()]
+        vec!["AA".to_owned(), "AA-proc · 10.0.0.1:443".to_owned()]
     );
-    // The count is per-country: a second AA row reads `2 ROWS`.
+    // The count rides the place line when the destination aggregates.
     let mut two = plan.clone();
-    two.push(ArcPlan {
-        cc: "AA".to_owned(),
-        city: None,
-        at: pos2(300.0, 200.0),
-        crisp: true,
-        proc: "AA-proc".to_owned(),
-        remote: "10.0.0.9:443".to_owned(),
-    });
+    two[0].count = 2;
     assert_eq!(
         tooltip_lines(&two, 0),
-        vec![
-            "AA".to_owned(),
-            "2 ROWS · AA-proc · 10.0.0.1:443".to_owned()
-        ]
+        vec!["AA · 2".to_owned(), "AA-proc · 10.0.0.1:443".to_owned()]
     );
 }
 
-/// QW5d: the arc plan carries the tooltip payload — every entry names its
-/// row's process group and the ledger's remote-endpoint grammar (never a
+/// QW5d + G1: the arc plan carries the tooltip payload — every dedup entry
+/// aggregates exactly its destination's EST rows and names the representative
+/// row's process group + the ledger's remote-endpoint grammar (never a
 /// fabricated address), so the tooltip never re-derives row data.
 #[test]
 fn arc_plan_carries_the_tooltip_payload() {
@@ -452,10 +454,26 @@ fn arc_plan_carries_the_tooltip_payload() {
                 && centroid(&r.cc).is_some()
         })
         .collect();
-    assert_eq!(plan.len(), rows.len());
-    for (a, r) in plan.iter().zip(&rows) {
-        assert_eq!(a.proc, r.proc_group());
-        assert_eq!(a.remote, hover::remote_summary(&r.row));
+    assert_eq!(plan.iter().map(|a| a.count).sum::<usize>(), rows.len());
+    for a in &plan {
+        let group: Vec<_> = rows
+            .iter()
+            .filter(|r| r.cc == a.cc && r.city == a.city)
+            .copied()
+            .collect();
+        assert_eq!(group.len(), a.count, "{} aggregates its rows", a.cc);
+        assert!(
+            group.iter().any(|r| r.proc_group() == a.proc),
+            "{} carries a real proc group",
+            a.cc
+        );
+        assert!(
+            group
+                .iter()
+                .any(|r| a.remote == hover::remote_summary(&r.row)),
+            "{} carries the ledger remote grammar",
+            a.cc
+        );
         assert!(a.remote.contains(':'), "the remote carries a port");
     }
 }

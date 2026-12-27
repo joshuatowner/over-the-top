@@ -16,12 +16,17 @@
 //!   across the disc, never a bow bulging past the rim). Endpoint landings
 //!   hidden by the curvature are counted in the `FAR SIDE (hidden by
 //!   curvature)` readout and stay ledger-only.
+//! - **One arc per destination (G1):** rows sharing a destination —
+//!   `(city, cc)` for City DBs, bare `cc` for Country DBs — dedupe into a
+//!   single arc + marker landing directly on the exact coordinates (zero fan
+//!   ring); the aggregated count rides the tooltip, and the whole group's
+//!   side (near/far) follows its one landing point.
 //! - **Dim, not hide (r2 discord render):** while a filter is active,
 //!   non-matching arcs / markers dim to `#5C5C5C` — never hidden.
 //! - **Hover lock (QW6c):** the pointer over the lens body locks the nearest
 //!   endpoint marker (6px) or great-circle sweep (4px) — the row's arc +
 //!   marker light up together (hover outranks the filter dim) and the crisp
-//!   tooltip (`CC` / row count / `PROC` · `IP:port`) rides on top, clamped
+//!   tooltip (`CC · n` / `PROC` · `IP:port`) rides on top, clamped
 //!   inside the body; a mid-drag pointer is committed to the view, not a
 //!   target. The hit seam is pure ([`hover`]) and rides the 2D map's
 //!   tolerances / tooltip grammar (one source).
@@ -48,9 +53,8 @@ mod land_tests;
 mod tests;
 
 use eframe::egui::{Id, Pos2, Rect, Sense, Vec2};
-use ott_core::SocketState;
 
-use crate::widgets::global_network::{chrome, map_2d, GlobalNetworkState, LOCAL, UNRESOLVED};
+use crate::widgets::global_network::{chrome, map_2d, GlobalNetworkState};
 
 /// Graticule step in degrees for meridians *and* parallels (task spec).
 pub const GRATICULE_STEP: f32 = 30.0;
@@ -229,9 +233,10 @@ fn flush(out: &mut Vec<GraticuleLine>, run: &mut Vec<Pos2>, equator: bool) {
     }
 }
 
-/// One drawable near-side arc: the row's country + its on-sphere landing
-/// point + the projected marker + crispness + the QW6c tooltip payload (the
-/// row's process group + remote-endpoint summary).
+/// One drawable near-side arc: a dedup destination's country (+ city when the
+/// City DB resolved one), its on-sphere landing point, the projected marker,
+/// the aggregated row count, the crispness and the QW6c tooltip payload (the
+/// representative row's process group + remote-endpoint summary).
 #[derive(Debug, Clone, PartialEq)]
 pub struct GlobeArc {
     /// Country label of the arc's remote endpoint.
@@ -239,104 +244,71 @@ pub struct GlobeArc {
     /// City name of the endpoint (T6b; City DBs only — the tooltip's bright
     /// line rides `city, cc` when present).
     pub city: Option<String>,
-    /// The row's fan-out landing point on the sphere (`(lat, lon)` degrees) —
-    /// the great-circle arc's far endpoint (QW6b); the City DB's exact
-    /// coordinates when present, else the country centroid (T6b).
+    /// The destination's landing point on the sphere (`(lat, lon)` degrees) —
+    /// the great-circle arc's far endpoint (QW6b); G1: one dedup landing per
+    /// destination (zero fan) — the City DB's exact coordinates when present,
+    /// else the country centroid (T6b).
     pub to: (f32, f32),
     /// Marker point (the projected landing point).
     pub at: Pos2,
-    /// Crisp (`true`) vs dimmed (`false`) ink under the active filter.
+    /// The aggregated EST row count landing here (G1; `1` = a single row).
+    pub count: usize,
+    /// Crisp (`true`) vs dimmed (`false`) ink under the active filter — G1:
+    /// crisp when *any* row in the group matches.
     pub crisp: bool,
-    /// The row's process-group name (QW6c tooltip; `—` when unresolved).
+    /// The representative row's process-group name (QW6c tooltip; `—` when
+    /// unresolved).
     pub proc: String,
-    /// The row's remote-endpoint summary (QW6c tooltip; the ledger's
-    /// `IP:port` grammar).
+    /// The representative row's remote-endpoint summary (QW6c tooltip; the
+    /// ledger's `IP:port` grammar).
     pub remote: String,
 }
 
-/// The globe arc plan: near-side arcs + the far-side hidden tally.
+/// The globe arc plan: near-side arcs (one per dedup destination) + the
+/// far-side hidden tally.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct GlobeArcPlan {
-    /// Near-side arcs (home → endpoint, great-circle slerp, limb-split).
+    /// Near-side arcs (home → destination, great-circle slerp, limb-split).
     pub near: Vec<GlobeArc>,
-    /// Far-side EST rows per country, count-desc (the `FAR SIDE` readout).
+    /// Far-side EST rows per country, count-desc (the `FAR SIDE` readout;
+    /// G1: the far destinations' aggregated row counts).
     pub far: Vec<(String, usize)>,
 }
 
 /// Split the EST rows with a resolvable country into near-side arcs and the
-/// far-side hidden tally (the r2 `FAR SIDE` readout source; the fan-out rides
-/// the sphere — [`arcs::fan_latlon`] — and the dim-not-hide grammar matches
-/// the 2D map).
+/// far-side hidden tally (the r2 `FAR SIDE` readout source). G1: the rows
+/// first fold into dedup destination groups ([`map_2d::dest_groups`] — one
+/// `(city, cc)` group landing directly on its exact coordinates, zero fan),
+/// and each group's single landing point decides its side: near → one arc,
+/// far → the group's row count joins the `FAR SIDE` tally. The dim-not-hide
+/// grammar matches the 2D map (crisp when any group row matches).
 pub fn arc_plan(state: &GlobalNetworkState, ortho: &Ortho) -> GlobeArcPlan {
     let mut plan = GlobeArcPlan::default();
-    let mut seen: Vec<(&str, usize)> = Vec::new();
-    for row in state.rows() {
-        if row.row.state != SocketState::Established {
-            continue;
-        }
-        if row.cc == LOCAL || row.cc == UNRESOLVED {
-            continue;
-        }
-        // T6b: the City DB's exact coordinates land the arc directly; a
-        // Country DB (lat/lon `None`) falls back to the country centroid
-        // (never a wrong dot — a centroid-less cc stays ledger-only).
-        let base = match (row.lat, row.lon) {
-            (Some(lat), Some(lon)) => (lat, lon),
-            _ => match map_2d::centroid(&row.cc) {
-                Some(ll) => ll,
-                None => continue,
-            },
-        };
-        let crisp = !state.filters().is_active() || state.filters().matches(row);
-        // The ordinal the row would take; committed only once the fanned
-        // landing point proves near-side — a far-side row never consumes one
-        // (the r2 first-appearance grammar).
-        let landing = arcs::fan_latlon(base, peek(&seen, &row.cc) + 1);
-        match ortho.project(landing.1, landing.0) {
-            Some(at) => {
-                bump(&mut seen, &row.cc);
-                plan.near.push(GlobeArc {
-                    cc: row.cc.clone(),
-                    city: row.city.clone(),
-                    to: landing,
-                    at,
-                    crisp,
-                    proc: row.proc_group().to_owned(),
-                    remote: map_2d::hover::remote_summary(&row.row),
-                });
-            }
-            None => bump_tally(&mut plan.far, row.cc.clone()),
+    for g in map_2d::dest_groups(state) {
+        match ortho.project(g.lon, g.lat) {
+            Some(at) => plan.near.push(GlobeArc {
+                cc: g.cc,
+                city: g.city,
+                to: (g.lat, g.lon),
+                at,
+                count: g.count,
+                crisp: g.crisp,
+                proc: g.proc,
+                remote: g.remote,
+            }),
+            None => bump_tally(&mut plan.far, g.cc, g.count),
         }
     }
     plan.far.sort_by_key(|c| std::cmp::Reverse(c.1));
     plan
 }
 
-/// The same-country ordinal the next row would take (the commit happens via
-/// [`bump`] only once the landing point proves near-side).
-fn peek(seen: &[(&str, usize)], cc: &str) -> usize {
-    seen.iter().find(|(c, _)| *c == cc).map_or(0, |(_, n)| *n)
-}
-
-/// Same-country fan-out ordinal (first-appearance tiebreak, map_2d grammar).
-fn bump<'a>(seen: &mut Vec<(&'a str, usize)>, cc: &'a str) -> usize {
-    match seen.iter().position(|(c, _)| *c == cc) {
-        Some(p) => {
-            seen[p].1 += 1;
-            seen[p].1
-        }
-        None => {
-            seen.push((cc, 1));
-            1
-        }
-    }
-}
-
-/// Count one far-side row per country.
-fn bump_tally(counts: &mut Vec<(String, usize)>, cc: String) {
+/// Count a far-side destination's rows under its country (G1: the group's
+/// aggregated count; first-appearance tiebreak rides the stable sort).
+fn bump_tally(counts: &mut Vec<(String, usize)>, cc: String, n: usize) {
     match counts.iter_mut().find(|(c, _)| *c == cc) {
-        Some((_, n)) => *n += 1,
-        None => counts.push((cc, 1)),
+        Some((_, m)) => *m += n,
+        None => counts.push((cc, n)),
     }
 }
 

@@ -1,12 +1,12 @@
 //! GN5 unit tests: the orthographic projection (home-centered, far-side
 //! honesty), the `30°` graticule limb breaks, the drag-rotate view, the
-//! near/far arc plan (dim-not-hide), the QW6b great-circle / sphere-fan
-//! seams and the meta grammar.
+//! near/far arc plan (G1 dedupe + dim-not-hide), the QW6b great-circle seams
+//! and the meta grammar.
 
 use eframe::egui::{self, pos2, vec2, Rect};
 use ott_core::GeoStatus;
 
-use super::arcs::{self, FAN_DEG_BASE, FAN_DEG_STEP};
+use super::arcs;
 use super::land::{land_dots, surface_ink, LandDot, DOT_R};
 use super::{arc_plan, globe_meta, graticule, GlobeView, Ortho, YAW_PER_PX};
 use crate::widgets::global_network::{map_2d, GlobalNetworkState};
@@ -97,35 +97,30 @@ fn drag_rotates_and_clamps() {
     assert!(lat >= -89.0 - 1e-3, "center lat = {lat}");
 }
 
-/// The arc plan splits the r2 story: 7 near-side arcs (US ×3 · BR · GB · DE ·
-/// FR) and the far-side hidden tally (JP ×2 · SG ×1), all crisp unfiltered.
+/// The arc plan splits the r2 story into dedup destinations (G1): 5 near-side
+/// arcs (US ×3 · BR · GB · DE · FR folded to one landing each) and the
+/// far-side hidden tally (JP ×2 · SG ×1), all crisp unfiltered.
 #[test]
 fn arc_plan_splits_near_and_far() {
     let plan = arc_plan(&mock(), &ortho());
-    assert_eq!(plan.near.len(), 7);
+    assert_eq!(plan.near.len(), 5);
     assert!(plan.near.iter().all(|a| a.crisp), "no filter → all crisp");
+    let us = plan.near.iter().find(|a| a.cc == "US").expect("US near");
+    assert_eq!(us.count, 3, "the three US rows fold into one arc");
     let far: Vec<(&str, usize)> = plan.far.iter().map(|(c, n)| (c.as_str(), *n)).collect();
     assert_eq!(far, vec![("JP", 2), ("SG", 1)]);
 }
 
 /// Dim-not-hide on the globe: the discord filter dims (never removes) the
-/// non-matching arcs — US + DE stay crisp, the rest dim.
+/// non-matching arcs — US + DE stay crisp (any group row match), the rest dim.
 #[test]
 fn arc_plan_dims_without_hiding() {
     let mut state = mock();
     state.set_process(Some("discord"));
     let plan = arc_plan(&state, &ortho());
-    assert_eq!(plan.near.len(), 7, "the lens hides nothing");
+    assert_eq!(plan.near.len(), 5, "the lens hides nothing");
     assert_eq!(plan.near.iter().filter(|a| a.crisp).count(), 2);
-    assert_eq!(plan.near.iter().filter(|a| !a.crisp).count(), 5);
-}
-
-/// Unit vector of a `(lat, lon)` point (degrees) — an independent check for
-/// the fan seam (the module's own conversion is not trusted here).
-fn unit_vec(ll: (f32, f32)) -> [f64; 3] {
-    let p = ll.0.to_radians() as f64;
-    let l = ll.1.to_radians() as f64;
-    [p.cos() * l.cos(), p.cos() * l.sin(), p.sin()]
+    assert_eq!(plan.near.iter().filter(|a| !a.crisp).count(), 3);
 }
 
 /// QW6b: every arc pixel of every near-side arc stays inside the disc across
@@ -175,7 +170,7 @@ fn arcs_run_from_home_to_their_marker() {
         .project(map_2d::HOME_LON, map_2d::HOME_LAT)
         .expect("home is near");
     let plan = arc_plan(&mock(), &o);
-    assert_eq!(plan.near.len(), 7);
+    assert_eq!(plan.near.len(), 5);
     for arc in &plan.near {
         let runs = arcs::great_circle_runs(&o, home_geo, arc.to);
         // The landing sits < 90° from the center (= home) and the angular
@@ -214,9 +209,9 @@ fn occluded_arcs_emerge_from_the_limb() {
     );
     let home_geo = (map_2d::HOME_LAT, map_2d::HOME_LON);
     let plan = arc_plan(&mock(), &o);
-    // GB/DE/FR + JP ×2 + SG sit within 90° of the rotated center; US ×3 and
-    // BR stay on the far side.
-    assert_eq!(plan.near.len(), 6, "the near-side set follows the rotation");
+    // GB/DE/FR + JP + SG sit within 90° of the rotated center; the US ×3 and
+    // BR destinations stay on the far side (G1: one landing per destination).
+    assert_eq!(plan.near.len(), 5, "the near-side set follows the rotation");
     let far: Vec<(&str, usize)> = plan.far.iter().map(|(c, n)| (c.as_str(), *n)).collect();
     assert_eq!(
         far,
@@ -248,33 +243,6 @@ fn occluded_arcs_emerge_from_the_limb() {
             (*last - arc.at).length() < 0.01,
             "{} lands on its marker",
             arc.cc
-        );
-    }
-}
-
-/// The QW6b fan rides the sphere: ordinal 1 sits on the centroid; later rows
-/// rotate it by exactly the fan radius in degrees of arc (deterministic,
-/// distinct) — the landing point can never leave the surface.
-#[test]
-fn fan_rotates_the_landing_point_on_the_sphere() {
-    let centroid = (39.8, -98.6); // US
-    assert_eq!(
-        arcs::fan_latlon(centroid, 1),
-        centroid,
-        "ordinal 1 sits on the centroid"
-    );
-    let base = unit_vec(centroid);
-    for ordinal in [2usize, 3, 4] {
-        let fan = arcs::fan_latlon(centroid, ordinal);
-        assert_ne!(fan, centroid, "ordinal {ordinal} leaves the centroid");
-        assert_eq!(arcs::fan_latlon(centroid, ordinal), fan, "deterministic");
-        let v = unit_vec(fan);
-        let dot = (base[0] * v[0] + base[1] * v[1] + base[2] * v[2]).clamp(-1.0, 1.0);
-        let deg = dot.acos().to_degrees();
-        let want = (FAN_DEG_BASE + FAN_DEG_STEP * ordinal as f32) as f64;
-        assert!(
-            (deg - want).abs() < 0.01,
-            "ordinal {ordinal}: {deg:.3}° vs {want:.3}°"
         );
     }
 }

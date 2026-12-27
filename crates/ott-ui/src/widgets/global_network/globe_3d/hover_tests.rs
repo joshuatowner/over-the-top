@@ -41,6 +41,7 @@ fn synth_arc(cc: &str, at: Pos2, proc: &str, remote: &str) -> GlobeArc {
         city: None,
         to: HOME_GEO,
         at,
+        count: 1,
         crisp: true,
         proc: proc.to_owned(),
         remote: remote.to_owned(),
@@ -87,7 +88,7 @@ fn hit_test_locks_the_nearest_endpoint_marker() {
 fn hit_test_locks_real_markers_and_spares_the_empty_disc() {
     let o = ortho();
     let plan = arc_plan(&mock(), &o);
-    assert_eq!(plan.near.len(), 7, "the fixture plots seven near arcs");
+    assert_eq!(plan.near.len(), 5, "the fixture plots five near arcs");
     // On the first marker: the dot wins the 0px tie with its own landing.
     let first = plan.near[0].at;
     assert_eq!(hit_test(first, &o, &plan, HOME_GEO), Some(Hit::Dot(0)));
@@ -174,9 +175,10 @@ fn hit_test_locks_the_great_circle_sweep() {
     );
 }
 
-/// QW6c: the tooltip readout grammar — the bright `CC` over the dim
-/// `{n} ROW[S] · {PROC} · {IP:port}` meta line (the shared one source with
-/// the 2D map): the count is the country's *plotted* (near-side) rows.
+/// QW6c + G1: the tooltip readout grammar — the bright place line over the
+/// dim `{PROC} · {IP:port}` meta line (the shared one source with the 2D
+/// map): a single-row destination shows the bare place, an aggregated group
+/// carries the ` · {n}` count on the place line.
 #[test]
 fn tooltip_lines_follow_the_grammar() {
     let plan = GlobeArcPlan {
@@ -190,34 +192,27 @@ fn tooltip_lines_follow_the_grammar() {
     };
     assert_eq!(
         tooltip_lines(&plan, 0),
-        vec!["AA".to_owned(), "1 ROW · AA-proc · 10.0.0.1:443".to_owned()]
+        vec!["AA".to_owned(), "AA-proc · 10.0.0.1:443".to_owned()]
     );
-    // The count is per-country: a second near-side AA row reads `2 ROWS`.
+    // The count rides the place line when the destination aggregates.
     let mut two = plan.clone();
-    two.near.push(synth_arc(
-        "AA",
-        pos2(302.0, 200.0),
-        "AA-proc",
-        "10.0.0.9:443",
-    ));
+    two.near[0].count = 2;
     assert_eq!(
         tooltip_lines(&two, 0),
-        vec![
-            "AA".to_owned(),
-            "2 ROWS · AA-proc · 10.0.0.1:443".to_owned()
-        ]
+        vec!["AA · 2".to_owned(), "AA-proc · 10.0.0.1:443".to_owned()]
     );
 }
 
-/// QW6c: the arc plan carries the tooltip payload — every near-side entry
-/// names its row's process group and the ledger's remote-endpoint grammar
+/// QW6c + G1: the arc plan carries the tooltip payload — every near-side
+/// entry aggregates exactly its destination's EST rows and names the
+/// representative row's process group + the ledger's remote-endpoint grammar
 /// (never a fabricated address), so the tooltip never re-derives row data.
 #[test]
 fn arc_plan_carries_the_tooltip_payload() {
     let state = mock();
     let o = ortho();
     let plan = arc_plan(&state, &o);
-    assert_eq!(plan.near.len(), 7);
+    assert_eq!(plan.near.len(), 5);
     for a in &plan.near {
         let rows: Vec<_> = state
             .rows()
@@ -225,6 +220,12 @@ fn arc_plan_carries_the_tooltip_payload() {
             .filter(|r| r.cc == a.cc && r.row.state == SocketState::Established)
             .collect();
         assert!(!rows.is_empty(), "{} has ledger rows", a.cc);
+        assert_eq!(
+            rows.len(),
+            a.count,
+            "{} aggregates exactly its EST rows",
+            a.cc
+        );
         assert!(
             rows.iter().any(|r| r.proc_group() == a.proc),
             "{} carries a real proc group",

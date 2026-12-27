@@ -246,7 +246,8 @@ pub(super) fn run_global_net_3d_hover(harness: &mut Harness<'_, PreviewApp>) {
 
 /// QW5e target: the standalone compact mini lens at the screenshot's
 /// 640×260 geometry over the showcase table — the glance grammar at
-/// compact scale (all 14 centroids fan out inside the frame).
+/// compact scale (every dedup destination plots at its exact point inside
+/// the frame).
 pub(super) fn build_global_net_embedded(cc: &mut eframe::CreationContext<'_>) -> PreviewApp {
     ott_ui::theme::install(cc);
     PreviewApp::GlobalNetMini(Box::new(showcase::showcase_state()))

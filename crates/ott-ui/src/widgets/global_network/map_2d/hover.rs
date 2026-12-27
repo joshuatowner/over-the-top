@@ -1,9 +1,9 @@
 //! QW5d: the 2D lens's pure pointer-hit seam — nearest-target selection
 //! over the arc plan's endpoint dots and bezier arcs, the tooltip readout
-//! grammar (`CC` / row count / `PROC` · `IP:port`) and the remote-address
-//! summary the plan carries. Split out of [`super`] for the line budget;
-//! every seam here is pure (no ui, no state) so the painters stay thin and
-//! the hit contract stays unit-testable.
+//! grammar (`CC · n` / `PROC` · `IP:port`) and the remote-address summary
+//! the plan carries. Split out of [`super`] for the line budget; every seam
+//! here is pure (no ui, no state) so the painters stay thin and the hit
+//! contract stays unit-testable.
 
 use eframe::egui::{Pos2, Rect};
 use ott_core::SocketRow;
@@ -119,33 +119,29 @@ pub fn place_label(cc: &str, city: Option<&str>) -> String {
     }
 }
 
-/// The shared sharp-tooltip readout grammar (QW5d): the bright place line
-/// (`CC` or T6b's `city, CC`) over the dim `{n} ROW[S] · {PROC} · {IP:port}`
-/// meta line — the endpoint's place, its country's plotted row count and the
-/// hovered row's process + remote endpoint. Both lenses (the 2D map + the
-/// QW6c globe) ride this one source.
+/// The shared sharp-tooltip readout grammar (QW5d + G1): the bright place
+/// line — `CC` or T6b's `city, CC` — carrying the aggregated ` · {n}` count
+/// when the dedup destination folds more than one row, over the dim
+/// `{PROC} · {IP:port}` meta line (the destination's process + remote
+/// endpoint). Both lenses (the 2D map + the QW6c globe) ride this one source.
 pub fn tooltip_for(place: &str, n: usize, proc: &str, remote: &str) -> Vec<String> {
-    vec![
-        place.to_owned(),
-        format!(
-            "{} ROW{} · {} · {}",
-            n,
-            if n == 1 { "" } else { "S" },
-            proc,
-            remote
-        ),
-    ]
+    let place = if n > 1 {
+        format!("{place} · {n}")
+    } else {
+        place.to_owned()
+    };
+    vec![place, format!("{proc} · {remote}")]
 }
 
-/// The hover tooltip readout for one plan entry: the country's plotted row
-/// count over the hovered row's process + remote endpoint; the bright line
-/// rides the T6b place label (city-qualified when the City DB resolved one).
+/// The hover tooltip readout for one plan entry (G1): the dedup destination's
+/// aggregated count over the representative row's process + remote endpoint;
+/// the bright line rides the T6b place label (city-qualified when the City DB
+/// resolved one).
 pub fn tooltip_lines(plan: &[ArcPlan], idx: usize) -> Vec<String> {
     let arc = &plan[idx];
-    let n = plan.iter().filter(|a| a.cc == arc.cc).count();
     tooltip_for(
         &place_label(&arc.cc, arc.city.as_deref()),
-        n,
+        arc.count,
         &arc.proc,
         &arc.remote,
     )

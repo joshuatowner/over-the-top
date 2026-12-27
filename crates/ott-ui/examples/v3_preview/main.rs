@@ -52,8 +52,9 @@
 //! dashboard with the embedded lens seated in the bottom band (the mock
 //! provider feeds the E15 §6 table on the first cadence tick).
 //! QW5b target: `global_net_embedded_640x260` — the standalone compact mini
-//! lens over the 66-row busy host: the fan-out containment stress shot
-//! (arcs + endpoint rings strictly inside the frame).
+//! lens over the 66-row busy host: the dedupe containment stress shot
+//! (arcs + endpoint rings strictly inside the frame, same-destination rows
+//! folded to one exact landing).
 //! QW5d target: `global_net_2d_map_hover_1280x760` — the 2D map with the
 //! pointer locked on a JP endpoint dot: the hover highlight + crisp tooltip
 //! shot.

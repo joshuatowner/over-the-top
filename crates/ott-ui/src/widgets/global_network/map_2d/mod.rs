@@ -8,6 +8,10 @@
 //!   frame over the same socket rows; the ledger stays the primary surface.
 //!   Arcs / markers cover ESTABLISHED rows with a resolvable country; LOCAL,
 //!   unresolved and listener rows stay ledger-only (the legend says so).
+//! - **One arc per destination (G1):** ESTABLISHED rows sharing a destination
+//!   — `(city, cc)` when the City DB resolved one, bare `cc` for Country-DB
+//!   rows — dedupe into a single arc + marker landing directly on the exact
+//!   coordinates (zero fan ring); the aggregated count rides the tooltip.
 //! - **Dim, not hide (r2 discord render):** while a filter is active,
 //!   non-matching arcs / markers dim to `#5C5C5C` — never hidden.
 //! - **GEO-OFFLINE (E15 §3.4):** continent geometry + arcs hide behind the
@@ -15,8 +19,8 @@
 //!   the tally band keeps honest counts.
 //! - **Hover lock (QW5d):** the pointer over the lens body locks the nearest
 //!   endpoint dot (6px) or arc sweep (4px) — the row's arc + marker light up
-//!   together (hover outranks the filter dim) and the crisp tooltip (`CC` /
-//!   row count / `PROC` · `IP:port`) rides on top, clamped inside the body.
+//!   together (hover outranks the filter dim) and the crisp tooltip (`CC · n`
+//!   / `PROC` · `IP:port`) rides on top, clamped inside the body.
 //! - **Sharp grammar (P0.1):** 0px corners, 1px frames, monochrome inks;
 //!   `#c40606` never fires (no critical net state in this feature).
 //!
@@ -39,13 +43,12 @@ pub mod mask;
 /// the lens body — graticule / continents / arcs / markers / the hover layer.
 mod world;
 pub use world::{
-    arc_style, label_slot_box, marker_box, pick_label_slot, place_cc_label, LABEL_CLEAR,
+    arc_style, city_label, label_slot_box, marker_box, pick_label_slot, place_cc_label, LABEL_CLEAR,
 };
 
-pub(crate) use arcs::jitter;
 pub use arcs::{
     bezier_points, bow_controls, bow_controls_fit, contained, ARC_PAD, BEZIER_STEPS, BOW_FRAC,
-    BOW_MAX, BOW_MIN, FAN_REF_DIM, FAN_SCALE_MIN, HOME_PAD, MARKER_PAD,
+    BOW_MAX, BOW_MIN, HOME_PAD, MARKER_PAD,
 };
 
 #[cfg(test)]
@@ -139,9 +142,10 @@ impl Projection {
     }
 }
 
-/// One drawable arc: the ledger row's country + its (jittered) marker point,
-/// the crisp/dim filter ink and the QW5d tooltip payload (the row's process
-/// + remote-endpoint summary + the T6b city).
+/// One drawable arc: a dedup destination — the group's country (+ city when
+/// the City DB resolved one), the exact landing point, the aggregated row
+/// count, the crisp/dim filter ink and the QW5d tooltip payload (the
+/// representative row's process + remote-endpoint summary).
 #[derive(Debug, Clone, PartialEq)]
 pub struct ArcPlan {
     /// Country label of the arc's remote endpoint.
@@ -149,25 +153,56 @@ pub struct ArcPlan {
     /// City name of the endpoint (T6b; City DBs only — the tooltip's bright
     /// line rides `city, cc` when present).
     pub city: Option<String>,
-    /// Marker point (the City DB's exact coordinates when present, else the
-    /// country centroid + same-country jitter).
+    /// Marker point: the exact destination coordinates (City DB) or the
+    /// country centroid (Country DB), contained in the body — G1: one deduped
+    /// landing per destination, zero jitter.
     pub at: Pos2,
-    /// Crisp (`true`) vs dimmed (`false`) ink under the active filter.
+    /// The aggregated EST row count landing here (G1; `1` = a single row).
+    pub count: usize,
+    /// Crisp (`true`) vs dimmed (`false`) ink under the active filter — G1:
+    /// crisp when *any* row in the group matches.
     pub crisp: bool,
-    /// The row's process-group name (QW5d tooltip; `—` when unresolved).
+    /// The representative row's process-group name (QW5d tooltip; `—` when
+    /// unresolved).
     pub proc: String,
-    /// The row's remote-endpoint summary (QW5d tooltip; the ledger's
-    /// `IP:port` grammar).
+    /// The representative row's remote-endpoint summary (QW5d tooltip; the
+    /// ledger's `IP:port` grammar).
     pub remote: String,
 }
 
-/// The arc plan: one entry per ESTABLISHED row with a resolvable, plottable
-/// country (LOCAL / unresolved / listener / centroid-less rows stay
-/// ledger-only). Same-country rows fan out on a small jitter ring so
-/// overlapping endpoints (US ×3, JP ×2) stay visible.
-pub fn arc_plan(state: &GlobalNetworkState, proj: Projection) -> Vec<ArcPlan> {
-    let mut out = Vec::new();
-    let mut seen: Vec<(&str, usize)> = Vec::new();
+/// One dedup destination (G1): the aggregation unit both lenses share — the
+/// group's key (`city` + `cc`; bare `cc` for Country-DB rows), its exact
+/// landing coordinates, the aggregated row tally, the crisp flag and the
+/// representative row's tooltip payload.
+#[derive(Debug, Clone, PartialEq)]
+pub struct DestGroup {
+    /// Country label of the destination.
+    pub cc: String,
+    /// City name (City DBs only; `None` on a Country DB / empty city).
+    pub city: Option<String>,
+    /// Landing latitude: the City DB's exact coordinates, else the centroid.
+    pub lat: f32,
+    /// Landing longitude.
+    pub lon: f32,
+    /// The aggregated EST row count landing here.
+    pub count: usize,
+    /// Crisp when *any* row in the group matches the active filter.
+    pub crisp: bool,
+    /// The representative (first-appearance) row's process group.
+    pub proc: String,
+    /// The representative row's remote-endpoint summary.
+    pub remote: String,
+}
+
+/// G1: aggregate the EST rows with a resolvable, plottable destination into
+/// dedup groups — one group per `(city, cc)` destination (bare `cc` for
+/// Country-DB rows), landing **directly** on the City DB's exact coordinates
+/// or the country-centroid fallback. LOCAL / unresolved / centroid-less rows
+/// stay ledger-only; the representative row (first appearance, ledger order)
+/// carries the tooltip payload and the group's crisp flag ORs over every
+/// row's filter match (dim-not-hide at the group level).
+pub fn dest_groups(state: &GlobalNetworkState) -> Vec<DestGroup> {
+    let mut groups: Vec<DestGroup> = Vec::new();
     for row in state.rows() {
         if row.row.state != SocketState::Established {
             continue;
@@ -175,9 +210,9 @@ pub fn arc_plan(state: &GlobalNetworkState, proj: Projection) -> Vec<ArcPlan> {
         if row.cc == LOCAL || row.cc == UNRESOLVED {
             continue;
         }
-        // T6b: the City DB's exact coordinates plot directly; a Country DB
-        // (lat/lon `None`) falls back to the country centroid (never a wrong
-        // dot — a centroid-less cc stays ledger-only either way).
+        // T6b: the City DB's exact coordinates land the group directly; a
+        // Country DB (lat/lon `None`) falls back to the country centroid
+        // (never a wrong dot — a centroid-less cc stays ledger-only).
         let (lat, lon) = match (row.lat, row.lon) {
             (Some(lat), Some(lon)) => (lat, lon),
             _ => match centroid(&row.cc) {
@@ -185,30 +220,53 @@ pub fn arc_plan(state: &GlobalNetworkState, proj: Projection) -> Vec<ArcPlan> {
                 None => continue,
             },
         };
-        let Some(base) = proj.project(lon, lat) else {
-            continue;
-        };
-        let ordinal = match seen.iter().position(|(c, _)| *c == row.cc.as_str()) {
-            Some(p) => {
-                seen[p].1 += 1;
-                seen[p].1
+        let city = row.city.as_deref().filter(|c| !c.is_empty());
+        let row_crisp = !state.filters().is_active() || state.filters().matches(row);
+        match groups
+            .iter_mut()
+            .find(|g| g.city.as_deref() == city && g.cc == row.cc)
+        {
+            Some(g) => {
+                g.count += 1;
+                g.crisp |= row_crisp;
             }
-            None => {
-                seen.push((row.cc.as_str(), 1));
-                1
-            }
-        };
-        let crisp = !state.filters().is_active() || state.filters().matches(row);
-        out.push(ArcPlan {
-            cc: row.cc.clone(),
-            city: row.city.clone(),
-            at: jitter(base, ordinal, proj.body),
-            crisp,
-            proc: row.proc_group().to_owned(),
-            remote: hover::remote_summary(&row.row),
-        });
+            None => groups.push(DestGroup {
+                cc: row.cc.clone(),
+                city: city.map(str::to_owned),
+                lat,
+                lon,
+                count: 1,
+                crisp: row_crisp,
+                proc: row.proc_group().to_owned(),
+                remote: hover::remote_summary(&row.row),
+            }),
+        }
     }
-    out
+    groups
+}
+
+/// The arc plan: one entry per dedup destination (G1) with a resolvable,
+/// plottable country (LOCAL / unresolved / centroid-less rows stay
+/// ledger-only). Same-destination rows fold into a single arc landing on the
+/// exact coordinates — the aggregated count rides the tooltip, never a fan.
+pub fn arc_plan(state: &GlobalNetworkState, proj: Projection) -> Vec<ArcPlan> {
+    dest_groups(state)
+        .into_iter()
+        .filter_map(|g| {
+            let base = proj.project(g.lon, g.lat)?;
+            Some(ArcPlan {
+                cc: g.cc,
+                city: g.city,
+                // G1: the deduped arc lands directly on the exact destination
+                // coordinates — zero jitter, one marker per city.
+                at: contained(base, proj.body, MARKER_PAD),
+                count: g.count,
+                crisp: g.crisp,
+                proc: g.proc,
+                remote: g.remote,
+            })
+        })
+        .collect()
 }
 
 /// The EST-only country tally (the r2 `REMOTE COUNTRIES` chips): count-desc

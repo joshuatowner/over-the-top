@@ -8,11 +8,13 @@
 //! cell the widget renders the header band only. R3 (`Swap Alt 1`, C3 study
 //! `swap_alt1_refined`): when the machine has swap, a refined 2-row swap
 //! block band with its own `SWAP` / `used / total` sub-header rides the
-//! bottom of the content rect behind a crisp 1px `#333333` tier hairline.
+//! bottom of the content rect — the sub-header speaks the same cut-out
+//! framing tag-rule grammar as the `MEMORY` title (QW2a), no stray tier
+//! hairline.
 
 use eframe::egui::emath::GuiRounding;
 use eframe::egui::epaint;
-use eframe::egui::{self, Align2, Color32, Pos2, Rect, Stroke, Vec2};
+use eframe::egui::{self, Color32, Pos2, Rect, Vec2};
 use ott_core::MemorySnapshot;
 
 use crate::{format, theme, widgets::framing};
@@ -100,17 +102,19 @@ pub const SWAP_HEADER_HEIGHT: f32 = 16.0;
 pub const SWAP_GAP_BAND: f32 = 4.0;
 /// Air below the swap band before the content inset in px (C3: ~7px).
 pub const SWAP_MARGIN_BOTTOM: f32 = 7.0;
-/// Air between the tier hairline and the RAM matrix in px (C3: ~6px).
+/// Air between the sub-header band top and the RAM matrix in px (C3: ~6px).
 pub const SWAP_AIR_TOP: f32 = 6.0;
 
-/// Pure swap-tier layout of a content rect (R3/C3): the crisp tier hairline,
-/// the sub-header row, the 2-row block band and the remaining RAM body.
+/// Pure swap-tier layout of a content rect (R3/C3): the `SWAP` sub-header
+/// tag rule (QW2a: the shared framing grammar, rule through the text centre),
+/// the 2-row block band and the remaining RAM body.
 /// `None` when the machine has no swap (`swap_total == 0`) — the RAM matrix
 /// then keeps the full height — or when the content is too short to reserve
 /// the band without starving the RAM matrix below one cell pitch.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct SwapBand {
-    /// Pixel-snapped y of the crisp 1px `#333333` tier hairline.
+    /// Pixel-snapped y of the sub-header tag rule (text rides centred on it,
+    /// exactly like the `MEMORY` top tag rule).
     pub rule_y: f32,
     /// The `SWAP` / `used / total` sub-header row.
     pub header: Rect,
@@ -137,10 +141,10 @@ pub fn swap_band_layout(content: Rect, swap_total: u64) -> Option<SwapBand> {
         ),
         Vec2::new(content.width(), SWAP_HEADER_HEIGHT),
     );
-    let rule_y = header.min.y.round() + 0.5;
+    let rule_y = header.center().y.round() + 0.5;
     let ram_body = Rect::from_min_max(
         Pos2::new(content.min.x, content.min.y + HEADER_HEIGHT),
-        Pos2::new(content.max.x, rule_y - 0.5 - SWAP_AIR_TOP),
+        Pos2::new(content.max.x, header.min.y.round() - SWAP_AIR_TOP),
     );
     if ram_body.height() < CELL_PITCH {
         return None;
@@ -339,10 +343,12 @@ fn push_grid(meshes: &mut CellMeshes, grid: &CellGrid, pixels_per_point: f32) {
     }
 }
 
-/// R3: paint the swap tier — the crisp 1px `#333333` tier hairline, the
-/// `SWAP` / `used / total` sub-header (`INK_SUB` tag-rule grammar, both
-/// strings registered as accesskit labels) and the 2-row shuffled block band
-/// in the same binary cell language as the RAM matrix.
+/// R3: paint the swap tier — the `SWAP` / `used / total` sub-header riding
+/// the SAME cut-out tag-rule grammar as the `MEMORY` title (QW2a: a 1px
+/// `GUIDE_PRIMARY` rule through the text centre with edge stubs and clear
+/// gaps — never a continuous line sitting above the label — and both strings
+/// registered as accesskit labels) plus the 2-row shuffled block band in the
+/// same binary cell language as the RAM matrix.
 fn paint_swap_tier(
     ctx: &egui::Context,
     painter: &egui::Painter,
@@ -350,41 +356,17 @@ fn paint_swap_tier(
     band: &SwapBand,
     snapshot: &MemorySnapshot,
 ) {
-    painter.hline(
-        content.min.x..=content.max.x,
-        band.rule_y,
-        Stroke::new(1.0, theme::HAIRLINE),
-    );
-
-    ctx.accesskit_node_builder(egui::Id::unique(("memory_swap_tag", "SWAP")), |node| {
-        node.set_role(egui::accesskit::Role::Label);
-        node.set_label("SWAP");
-    });
     let stat = format::format_binary_bytes(snapshot.swap_used)
         + " / "
         + &format::format_binary_bytes(snapshot.swap_total);
-    ctx.accesskit_node_builder(
-        egui::Id::unique(("memory_swap_tag", stat.clone())),
-        |node| {
-            node.set_role(egui::accesskit::Role::Label);
-            node.set_label(&stat);
-        },
-    );
-    let label_font = theme::exo_bold(theme::TAG_SIZE);
-    let stat_font = theme::exo(theme::TAG_SIZE);
-    painter.text(
-        Pos2::new(content.min.x + framing::TAG_MARGIN, band.header.center().y),
-        Align2::LEFT_CENTER,
+    framing::paint_tag_rule_at(
+        ctx,
+        painter,
+        band.rule_y,
+        content.min.x,
+        content.max.x,
         "SWAP",
-        label_font,
-        theme::INK_SUB,
-    );
-    painter.text(
-        Pos2::new(content.max.x - framing::TAG_MARGIN, band.header.center().y),
-        Align2::RIGHT_CENTER,
         &stat,
-        stat_font,
-        theme::INK_SUB,
     );
 
     // 2-row block band: same shuffled binary tiers as the RAM matrix. The

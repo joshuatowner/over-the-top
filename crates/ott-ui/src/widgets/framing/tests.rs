@@ -143,6 +143,41 @@ fn tag_rule_layout_drops_stat_then_ellipsizes_title_when_narrow() {
     );
 }
 
+/// QW2a: the explicit-rule-y core (`tag_rule_layout_at`) must reproduce the
+/// rect-top layout exactly — `paint_top_tag_rule` is now a thin shorthand
+/// over it, and the memory `SWAP` sub-header calls it directly with the rule
+/// at the header band's centre. Same stubs, same clear gaps, same M3 guard.
+#[test]
+fn tag_rule_layout_at_matches_the_rect_top_shorthand() {
+    let rect = Rect::from_min_size(Pos2::new(0.0, 25.0), Vec2::new(1000.0, 300.0));
+    let from_rect = tag_rule_layout(rect, 60.0, 100.0);
+    let from_y = tag_rule_layout_at(
+        rect.min.y.round() + 0.5,
+        rect.min.x,
+        rect.max.x,
+        60.0,
+        100.0,
+    );
+    assert_eq!(from_rect, from_y);
+    // A mid-band rule (the SWAP sub-header case) keeps the identical
+    // knock-out grammar around the texts at its own y.
+    let mid = tag_rule_layout_at(132.5, 10.0, 990.0, 60.0, 100.0);
+    assert_eq!(mid.rule_y, 132.5);
+    assert_eq!(
+        mid.segments,
+        vec![(10.0, 16.0), (88.0, 872.0), (984.0, 990.0)]
+    );
+    // The narrow-rect M3 drop behaves identically on both entry points.
+    let narrow_rect = tag_rule_layout(
+        Rect::from_min_size(Pos2::ZERO, Vec2::new(150.0, 60.0)),
+        62.0,
+        96.0,
+    );
+    let narrow_y = tag_rule_layout_at(0.5, 0.0, 150.0, 62.0, 96.0);
+    assert_eq!(narrow_rect, narrow_y);
+    assert!(!narrow_y.stat_visible);
+}
+
 /// M3: paint-level guard — on a rect too narrow for both texts the stat
 /// drops from the canvas entirely and the title ellipsizes; a wide rect
 /// keeps painting both strings.

@@ -219,10 +219,17 @@ fn swap_band_splits_content_with_two_row_band() {
     // Sub-header: 16px, with 4px of air between it and the band.
     assert_eq!(band.header.height(), 16.0);
     assert!((band.header.max.y + 4.0 - band.band.min.y).abs() < 1e-3);
-    // The tier hairline snaps to a crisp half-pixel at the header top.
-    assert_eq!(band.rule_y, band.header.min.y.round() + 0.5);
-    // The RAM body spans the reserved header band down to the tier air.
+    // QW2a: the sub-header tag rule rides through the header band's
+    // vertical centre (the shared framing grammar — text centred on the
+    // rule), not along its top edge.
+    assert_eq!(band.rule_y, band.header.center().y.round() + 0.5);
+    // The RAM body spans the reserved header band down to the tier air,
+    // stopping a full SWAP_AIR_TOP above the sub-header band top.
     assert_eq!(band.ram_body.min.y, HEADER_HEIGHT);
+    assert_eq!(
+        band.ram_body.max.y,
+        band.header.min.y.round() - SWAP_AIR_TOP
+    );
     assert!(band.ram_body.max.y < band.rule_y);
     // Nothing escapes the content box.
     assert!(content.contains_rect(band.header) && content.contains_rect(band.band));

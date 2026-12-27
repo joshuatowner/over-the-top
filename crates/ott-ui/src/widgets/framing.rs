@@ -146,25 +146,24 @@ pub struct TagRule {
     pub segments: Vec<(f32, f32)>,
 }
 
-/// Layout math of [`paint_top_tag_rule`] (pure, unit-tested).
-pub fn tag_rule_layout(rect: Rect, title_w: f32, stat_w: f32) -> TagRule {
-    let rule_y = rect.min.y.round() + 0.5;
-    let title = Pos2::new(rect.min.x + TAG_MARGIN, rule_y);
-    let stat = Pos2::new(rect.max.x - TAG_MARGIN, rule_y);
+/// Core layout math shared by [`tag_rule_layout`] and the explicit-rule-y
+/// variant [`tag_rule_layout_at`]: the hairline at a pixel-snapped `rule_y`,
+/// both text anchors on it, and the edge stubs plus the middle span knocked
+/// clear of the painted texts (M3 guard included).
+pub fn tag_rule_layout_at(rule_y: f32, x0: f32, x1: f32, title_w: f32, stat_w: f32) -> TagRule {
+    let title = Pos2::new(x0 + TAG_MARGIN, rule_y);
+    let stat = Pos2::new(x1 - TAG_MARGIN, rule_y);
     // M3: strict non-overlap guard — the stat only paints when title + clear
     // gap + stat fit the inner width; otherwise it drops and the title gets
     // the full inner width (ellipsizing only if it alone cannot fit).
-    let inner_w = (rect.width() - 2.0 * TAG_MARGIN).max(0.0);
+    let inner_w = (x1 - x0 - 2.0 * TAG_MARGIN).max(0.0);
     let stat_visible = stat_w > 0.0 && title_w + TAG_GAP + stat_w <= inner_w;
     let title_max_w = if stat_visible {
         inner_w - TAG_GAP - stat_w
     } else {
         inner_w
     };
-    let mut segments = vec![
-        (rect.min.x, (rect.min.x + TAG_STUB).min(rect.max.x)),
-        ((rect.max.x - TAG_STUB).max(rect.min.x), rect.max.x),
-    ];
+    let mut segments = vec![(x0, (x0 + TAG_STUB).min(x1)), ((x1 - TAG_STUB).max(x0), x1)];
     // Middle span knocked clear of the painted title (ellipsized width) and
     // the stat; with the stat dropped it runs to the right stub instead.
     let mid0 = title.x + title_w.min(title_max_w) + TAG_GAP;
@@ -186,16 +185,35 @@ pub fn tag_rule_layout(rect: Rect, title_w: f32, stat_w: f32) -> TagRule {
     }
 }
 
-/// Paint the C2 grammar 02 section tag: a crisp 1px `#4D4D4D` hairline across
-/// the section top with the `INK_SUB` micro-caps `title` left and the live
-/// `stat` right knocked into it (`── MEMORY ──── 9.01 / 16.0 GiB ──`). Both
-/// strings register as `accesskit::Role::Label` nodes (painter text never
-/// reaches the widget tree on its own); an empty or non-fitting `stat` paints
-/// the title alone (M3: an ellipsized title when it alone cannot fit).
-pub fn paint_top_tag_rule(
+/// Layout math of [`paint_top_tag_rule`] (pure, unit-tested): the rect-top
+/// variant of [`tag_rule_layout_at`] — the hairline snaps to `rect.min.y`.
+pub fn tag_rule_layout(rect: Rect, title_w: f32, stat_w: f32) -> TagRule {
+    tag_rule_layout_at(
+        rect.min.y.round() + 0.5,
+        rect.min.x,
+        rect.max.x,
+        title_w,
+        stat_w,
+    )
+}
+
+/// Paint the C2 grammar 02 section tag with the hairline at an explicit
+/// pixel-snapped `rule_y` spanning `x0..=x1`: a crisp 1px `#4D4D4D` hairline
+/// with the `INK_SUB` micro-caps `title` left and the live `stat` right
+/// knocked into it (`── MEMORY ──── 9.01 / 16.0 GiB ──`). Both strings
+/// register as `accesskit::Role::Label` nodes (painter text never reaches the
+/// widget tree on its own); an empty or non-fitting `stat` paints the title
+/// alone (M3: an ellipsized title when it alone cannot fit). This is the
+/// grammar [`paint_top_tag_rule`] uses at a rect top — sub-headers that ride
+/// mid-widget (the memory `SWAP` tier) call this directly so every tag rule
+/// in the app shares one cut-out rule language.
+#[allow(clippy::too_many_arguments)]
+pub fn paint_tag_rule_at(
     ctx: &egui::Context,
     painter: &egui::Painter,
-    rect: Rect,
+    rule_y: f32,
+    x0: f32,
+    x1: f32,
     title: &str,
     stat: &str,
 ) {
@@ -207,7 +225,7 @@ pub fn paint_top_tag_rule(
     let stat_font = theme::exo(theme::TAG_SIZE);
     let title_w = crate::widgets::processes::measure(ctx, title_font.clone(), title);
     let stat_w = crate::widgets::processes::measure(ctx, stat_font.clone(), stat);
-    let geo = tag_rule_layout(rect, title_w, stat_w);
+    let geo = tag_rule_layout_at(rule_y, x0, x1, title_w, stat_w);
     let rule = Stroke::new(TAG_RULE_WIDTH, theme::GUIDE_PRIMARY);
     for (x0, x1) in &geo.segments {
         painter.hline(*x0..=*x1, geo.rule_y, rule);
@@ -244,6 +262,26 @@ pub fn paint_top_tag_rule(
             theme::INK_SUB,
         );
     }
+}
+
+/// Paint the C2 grammar 02 section tag at the top of `rect` — the rect-top
+/// shorthand for [`paint_tag_rule_at`].
+pub fn paint_top_tag_rule(
+    ctx: &egui::Context,
+    painter: &egui::Painter,
+    rect: Rect,
+    title: &str,
+    stat: &str,
+) {
+    paint_tag_rule_at(
+        ctx,
+        painter,
+        rect.min.y.round() + 0.5,
+        rect.min.x,
+        rect.max.x,
+        title,
+        stat,
+    );
 }
 
 #[cfg(test)]

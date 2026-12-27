@@ -92,8 +92,9 @@ fn seg_dist(p: Pos2, a: Pos2, b: Pos2) -> f32 {
     (p - (a + ab * t)).length()
 }
 
-/// Point-to-polyline distance (min over the segments).
-fn poly_dist(p: Pos2, pts: &[Pos2]) -> f32 {
+/// Point-to-polyline distance (min over the segments). The globe lens's hit
+/// seam (QW6c) rides the same distance grammar over its great-circle runs.
+pub(crate) fn poly_dist(p: Pos2, pts: &[Pos2]) -> f32 {
     pts.windows(2)
         .map(|w| seg_dist(p, w[0], w[1]))
         .fold(f32::MAX, f32::min)
@@ -109,21 +110,27 @@ pub fn remote_summary(row: &SocketRow) -> String {
     }
 }
 
-/// The hover tooltip readout for one plan entry (the shared sharp-tooltip
-/// grammar's first line rides bright): the `CC` over the dim
-/// `{n} ROW[S] · {PROC} · {IP:port}` meta line — the country, its plotted
-/// row count and the hovered row's process + remote endpoint.
-pub fn tooltip_lines(plan: &[ArcPlan], idx: usize) -> Vec<String> {
-    let arc = &plan[idx];
-    let n = plan.iter().filter(|a| a.cc == arc.cc).count();
+/// The shared sharp-tooltip readout grammar (QW5d): the bright `CC` over the
+/// dim `{n} ROW[S] · {PROC} · {IP:port}` meta line — the country, its plotted
+/// row count and the hovered row's process + remote endpoint. Both lenses
+/// (the 2D map + the QW6c globe) ride this one source.
+pub fn tooltip_for(cc: &str, n: usize, proc: &str, remote: &str) -> Vec<String> {
     vec![
-        arc.cc.clone(),
+        cc.to_owned(),
         format!(
             "{} ROW{} · {} · {}",
             n,
             if n == 1 { "" } else { "S" },
-            arc.proc,
-            arc.remote
+            proc,
+            remote
         ),
     ]
+}
+
+/// The hover tooltip readout for one plan entry: the country's plotted row
+/// count over the hovered row's process + remote endpoint.
+pub fn tooltip_lines(plan: &[ArcPlan], idx: usize) -> Vec<String> {
+    let arc = &plan[idx];
+    let n = plan.iter().filter(|a| a.cc == arc.cc).count();
+    tooltip_for(&arc.cc, n, &arc.proc, &arc.remote)
 }

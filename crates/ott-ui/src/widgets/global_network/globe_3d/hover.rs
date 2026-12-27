@@ -1,0 +1,102 @@
+//! QW6c: the globe lens's pure pointer-hit seam — nearest-target selection
+//! over the arc plan's endpoint markers and great-circle sweeps, riding the
+//! 2D map's hit grammar ([`super::..map_2d::hover`]: the 6px dot / 4px arc
+//! tolerances, the polyline distance, the tooltip readout). Split out of
+//! [`super`] like the map's seam: every function here is pure (no ui, no
+//! state) so the painter stays thin and the hit contract stays unit-testable.
+//!
+//! The arc probe recomputes [`super::arcs::great_circle_runs`] — the exact
+//! tessellation the painter draws — so the hit region rides the surface-hugging
+//! sweep pixel-for-pixel; a far-side stretch has no run and can never hit.
+
+use eframe::egui::Pos2;
+
+use crate::widgets::global_network::map_2d::hover::{poly_dist, ARC_HIT_R, DOT_HIT_R};
+
+use super::{arcs, GlobeArcPlan, Ortho};
+
+/// The hovered target: one arc-plan entry. [`Hit::Dot`] is an endpoint-marker
+/// hit, [`Hit::Arc`] a great-circle sweep hit — both address the same row, so
+/// the painter highlights the arc **and** its marker together.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Hit {
+    /// Endpoint marker — the plan index.
+    Dot(usize),
+    /// Great-circle sweep — the plan index.
+    Arc(usize),
+}
+
+impl Hit {
+    /// The addressed arc-plan index (both kinds share one row target).
+    pub fn index(self) -> usize {
+        match self {
+            Hit::Dot(i) | Hit::Arc(i) => i,
+        }
+    }
+}
+
+/// QW6c nearest-target selection: the pointer inside the lens body locks the
+/// nearest endpoint marker within [`DOT_HIT_R`], else the nearest great-circle
+/// sweep within [`ARC_HIT_R`]. The marker is the sharper target — it wins even
+/// when an arc sweep passes through the same point (every sweep lands exactly
+/// on its marker). Ties keep the first plan entry (deterministic: no flicker
+/// under a steady pointer). `None` = the pointer is off the lens or over the
+/// empty disc / the hidden far side.
+pub fn hit_test(
+    pointer: Pos2,
+    ortho: &Ortho,
+    plan: &GlobeArcPlan,
+    home_geo: (f32, f32),
+) -> Option<Hit> {
+    if !ortho.body.contains(pointer) {
+        return None;
+    }
+    if let Some(i) = nearest_dot(pointer, plan) {
+        return Some(Hit::Dot(i));
+    }
+    nearest_arc(pointer, ortho, plan, home_geo).map(Hit::Arc)
+}
+
+/// The nearest endpoint marker within [`DOT_HIT_R`], ties → first entry.
+fn nearest_dot(pointer: Pos2, plan: &GlobeArcPlan) -> Option<usize> {
+    let mut best: Option<(usize, f32)> = None;
+    for (i, arc) in plan.near.iter().enumerate() {
+        let d = (pointer - arc.at).length();
+        if d <= DOT_HIT_R && best.is_none_or(|(_, bd)| d < bd) {
+            best = Some((i, d));
+        }
+    }
+    best.map(|(i, _)| i)
+}
+
+/// The nearest great-circle sweep within [`ARC_HIT_R`], ties → first entry.
+/// The polyline is the painter's exact tessellation (same slerp sampling), so
+/// the hit region rides the drawn sweep pixel-for-pixel.
+fn nearest_arc(
+    pointer: Pos2,
+    ortho: &Ortho,
+    plan: &GlobeArcPlan,
+    home_geo: (f32, f32),
+) -> Option<usize> {
+    let mut best: Option<(usize, f32)> = None;
+    for (i, arc) in plan.near.iter().enumerate() {
+        let d = arcs::great_circle_runs(ortho, home_geo, arc.to)
+            .iter()
+            .map(|run| poly_dist(pointer, run))
+            .fold(f32::MAX, f32::min);
+        if d <= ARC_HIT_R && best.is_none_or(|(_, bd)| d < bd) {
+            best = Some((i, d));
+        }
+    }
+    best.map(|(i, _)| i)
+}
+
+/// The hover tooltip readout for one plan entry (the shared sharp-tooltip
+/// grammar's first line rides bright): the `CC` over the dim
+/// `{n} ROW[S] · {PROC} · {IP:port}` meta line — the country, its *plotted*
+/// (near-side) row count and the hovered row's process + remote endpoint.
+pub fn tooltip_lines(plan: &GlobeArcPlan, idx: usize) -> Vec<String> {
+    let arc = &plan.near[idx];
+    let n = plan.near.iter().filter(|a| a.cc == arc.cc).count();
+    crate::widgets::global_network::map_2d::hover::tooltip_for(&arc.cc, n, &arc.proc, &arc.remote)
+}

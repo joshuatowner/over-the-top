@@ -35,7 +35,7 @@ pub mod mask;
 /// The world painter split (the line-budget precedent): everything inside
 /// the lens body — graticule / continents / arcs / markers / the hover layer.
 mod world;
-pub use world::{marker_box, place_cc_label};
+pub use world::{arc_style, marker_box, place_cc_label};
 
 pub(crate) use arcs::jitter;
 pub use arcs::{

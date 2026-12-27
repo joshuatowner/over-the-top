@@ -147,6 +147,39 @@ pub(super) fn run_global_net_hover(harness: &mut Harness<'_, PreviewApp>) {
     harness.step();
 }
 
+/// QW6c target: the globe with the pointer locked on the first near-side
+/// endpoint marker — the highlight + crisp-tooltip shot (the hover grammar's
+/// visual verification). The probe rides the same geometry seam the painters
+/// use: shell content → body split → lens body → ortho → arc plan.
+pub(super) fn run_global_net_3d_hover(harness: &mut Harness<'_, PreviewApp>) {
+    harness.step();
+    let state = ott_ui::widgets::global_network::GlobalNetworkState::mock();
+    let screen = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(1280.0, 760.0));
+    let geo = ott_ui::widgets::detail_shell::shell_geometry(
+        ott_ui::widgets::detail_shell::ResolvedMode::InlineFull,
+        screen,
+        egui::Vec2::ZERO,
+    );
+    // The `render_body` split over the shell content (the public chrome
+    // constants — the same math the production painter runs).
+    use ott_ui::widgets::global_network::chrome;
+    let body_top = geo.content.min.y + chrome::TOOLBAR_H + chrome::FILT_H + 6.0;
+    let honest_top = geo.content.max.y - chrome::HONEST_H;
+    let body = egui::Rect::from_min_max(
+        egui::pos2(geo.content.min.x, body_top),
+        egui::pos2(geo.content.max.x, (honest_top - 8.0).max(body_top)),
+    );
+    let split = (body.width() - chrome::COL_GAP) * chrome::LEFT_COL_FRAC;
+    let left = egui::Rect::from_min_size(body.min, egui::vec2(split, body.height()));
+    use ott_ui::widgets::global_network::{globe_3d, map_2d};
+    let ortho = globe_3d::Ortho::new(map_2d::lens_body(left), *state.globe());
+    let plan = globe_3d::arc_plan(&state, &ortho);
+    let first = plan.near.first().expect("the mock plots near arcs");
+    harness.hover_at(first.at);
+    harness.step();
+    harness.step();
+}
+
 /// QW5e target: the standalone compact mini lens at the screenshot's
 /// 640×260 geometry over the showcase table — the glance grammar at
 /// compact scale (all 14 centroids fan out inside the frame).

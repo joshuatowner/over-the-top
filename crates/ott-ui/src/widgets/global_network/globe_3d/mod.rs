@@ -18,26 +18,36 @@
 //!   curvature)` readout and stay ledger-only.
 //! - **Dim, not hide (r2 discord render):** while a filter is active,
 //!   non-matching arcs / markers dim to `#5C5C5C` — never hidden.
+//! - **Hover lock (QW6c):** the pointer over the lens body locks the nearest
+//!   endpoint marker (6px) or great-circle sweep (4px) — the row's arc +
+//!   marker light up together (hover outranks the filter dim) and the crisp
+//!   tooltip (`CC` / row count / `PROC` · `IP:port`) rides on top, clamped
+//!   inside the body; a mid-drag pointer is committed to the view, not a
+//!   target. The hit seam is pure ([`hover`]) and rides the 2D map's
+//!   tolerances / tooltip grammar (one source).
 //! - **Sharp grammar (P0.1):** 0px corners, monochrome inks; `#c40606` never
 //!   fires (no critical net state in this feature).
 
 mod arcs;
 mod bands;
+/// QW6c: the pure pointer-hit seam (nearest-target selection over the
+/// great-circle runs + the shared tooltip grammar) — the painter stays thin,
+/// the hit contract unit-testable.
+mod hover;
 mod land;
+/// QW6c line-budget split: the globe body painter (rim → graticule → surface
+/// → arcs → markers → home) + the hover layer; [`paint_lens`] owns the frame.
+mod world;
 
+#[cfg(test)]
+mod hover_tests;
 #[cfg(test)]
 mod tests;
 
-use eframe::egui::{self, Align2, Id, Pos2, Rect, Sense, Stroke, Vec2};
-use ott_core::{GeoStatus, SocketState};
+use eframe::egui::{Id, Pos2, Rect, Sense, Vec2};
+use ott_core::SocketState;
 
-use crate::{
-    theme,
-    widgets::{
-        global_network::{chrome, label_node, map_2d, GlobalNetworkState, LOCAL, UNRESOLVED},
-        processes,
-    },
-};
+use crate::widgets::global_network::{chrome, map_2d, GlobalNetworkState, LOCAL, UNRESOLVED};
 
 /// Graticule step in degrees for meridians *and* parallels (task spec).
 pub const GRATICULE_STEP: f32 = 30.0;
@@ -217,7 +227,8 @@ fn flush(out: &mut Vec<GraticuleLine>, run: &mut Vec<Pos2>, equator: bool) {
 }
 
 /// One drawable near-side arc: the row's country + its on-sphere landing
-/// point + the projected marker + crispness.
+/// point + the projected marker + crispness + the QW6c tooltip payload (the
+/// row's process group + remote-endpoint summary).
 #[derive(Debug, Clone, PartialEq)]
 pub struct GlobeArc {
     /// Country label of the arc's remote endpoint.
@@ -229,6 +240,11 @@ pub struct GlobeArc {
     pub at: Pos2,
     /// Crisp (`true`) vs dimmed (`false`) ink under the active filter.
     pub crisp: bool,
+    /// The row's process-group name (QW6c tooltip; `—` when unresolved).
+    pub proc: String,
+    /// The row's remote-endpoint summary (QW6c tooltip; the ledger's
+    /// `IP:port` grammar).
+    pub remote: String,
 }
 
 /// The globe arc plan: near-side arcs + the far-side hidden tally.
@@ -270,6 +286,8 @@ pub fn arc_plan(state: &GlobalNetworkState, ortho: &Ortho) -> GlobeArcPlan {
                     to: landing,
                     at,
                     crisp,
+                    proc: row.proc_group().to_owned(),
+                    remote: map_2d::hover::remote_summary(&row.row),
                 });
             }
             None => bump_tally(&mut plan.far, row.cc.clone()),
@@ -323,22 +341,18 @@ pub fn globe_meta(view: &GlobeView) -> String {
 /// Renders the whole left lens column in globe mode: the reserved GN3 frame,
 /// the orthographic body (graticule → rim → arcs → markers → home), the
 /// far-side readout, the tally band and the globe legend. Dragging the body
-/// rotates yaw/pitch on the shared state.
+/// rotates yaw/pitch on the shared state; the same allocation carries the
+/// QW6c hover probe (suppressed mid-drag).
 pub fn paint_lens(ui: &mut egui::Ui, rect: Rect, state: &mut GlobalNetworkState) {
     chrome::paint_lens_frame(ui, rect, state);
-    let body = Rect::from_min_max(
-        Pos2::new(rect.min.x + 1.0, rect.min.y + chrome::CAP_H + 1.0),
-        Pos2::new(
-            rect.max.x - 1.0,
-            (rect.max.y - map_2d::TALLY_H - map_2d::LEGEND_H - 2.0 * map_2d::BAND_GAP)
-                .max(rect.min.y + chrome::CAP_H),
-        ),
-    );
-    apply_drag(ui, state, body);
+    // The single geometry seam — the same lens body the 2D map frames (the
+    // preview harness + the hover probe aim through it).
+    let body = map_2d::lens_body(rect);
+    let pointer = apply_drag(ui, state, body);
     if body.width() > 40.0 && body.height() > 40.0 {
         let ortho = Ortho::new(body, *state.globe());
         let plan = arc_plan(state, &ortho);
-        paint_globe(ui, &ortho, &plan, state.host(), state.geo());
+        world::paint_globe(ui, &ortho, &plan, state, pointer);
         bands::paint_far_side(ui, &ortho, &plan.far);
     }
     let tally = map_2d::est_tally(state);
@@ -356,7 +370,10 @@ pub fn paint_lens(ui: &mut egui::Ui, rect: Rect, state: &mut GlobalNetworkState)
 
 /// Drag-to-rotate: while the body is dragged the pointer delta feeds the
 /// view (the previous position lives in egui memory; hover never rotates).
-fn apply_drag(ui: &mut egui::Ui, state: &mut GlobalNetworkState, body: Rect) {
+/// QW6c: the same allocation carries the hover probe — the pointer position
+/// drives the highlight + tooltip in [`world::paint_globe`], suppressed
+/// mid-drag (the pointer is committed to the view, not to a target).
+fn apply_drag(ui: &mut egui::Ui, state: &mut GlobalNetworkState, body: Rect) -> Option<Pos2> {
     let resp = ui.allocate_rect(body, Sense::drag());
     let id = Id::unique("globe_3d_drag_pos");
     if resp.dragged() {
@@ -367,108 +384,10 @@ fn apply_drag(ui: &mut egui::Ui, state: &mut GlobalNetworkState, body: Rect) {
                 state.globe_mut().apply_drag(pos - prev);
             }
         }
-    } else {
-        ui.ctx().data_mut(|d| {
-            d.remove::<Pos2>(id);
-        });
+        return None;
     }
-}
-
-/// The globe body: rim + graticule → country dot surface → great-circle arcs
-/// → ringed markers → the home marker on top.
-fn paint_globe(ui: &mut egui::Ui, ortho: &Ortho, plan: &GlobeArcPlan, host: &str, geo: &GeoStatus) {
-    let painter = ui.painter();
-    painter.circle_stroke(
-        ortho.at,
-        ortho.radius,
-        Stroke::new(1.0, theme::GUIDE_PRIMARY),
-    );
-    for line in graticule(ortho) {
-        // PA5 GN-2: one ink tier up — at `#2B2B2B` the wireframe vanished
-        // and the lens read as an empty circle.
-        let ink = if line.equator {
-            theme::GUIDE_PRIMARY
-        } else {
-            theme::GUIDE_SECONDARY
-        };
-        painter.add(egui::epaint::PathShape::line(
-            line.points,
-            Stroke::new(1.0, ink),
-        ));
-    }
-    land::paint_surface(painter, ortho, geo);
-    // QW6b: each arc is a great-circle slerp from the home *geography* —
-    // every sample projects inside the disc, and a far-side stretch (hidden
-    // home included) splits at the limb instead of warping across the disc.
-    let home_geo = (map_2d::HOME_LAT, map_2d::HOME_LON);
-    let home = ortho
-        .project(map_2d::HOME_LON, map_2d::HOME_LAT)
-        .unwrap_or(ortho.at);
-    for arc in &plan.near {
-        let ink = if arc.crisp {
-            theme::PRIMARY
-        } else {
-            theme::INK_DIM
-        };
-        for run in arcs::great_circle_runs(ortho, home_geo, arc.to) {
-            painter.add(egui::epaint::PathShape::line(run, Stroke::new(1.0, ink)));
-        }
-    }
-    // PA5 GN-1: markers + the home caption seed the placement set, then each
-    // cc label takes the first slot that clears it (cluster spread).
-    let home_caption = format!("HOME · {host}");
-    let cap_w = processes::measure(ui.ctx(), theme::exo(theme::MICRO_SIZE), &home_caption);
-    let mut placed: Vec<Rect> = plan.near.iter().map(|a| map_2d::marker_box(a.at)).collect();
-    placed.push(Rect::from_center_size(home, Vec2::splat(24.0)));
-    placed.push(Rect::from_min_size(
-        Pos2::new(home.x - cap_w / 2.0, home.y + 11.0),
-        Vec2::new(cap_w, 10.0),
-    ));
-    let mut labelled: Vec<&str> = Vec::new();
-    for arc in &plan.near {
-        let ink = if arc.crisp {
-            theme::PRIMARY
-        } else {
-            theme::INK_DIM
-        };
-        {
-            let painter = ui.painter();
-            painter.circle_stroke(arc.at, 3.0, Stroke::new(1.0, ink));
-            painter.circle_filled(arc.at, 1.2, ink);
-        }
-        if !labelled.contains(&arc.cc.as_str())
-            && map_2d::place_cc_label(ui, ortho.body, arc.at, &arc.cc, ink, &mut placed)
-        {
-            labelled.push(&arc.cc);
-        }
-    }
-    paint_home_marker(ui.painter(), ui.ctx(), home, host);
-}
-
-/// The globe home marker: ringed dot + crosshair ticks + the `HOME · <host>`
-/// caption centered *below* the marker — the r2 3D grammar (the 2D map's
-/// left-anchored caption would collide with the near-home endpoint labels).
-fn paint_home_marker(painter: &egui::Painter, ctx: &egui::Context, at: Pos2, host: &str) {
-    painter.circle_stroke(at, 5.0, Stroke::new(1.2, theme::PRIMARY));
-    painter.circle_filled(at, 1.5, theme::PRIMARY);
-    for dir in [
-        Vec2::new(0.0, -1.0),
-        Vec2::new(0.0, 1.0),
-        Vec2::new(-1.0, 0.0),
-        Vec2::new(1.0, 0.0),
-    ] {
-        painter.line_segment(
-            [at + dir * 7.0, at + dir * 11.0],
-            Stroke::new(1.0, theme::PRIMARY),
-        );
-    }
-    let caption = format!("HOME · {host}");
-    label_node(ctx, &caption);
-    painter.text(
-        Pos2::new(at.x, at.y + 16.0),
-        Align2::CENTER_CENTER,
-        &caption,
-        theme::exo(theme::MICRO_SIZE),
-        theme::INK_SUB,
-    );
+    ui.ctx().data_mut(|d| {
+        d.remove::<Pos2>(id);
+    });
+    resp.hover_pos()
 }

@@ -82,7 +82,8 @@ pub fn marker_box(at: Pos2) -> Rect {
 /// The QW5d highlight grammar: the hovered row's target goes PRIMARY at a
 /// heavier stroke (hover is the explicit pointer intent — it outranks the
 /// filter's dim-not-hide dimming); a crisp row keeps the r2 1.0px sweep.
-fn arc_style(crisp: bool, hot: bool) -> (Color32, f32) {
+/// The globe lens (QW6c) rides the same one source.
+pub fn arc_style(crisp: bool, hot: bool) -> (Color32, f32) {
     if hot {
         (theme::PRIMARY, 1.8)
     } else if crisp {

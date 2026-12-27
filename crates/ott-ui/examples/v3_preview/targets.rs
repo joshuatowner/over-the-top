@@ -164,6 +164,12 @@ pub(crate) const TARGETS: &[TargetSpec] = &[
         build: net::build_global_net_3d_rotated,
     },
     TargetSpec {
+        name: "global_net_3d_globe_hover_1280x760",
+        size: [1280.0, 760.0],
+        run: net::run_global_net_3d_hover,
+        build: net::build_global_net_3d,
+    },
+    TargetSpec {
         name: "global_net_offline_download_1280x760",
         size: [1280.0, 760.0],
         run: net::run_global_net,

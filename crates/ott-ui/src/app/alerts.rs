@@ -11,7 +11,7 @@ use std::time::{Duration, Instant, SystemTime};
 use eframe::egui;
 
 use super::OverTheTopApp;
-use crate::widgets::net_status::BadgeOutcome;
+use crate::widgets::net_status::{BadgeOutcome, BadgeState};
 use crate::{layout, widgets::alerts_bar};
 use ott_core::alerts::{
     ActiveAlert, AlertEngine, AlertEvent, Metric, MetricSnapshot, MetricValue, Scope, Severity,
@@ -129,6 +129,18 @@ impl OverTheTopApp {
                 MetricValue::F(f64::from(part.usage_percent)),
             );
         }
+        // SA3 Group A: the busy rows ride the 1 Hz I/O tracker's own device
+        // set (scope = the device name — the same key space as the usage
+        // rows); an unsampled tracker stays empty (dormant).
+        for name in self.disk_io.devices() {
+            if let Some(sample) = self.disk_io.latest(name) {
+                out.set_scoped(Metric::DiskBusyPct, name, MetricValue::F(sample.busy_pct));
+            }
+        }
+        // SA3 Group A: the link-utilization row — the busier direction's
+        // rate against the detected link speed (helper: unknown link speed
+        // reads Unavailable, Glances parity).
+        out.set(Metric::NetUtilPct, self.net_util_value());
         // Ping: the badge is the probe's UI mirror — `Pending` (nothing
         // reported yet) and `Unavailable` (UN1: the probe could not run at
         // all) both read `Unavailable`, so the rule stays dormant instead
@@ -144,9 +156,14 @@ impl OverTheTopApp {
                 BadgeOutcome::Err => MetricValue::B(false),
             },
         );
-        // Ping latency has no AL4 reading source (the badge carries the
-        // display string only) — permanently dormant.
-        out.set(Metric::PingLatencyMs, MetricValue::Unavailable);
+        // SA3: the latency row rides the badge's carried measurement,
+        // scoped by the same target — every non-`Ok` outcome reads
+        // Unavailable (dormant — never a fabricated latency).
+        out.set_scoped(
+            Metric::PingLatencyMs,
+            &self.config.ping_target,
+            ping_latency_value(ping),
+        );
         // Battery: desktops read Unavailable (E06 parity — dormant).
         out.set(
             Metric::BatterySocPct,
@@ -157,6 +174,19 @@ impl OverTheTopApp {
                 }),
         );
         out
+    }
+
+    /// SA3: the network-utilization value — the busier direction's byte
+    /// rate against the detected link speed (`bps·8 ÷ (Mb/s·10⁶) × 100`,
+    /// the Glances ratio shape); unknown or zero link speed (virtual
+    /// interfaces, no sample yet) reads Unavailable — dormant, exactly
+    /// like Glances' "no bit-rate alert without detected speed".
+    fn net_util_value(&self) -> MetricValue {
+        let Some(mbps) = self.network.link_info().0.filter(|mbps| *mbps > 0) else {
+            return MetricValue::Unavailable;
+        };
+        let (up, down) = self.network.rates();
+        MetricValue::F(up.max(down) * 8.0 / (mbps as f64 * 1e6) * 100.0)
     }
 
     // ── Bar frame derivation (E19 §12) ────────────────────────────────────
@@ -417,11 +447,27 @@ pub(super) fn pill_subject(scope: Option<&str>, metric: Metric) -> String {
         Metric::RamUsedPct => "RAM_USED",
         Metric::SwapUsedPct => "SWAP_USED",
         Metric::DiskUsedPct => "DISK_USED",
+        Metric::DiskBusyPct => "DISK_BUSY",
+        Metric::NetUtilPct => "NET_UTIL",
         Metric::PingUp => "PING",
         Metric::PingLatencyMs => "PING_LATENCY",
         Metric::BatterySocPct => "BATTERY_SOC",
     }
     .to_string()
+}
+
+/// SA3: the ping-latency row — the badge's carried measurement only on a
+/// measured `Ok`; pending, measured error, and capability-unavailable all
+/// read Unavailable (dormant — never a fabricated latency).
+fn ping_latency_value(ping: &BadgeState) -> MetricValue {
+    match ping.outcome() {
+        BadgeOutcome::Ok => ping
+            .latency_ms()
+            .map_or(MetricValue::Unavailable, MetricValue::F),
+        BadgeOutcome::Pending | BadgeOutcome::Err | BadgeOutcome::Unavailable => {
+            MetricValue::Unavailable
+        }
+    }
 }
 
 /// AL4: the pill readout grammar — integer-trimmed (`91.0` → `91`) and

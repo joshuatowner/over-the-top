@@ -99,13 +99,13 @@ fn layout_options_consume_the_bar_gate() {
     assert_ne!(on, off, "the band must reflow the lattice");
 }
 
-/// The metric snapshot maps every rule's metric off the frame telemetry:
-/// CPU usage/percent, the temp sensor, RAM/swap percents, one scoped disk
-/// row per partition label, the ping badge (empty ⇒ Unavailable, never a
-/// false "up") and the battery (desktop ⇒ Unavailable).
+/// The zeroed snapshot degrades every rule's metric: CPU usage is the
+/// only reading that exists (0.0 → 0 %), everything else is Unavailable
+/// or carries no scoped rows — the SA3 Group A rows included (no network
+/// sample, no I/O samples, no probe result yet).
 #[test]
-fn build_metric_snapshot_maps_every_metric() {
-    let mut app = app_with(ott_core::Config::default());
+fn build_metric_snapshot_degrades_the_zeroed_snapshot() {
+    let app = app_with(ott_core::Config::default());
     let snapshot = ott_core::SystemSnapshot::zeroed();
     // The zeroed snapshot: no memory, no temp — everything Unavailable
     // except the CPU usage row (0.0 → 0%).
@@ -136,7 +136,26 @@ fn build_metric_snapshot_maps_every_metric() {
         Some(&MetricValue::Unavailable)
     );
     assert!(mapped.scopes_for(Metric::DiskUsedPct).next().is_none());
+    // SA3: the Group A rows degrade the same way before any data lands —
+    // no network sample (Unavailable), no I/O samples (no scoped rows),
+    // no probe result (Unavailable latency).
+    assert_eq!(
+        mapped.get(Metric::NetUtilPct, None),
+        Some(&MetricValue::Unavailable)
+    );
+    assert!(mapped.scopes_for(Metric::DiskBusyPct).next().is_none());
+    assert_eq!(
+        mapped.get(Metric::PingLatencyMs, Some("8.8.8.8")),
+        Some(&MetricValue::Unavailable)
+    );
+}
 
+/// A live-ish snapshot maps the real values: RAM/swap percents, the temp
+/// sensor, one scoped disk row per partition label, and the ping badge
+/// (empty ⇒ Unavailable, never a false "up") under the configured target.
+#[test]
+fn build_metric_snapshot_maps_live_telemetry() {
+    let mut app = app_with(ott_core::Config::default());
     // A live-ish snapshot: RAM percent, scoped disk rows, the ping badge
     // value, and the scoped ping row keyed by the configured target.
     let mut live = ott_core::SystemSnapshot::zeroed();
@@ -198,6 +217,130 @@ fn unavailable_ping_reads_the_rule_dormant() {
         mapped.get(Metric::PingUp, Some("8.8.8.8")),
         Some(&MetricValue::Unavailable),
         "an unavailable probe must stay dormant, never a false up/down"
+    );
+}
+
+/// SA3: `net_util_pct` = the busier direction's byte rate against the
+/// detected link speed (125 MB/s down on a 1 Gb/s link = exactly 100 %);
+/// unknown link speed reads Unavailable — dormant, never a false ratio
+/// (Glances: no bit-rate alert without detected speed).
+#[test]
+fn net_util_pct_maps_the_busier_direction_against_link_speed() {
+    let mut app = app_with(ott_core::Config::default());
+    let snapshot = ott_core::SystemSnapshot::zeroed();
+    let net = |up: f64, down: f64, link: Option<u64>| ott_core::NetworkSnapshot {
+        interface: "eth0".to_owned(),
+        up_bytes_per_sec: up,
+        down_bytes_per_sec: down,
+        link_speed_mbps: link,
+        oper_state: Some("UP".to_owned()),
+        session_rx_bytes: 0,
+        session_tx_bytes: 0,
+    };
+    // 125 MB/s down = 1 Gbit/s on a 1 Gb/s link → 100 %; the 500 Mbit/s
+    // up direction loses the max.
+    app.network
+        .push(&net(62_500_000.0, 125_000_000.0, Some(1_000)), 0);
+    let mapped = app.build_metric_snapshot(&snapshot);
+    assert_eq!(
+        mapped.get(Metric::NetUtilPct, None),
+        Some(&MetricValue::F(100.0))
+    );
+    // The up direction dominating: 250 MB/s = 2 Gbit/s → 200 %.
+    app.network.push(&net(250_000_000.0, 0.0, Some(1_000)), 1);
+    let mapped = app.build_metric_snapshot(&snapshot);
+    assert_eq!(
+        mapped.get(Metric::NetUtilPct, None),
+        Some(&MetricValue::F(200.0))
+    );
+    // Link speed unknown (virtual interface): Unavailable even with rates.
+    app.network.push(&net(250_000_000.0, 0.0, None), 2);
+    let mapped = app.build_metric_snapshot(&snapshot);
+    assert_eq!(
+        mapped.get(Metric::NetUtilPct, None),
+        Some(&MetricValue::Unavailable)
+    );
+}
+
+/// SA3: `disk_busy_pct` maps one scoped row per device the 1 Hz I/O
+/// tracker has sampled (scope = the device name, the same key space as
+/// `DiskUsedPct`); a tracker with only baselines (or nothing) stays
+/// empty — dormant, never a false 0 %.
+#[test]
+fn disk_busy_pct_maps_one_row_per_sampled_device() {
+    let mut app = app_with(ott_core::Config::default());
+    let snapshot = ott_core::SystemSnapshot::zeroed();
+    let row = |name: &str, ms_doing_io: u64| ott_core::DiskIoCounters {
+        name: name.to_owned(),
+        reads_completed: 0,
+        sectors_read: 0,
+        ms_doing_io,
+        writes_completed: 0,
+        sectors_written: 0,
+    };
+    // Both devices baseline at ts 0 — no sample yet, still empty.
+    app.disk_io.observe(&row("sda", 0), 0);
+    app.disk_io.observe(&row("nvme0n1", 0), 0);
+    let mapped = app.build_metric_snapshot(&snapshot);
+    assert!(
+        mapped.scopes_for(Metric::DiskBusyPct).next().is_none(),
+        "baseline-only devices must stay out"
+    );
+    // ts 2: sda spent 1 500 ms of the 2 000 ms window busy (75 %),
+    // nvme0n1 200 ms (10 %).
+    app.disk_io.observe(&row("sda", 1_500), 2);
+    app.disk_io.observe(&row("nvme0n1", 200), 2);
+    let mapped = app.build_metric_snapshot(&snapshot);
+    assert_eq!(
+        mapped.get(Metric::DiskBusyPct, Some("sda")),
+        Some(&MetricValue::F(75.0))
+    );
+    assert_eq!(
+        mapped.get(Metric::DiskBusyPct, Some("nvme0n1")),
+        Some(&MetricValue::F(10.0))
+    );
+}
+
+/// SA3: `ping_latency_ms` rides the badge's carried measurement, scoped
+/// by the configured target — a measured `Ok` reports its RTT; pending,
+/// measured error, and capability-unavailable all read Unavailable
+/// (dormant — never a fabricated latency).
+#[test]
+fn ping_latency_maps_the_probe_measurement() {
+    let mut app = app_with(ott_core::Config::default());
+    let snapshot = ott_core::SystemSnapshot::zeroed();
+    // No probe result yet: Unavailable (never a false 0 ms).
+    let mapped = app.build_metric_snapshot(&snapshot);
+    assert_eq!(
+        mapped.get(Metric::PingLatencyMs, Some("8.8.8.8")),
+        Some(&MetricValue::Unavailable)
+    );
+    app.net_status
+        .push_ping(&ott_core::PingResult::Ok { latency_ms: 12.4 }, 0);
+    let mapped = app.build_metric_snapshot(&snapshot);
+    assert_eq!(
+        mapped.get(Metric::PingLatencyMs, Some("8.8.8.8")),
+        Some(&MetricValue::F(12.4))
+    );
+    // A measured failure clears the measurement.
+    app.net_status
+        .push_ping(&ott_core::PingResult::Err("down".into()), 1);
+    let mapped = app.build_metric_snapshot(&snapshot);
+    assert_eq!(
+        mapped.get(Metric::PingLatencyMs, Some("8.8.8.8")),
+        Some(&MetricValue::Unavailable)
+    );
+    // UN1: the capability-unavailable state clears it too.
+    app.net_status.push_ping(
+        &ott_core::PingResult::Unavailable {
+            reason: "permission denied".into(),
+        },
+        2,
+    );
+    let mapped = app.build_metric_snapshot(&snapshot);
+    assert_eq!(
+        mapped.get(Metric::PingLatencyMs, Some("8.8.8.8")),
+        Some(&MetricValue::Unavailable)
     );
 }
 

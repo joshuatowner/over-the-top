@@ -226,6 +226,38 @@ fn rule_toml_roundtrip() {
     assert_eq!(back, rule);
 }
 
+/// SA3: the Group A variants serialize snake_case, carry display names +
+/// units, and validate as plain numeric metrics (no bool restriction).
+#[test]
+fn group_a_metrics_serialize_label_and_unit() {
+    assert_eq!(
+        parse_toml::<Metric>("field = \"net_util_pct\""),
+        Metric::NetUtilPct
+    );
+    assert_eq!(
+        parse_toml::<Metric>("field = \"disk_busy_pct\""),
+        Metric::DiskBusyPct
+    );
+    assert_eq!(Metric::NetUtilPct.display_name(), "Network utilization");
+    assert_eq!(Metric::DiskBusyPct.display_name(), "Disk busy");
+    assert_eq!(Metric::NetUtilPct.unit(), "%");
+    assert_eq!(Metric::DiskBusyPct.unit(), "%");
+    assert!(!Metric::NetUtilPct.is_bool());
+    assert!(!Metric::DiskBusyPct.is_bool());
+    // A rule over a new metric parses, validates, and auto-labels.
+    let rule = rule_from_toml(
+        r#"
+        id = "net_busy"
+        metric = "net_util_pct"
+        op = ">="
+        threshold = 70.0
+        severity = "warn"
+        "#,
+    );
+    assert!(rule.validate().is_ok());
+    assert_eq!(rule.label_or_auto(), "Network utilization warning");
+}
+
 #[test]
 fn engine_load_reports_skipped_rule_warnings() {
     // Smoke: the engine surfaces loader warnings for a bad user rule

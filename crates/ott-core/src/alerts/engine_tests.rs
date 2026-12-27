@@ -4,7 +4,9 @@
 
 use std::time::{Duration, Instant};
 
-use super::testutil::{at, base, engine_with, summarize, DEBOUNCED_RULE, INSTANT_RULE};
+use super::testutil::{
+    at, base, engine_with, summarize, DEBOUNCED_RULE, DISK_BUSY_RULE, INSTANT_RULE, NET_UTIL_RULE,
+};
 use super::{AlertEngine, AlertEvent, Metric, MetricSnapshot, MetricValue};
 
 fn hot() -> MetricValue {
@@ -197,6 +199,50 @@ fn nan_readings_never_fire_or_sustain() {
         summarize(&engine.tick(&snap, at(t0, 10))),
         ["resolved:hot:global"],
         "NaN resolves a firing alert like any false sample"
+    );
+}
+
+/// SA3 Group A: the link-utilization metric evaluates like any numeric
+/// row — a hot reading fires instantly, `Unavailable` (link speed
+/// unknown) resolves the firing instance back to dormant.
+#[test]
+fn net_util_fires_and_degrades_without_link_speed() {
+    let mut engine = engine_with(NET_UTIL_RULE);
+    let t0 = base();
+    let mut snap = MetricSnapshot::new();
+    snap.set(Metric::NetUtilPct, MetricValue::F(85.0));
+    assert_eq!(
+        summarize(&engine.tick(&snap, at(t0, 0))),
+        ["fired:net_busy:global"]
+    );
+    snap.set(Metric::NetUtilPct, MetricValue::Unavailable);
+    assert_eq!(
+        summarize(&engine.tick(&snap, at(t0, 5))),
+        ["resolved:net_busy:global"]
+    );
+}
+
+/// SA3 Group A: the disk-busy metric instantiates one scoped instance
+/// per device row (only the hot device fires); a device whose row
+/// disappears retires with `Resolved` (E19 §3.1).
+#[test]
+fn disk_busy_instantiates_one_instance_per_device() {
+    let mut engine = engine_with(DISK_BUSY_RULE);
+    let t0 = base();
+    let mut snap = MetricSnapshot::new();
+    snap.set_scoped(Metric::DiskBusyPct, "sda", MetricValue::F(95.0));
+    snap.set_scoped(Metric::DiskBusyPct, "nvme0n1", MetricValue::F(12.0));
+    assert_eq!(
+        summarize(&engine.tick(&snap, at(t0, 0))),
+        ["fired:busy:sda"],
+        "only the hot device fires"
+    );
+    // The hot device's row vanishes (unplug): retire with Resolved.
+    let mut gone = MetricSnapshot::new();
+    gone.set_scoped(Metric::DiskBusyPct, "nvme0n1", MetricValue::F(12.0));
+    assert_eq!(
+        summarize(&engine.tick(&gone, at(t0, 5))),
+        ["resolved:busy:sda"]
     );
 }
 

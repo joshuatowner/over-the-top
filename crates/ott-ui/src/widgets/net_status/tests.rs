@@ -63,6 +63,50 @@ fn ping_and_web_display_mappings_match_v1() {
     );
 }
 
+/// SA3: the badge carries the probe's own round-trip measurement — a
+/// measured `Ok` latency rides through; a negative latency (displayed
+/// `ERR`), a measured failure, and the capability-unavailable state all
+/// clear it (UN1: never a fabricated number). The web badge carries its
+/// 200-status measurement the same way.
+#[test]
+fn badge_carries_only_measured_latency() {
+    let mut state = NetStatusState::new();
+    assert_eq!(state.ping().latency_ms(), None, "unpushed badge");
+    state.push_ping(&PingResult::Ok { latency_ms: 12.4 }, 0);
+    assert_eq!(state.ping().latency_ms(), Some(12.4));
+    state.push_ping(&PingResult::Ok { latency_ms: -1.0 }, 1);
+    assert_eq!(
+        state.ping().latency_ms(),
+        None,
+        "the ERR display carries no latency"
+    );
+    state.push_ping(&PingResult::Err("down".into()), 2);
+    assert_eq!(state.ping().latency_ms(), None);
+    state.push_ping(
+        &PingResult::Unavailable {
+            reason: "permission denied".into(),
+        },
+        3,
+    );
+    assert_eq!(state.ping().latency_ms(), None);
+    state.push_web(
+        &WebResult::Ok {
+            latency_ms: 48.2,
+            status: 200,
+        },
+        4,
+    );
+    assert_eq!(state.web().latency_ms(), Some(48.2));
+    state.push_web(
+        &WebResult::Ok {
+            latency_ms: 30.0,
+            status: 599,
+        },
+        5,
+    );
+    assert_eq!(state.web().latency_ms(), None);
+}
+
 /// UN1: an unavailable ping result lands in the badge state as the dim `—`
 /// outcome — no measurement, no error flag, and the badge keeps ticking its
 /// refresh clock like any other push.
@@ -91,7 +135,7 @@ fn assert_interval_tied_fade(badge: &mut BadgeState, interval: u64) {
     // Unpushed: fully visible, no fade scheduled.
     assert_eq!(badge.ring_alpha(0), 1.0);
 
-    badge.push("12".into(), BadgeOutcome::Ok, 1_000, interval);
+    badge.push("12".into(), BadgeOutcome::Ok, None, 1_000, interval);
     // t=0: bright on arrival; holds 1.0 through the v1 delay (i/10).
     assert_eq!(badge.ring_alpha(1_000), 1.0);
     assert_eq!(badge.ring_alpha(1_000 + interval / FADE_DELAY_DIV - 1), 1.0);
@@ -103,7 +147,13 @@ fn assert_interval_tied_fade(badge: &mut BadgeState, interval: u64) {
     assert_eq!(badge.ring_alpha(1_000 + interval), 0.0);
     // Held at 0 until a new outcome resets it (v1 clears `fading`).
     assert_eq!(badge.ring_alpha(1_000 + 2 * interval), 0.0);
-    badge.push("13".into(), BadgeOutcome::Ok, 1_000 + interval, interval);
+    badge.push(
+        "13".into(),
+        BadgeOutcome::Ok,
+        None,
+        1_000 + interval,
+        interval,
+    );
     assert_eq!(
         badge.ring_alpha(1_000 + interval),
         1.0,

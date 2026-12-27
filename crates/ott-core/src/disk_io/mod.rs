@@ -165,6 +165,17 @@ impl DiskIoTracker {
         self.history.get(name).and_then(RingBuffer::last)
     }
 
+    /// Every device with at least one recorded sample, sorted by name —
+    /// the deterministic enumeration for consumers walking the whole
+    /// tracker (the alerts bus's per-device busy rows, SA3); HashMap
+    /// order would flap row order per tick. Devices that only baselined
+    /// (no valid window yet) stay out.
+    pub fn devices(&self) -> Vec<&str> {
+        let mut names: Vec<&str> = self.history.keys().map(String::as_str).collect();
+        names.sort_unstable();
+        names
+    }
+
     /// Drop all state for devices the closure rejects (unplug/teardown
     /// hygiene — a reappearing device simply re-baselines).
     pub fn retain(&mut self, keep: impl Fn(&str) -> bool) {

@@ -65,6 +65,31 @@ severity = "crit"
 scope = "host"
 "#;
 
+/// SA3: a link-utilization fixture (`net_util_pct >= 70`, no debounce,
+/// global) — the Group A ratio-rule shape (Glances network 0.7 careful).
+pub const NET_UTIL_RULE: &str = r#"[[rule]]
+id = "net_busy"
+metric = "net_util_pct"
+op = ">="
+threshold = 70.0
+for_seconds = 0.0
+cooldown_seconds = 300.0
+severity = "warn"
+"#;
+
+/// SA3: a disk-busy fixture (`disk_busy_pct >= 90`, no debounce, disk
+/// scope) — the Group A per-device busy-rule shape (OTT-original).
+pub const DISK_BUSY_RULE: &str = r#"[[rule]]
+id = "busy"
+metric = "disk_busy_pct"
+op = ">="
+threshold = 90.0
+for_seconds = 0.0
+cooldown_seconds = 300.0
+severity = "warn"
+scope = "disk"
+"#;
+
 /// The timeline root — stamp every synthetic `now` off this base so the
 /// engine's monotonic math stays deterministic.
 pub fn base() -> Instant {

@@ -162,6 +162,27 @@ fn history_is_per_device() {
     assert!(tracker.history("sdb").is_none());
 }
 
+/// `devices` enumerates every device with a recorded sample, sorted
+/// (deterministic row order for whole-tracker walkers like the alerts
+/// bus); a device that only baselined (no valid window yet) stays out,
+/// and `retain` drops it like any other state.
+#[test]
+fn devices_lists_sampled_devices_sorted() {
+    let mut tracker = DiskIoTracker::new();
+    assert!(tracker.devices().is_empty());
+    // sda + sdb baseline at ts 0; only sda gets a second feed.
+    tracker.observe(&counters("sdb", 0, 0, 0, 0), 0);
+    tracker.observe(&counters("sda", 0, 0, 0, 0), 0);
+    tracker.observe(&counters("sda", 1, 100, 1, 100), 1);
+    assert_eq!(tracker.devices(), ["sda"], "baseline-only sdb stays out");
+    tracker.observe(&counters("sdb", 1, 100, 1, 100), 1);
+    tracker.observe(&counters("nvme0n1", 0, 0, 0, 0), 0);
+    tracker.observe(&counters("nvme0n1", 1, 10, 1, 10), 1);
+    assert_eq!(tracker.devices(), ["nvme0n1", "sda", "sdb"], "sorted");
+    tracker.retain(|name| name != "sda");
+    assert_eq!(tracker.devices(), ["nvme0n1", "sdb"]);
+}
+
 /// `retain` drops vanished devices (unplug/teardown hygiene) without
 /// touching the survivors; a reappearing device re-baselines cleanly.
 #[test]

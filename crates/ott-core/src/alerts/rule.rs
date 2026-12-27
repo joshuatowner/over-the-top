@@ -15,7 +15,9 @@
 
 use serde::{Deserialize, Serialize};
 
-/// A monitored metric (E19 §4 catalog — v1).
+/// A monitored metric (E19 §4 catalog — v1 + the SA3 Group A additions:
+/// [`Metric::DiskBusyPct`] / [`Metric::NetUtilPct`], both riding
+/// already-collected telemetry).
 ///
 /// Every metric already has a collector in ott-core / the v2 snapshot;
 /// adding one is a single enum variant + one collector mapping. Boolean
@@ -38,6 +40,15 @@ pub enum Metric {
     SwapUsedPct,
     /// Mounted-filesystem usage, 0–100 % (`scope = "disk"`, per mount).
     DiskUsedPct,
+    /// Device I/O busy percent, 0–100 % (`scope = "disk"`, per device) —
+    /// the 1 Hz disk-I/O tracker's `ms_doing_io` ratio (SA3 Group A;
+    /// beyond Glances, which has no busy-% stat).
+    DiskBusyPct,
+    /// Network link utilization, 0–100 % — the busier direction's byte
+    /// rate against the detected link speed (SA3 Group A). Dormant when
+    /// the link speed is unknown (virtual interfaces), mirroring
+    /// Glances' "no bit-rate alert without detected speed".
+    NetUtilPct,
     /// Ping probe liveness (`scope = "host"`); `== false` means down.
     PingUp,
     /// Ping probe round-trip latency, ms (`scope = "host"`; optional).
@@ -64,6 +75,8 @@ impl Metric {
             Metric::RamUsedPct => "RAM usage",
             Metric::SwapUsedPct => "Swap usage",
             Metric::DiskUsedPct => "Disk usage",
+            Metric::DiskBusyPct => "Disk busy",
+            Metric::NetUtilPct => "Network utilization",
             Metric::PingUp => "Ping connectivity",
             Metric::PingLatencyMs => "Ping latency",
             Metric::BatterySocPct => "Battery charge",
@@ -80,6 +93,8 @@ impl Metric {
             | Metric::RamUsedPct
             | Metric::SwapUsedPct
             | Metric::DiskUsedPct
+            | Metric::DiskBusyPct
+            | Metric::NetUtilPct
             | Metric::BatterySocPct => "%",
             Metric::PingLatencyMs => "ms",
             Metric::PingUp => "",

@@ -113,6 +113,10 @@ pub fn web_display(result: &WebResult) -> (String, BadgeOutcome) {
 pub struct BadgeState {
     value: String,
     outcome: BadgeOutcome,
+    /// SA3: the probe's own round-trip measurement (ms) the latest push
+    /// carries — only a measured `Ok` outcome has one; the alerts latency
+    /// metric reads this, never the display string.
+    latency_ms: Option<f64>,
     fade: FadeOut,
     /// Scheduled fade start (v1 delays it); `None` once started or unscheduled.
     fade_due_ms: Option<u64>,
@@ -122,9 +126,22 @@ impl BadgeState {
     /// Record one probe outcome at `now_ms` (v1 `updateUsage`: value +
     /// outcome swap in, the fade class clears, a delayed fade is scheduled).
     /// The fade window is tied to this badge's own `interval_ms` (F5).
-    pub fn push(&mut self, value: String, outcome: BadgeOutcome, now_ms: u64, interval_ms: u64) {
+    /// `latency_ms` is the measurement the push carries (`None` for every
+    /// outcome without one — SA3).
+    // Five data parameters (value/outcome/measurement + the fade clock) —
+    // one logical push, bundled the honest way (workspace arg lint).
+    #[allow(clippy::too_many_arguments)]
+    pub fn push(
+        &mut self,
+        value: String,
+        outcome: BadgeOutcome,
+        latency_ms: Option<f64>,
+        now_ms: u64,
+        interval_ms: u64,
+    ) {
         self.value = value;
         self.outcome = outcome;
+        self.latency_ms = latency_ms;
         let delay_ms = interval_ms / FADE_DELAY_DIV;
         self.fade = FadeOut::with_duration(interval_ms.saturating_sub(delay_ms));
         self.fade_due_ms = Some(now_ms.saturating_add(delay_ms));
@@ -151,6 +168,13 @@ impl BadgeState {
     /// number or a red measured-error ring).
     pub fn outcome(&self) -> BadgeOutcome {
         self.outcome
+    }
+
+    /// The probe's own round-trip measurement (ms) carried by the latest
+    /// push (SA3: the alerts latency metric reads this, never the display
+    /// string) — `None` for every outcome without a measured latency.
+    pub fn latency_ms(&self) -> Option<f64> {
+        self.latency_ms
     }
 }
 
@@ -195,18 +219,32 @@ impl NetStatusState {
     }
 
     /// Record one ping outcome at `now_ms` (fade tied to the configured ping
-    /// interval).
+    /// interval). SA3: the probe's own RTT rides through to the badge state
+    /// — only a measured `Ok` (the same non-negative-latency honesty gate
+    /// as the display) carries one.
     pub fn push_ping(&mut self, result: &PingResult, now_ms: u64) {
         let (value, outcome) = ping_display(result);
+        let latency_ms = match result {
+            PingResult::Ok { latency_ms } if *latency_ms >= 0.0 => Some(*latency_ms),
+            _ => None,
+        };
         self.ping
-            .push(value, outcome, now_ms, self.ping_interval_ms);
+            .push(value, outcome, latency_ms, now_ms, self.ping_interval_ms);
     }
 
     /// Record one web outcome at `now_ms` (fade tied to the configured web
-    /// interval).
+    /// interval). SA3: the 200-status round-trip measurement rides through
+    /// the same way (any other outcome carries no latency).
     pub fn push_web(&mut self, result: &WebResult, now_ms: u64) {
         let (value, outcome) = web_display(result);
-        self.web.push(value, outcome, now_ms, self.web_interval_ms);
+        let latency_ms = match result {
+            WebResult::Ok { latency_ms, status } if *status == 200 && *latency_ms >= 0.0 => {
+                Some(*latency_ms)
+            }
+            _ => None,
+        };
+        self.web
+            .push(value, outcome, latency_ms, now_ms, self.web_interval_ms);
     }
 
     /// Ping badge state (test seam).

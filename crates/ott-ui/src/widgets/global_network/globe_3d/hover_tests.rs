@@ -61,6 +61,7 @@ fn hit_test_locks_the_nearest_endpoint_marker() {
             synth_arc("BB", pos2(308.0, 200.0), "BB-proc", "10.0.0.2:443"),
         ],
         far: vec![],
+        far_arcs: vec![],
     };
     // On AA's marker: the dot beats its own (degenerate) sweep's endpoint.
     assert_eq!(
@@ -189,6 +190,7 @@ fn tooltip_lines_follow_the_grammar() {
             "10.0.0.1:443",
         )],
         far: vec![],
+        far_arcs: vec![],
     };
     assert_eq!(
         tooltip_lines(&plan, 0),

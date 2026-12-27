@@ -13,9 +13,14 @@
 //!   draw true great-circle (slerp) arcs from the home marker, projected
 //!   through the orthographic seam and split at the limb — segments hidden by
 //!   the sphere vanish cleanly behind the horizon (never a chord cutting
-//!   across the disc, never a bow bulging past the rim). Endpoint landings
-//!   hidden by the curvature are counted in the `FAR SIDE (hidden by
-//!   curvature)` readout and stay ledger-only.
+//!   across the disc, never a bow bulging past the rim).
+//! - **Wrap-over stubs + near-side-only home (G2):** a far-side destination
+//!   stays out of the near plan — no marker, no label, its rows join the
+//!   `FAR SIDE (hidden by curvature)` readout — but its great circle still
+//!   draws the visible near-side stretch from the home up to the horizon limb
+//!   (`far_arcs`), so rotating the globe reveals arcs wrapping around the
+//!   back of the sphere to the hidden cities. The `HOME` marker itself paints
+//!   only while `HOME` is on the near side — never a ghost at the disc centre.
 //! - **One arc per destination (G1):** rows sharing a destination —
 //!   `(city, cc)` for City DBs, bare `cc` for Country DBs — dedupe into a
 //!   single arc + marker landing directly on the exact coordinates (zero fan
@@ -44,6 +49,10 @@ mod land;
 /// → arcs → markers → home) + the hover layer; [`paint_lens`] owns the frame.
 mod world;
 
+/// G2: the opposite-side-of-sphere pins — the near-side-only HOME marker and
+/// the far destinations' limb wrap-over stubs.
+#[cfg(test)]
+mod far_tests;
 #[cfg(test)]
 mod hover_tests;
 /// T2: the equal-area Fibonacci land surface — band-uniform spacing tests.
@@ -265,7 +274,7 @@ pub struct GlobeArc {
 }
 
 /// The globe arc plan: near-side arcs (one per dedup destination) + the
-/// far-side hidden tally.
+/// far-side hidden tally + the far destinations' wrap-over stubs (G2).
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct GlobeArcPlan {
     /// Near-side arcs (home → destination, great-circle slerp, limb-split).
@@ -273,6 +282,26 @@ pub struct GlobeArcPlan {
     /// Far-side EST rows per country, count-desc (the `FAR SIDE` readout;
     /// G1: the far destinations' aggregated row counts).
     pub far: Vec<(String, usize)>,
+    /// G2: one wrap-over stub per far-side destination — the occluded
+    /// landing's great circle keeps its visible near-side stretch (home →
+    /// horizon limb), so the arc wraps around the back of the sphere instead
+    /// of vanishing at the rim. The landing itself stays marker/label-free.
+    pub far_arcs: Vec<FarArc>,
+}
+
+/// One far-side destination's wrap-over stub (G2): the occluded landing's
+/// great-circle geometry that stays visible on the near side — drawn from the
+/// (near-side) home up to the horizon limb while the landing point itself
+/// stays out of [`GlobeArcPlan::near`] (its rows ride the `FAR SIDE` tally +
+/// the ledger).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct FarArc {
+    /// The occluded destination's landing point (`(lat, lon)` degrees) — the
+    /// great-circle run's far endpoint.
+    pub to: (f32, f32),
+    /// Crisp (`true`) vs dimmed (`false`) ink under the active filter — G1:
+    /// crisp when *any* row in the group matches.
+    pub crisp: bool,
 }
 
 /// Split the EST rows with a resolvable country into near-side arcs and the
@@ -280,8 +309,11 @@ pub struct GlobeArcPlan {
 /// first fold into dedup destination groups ([`map_2d::dest_groups`] — one
 /// `(city, cc)` group landing directly on its exact coordinates, zero fan),
 /// and each group's single landing point decides its side: near → one arc,
-/// far → the group's row count joins the `FAR SIDE` tally. The dim-not-hide
-/// grammar matches the 2D map (crisp when any group row matches).
+/// far → the group's row count joins the `FAR SIDE` tally. G2: a far group
+/// also seeds a wrap-over stub ([`FarArc`]) carrying its landing + crispness,
+/// so the painter can draw the great circle's visible near-side stretch up to
+/// the horizon limb. The dim-not-hide grammar matches the 2D map (crisp when
+/// any group row matches).
 pub fn arc_plan(state: &GlobalNetworkState, ortho: &Ortho) -> GlobeArcPlan {
     let mut plan = GlobeArcPlan::default();
     for g in map_2d::dest_groups(state) {
@@ -296,7 +328,13 @@ pub fn arc_plan(state: &GlobalNetworkState, ortho: &Ortho) -> GlobeArcPlan {
                 proc: g.proc,
                 remote: g.remote,
             }),
-            None => bump_tally(&mut plan.far, g.cc, g.count),
+            None => {
+                bump_tally(&mut plan.far, g.cc, g.count);
+                plan.far_arcs.push(FarArc {
+                    to: (g.lat, g.lon),
+                    crisp: g.crisp,
+                });
+            }
         }
     }
     plan.far.sort_by_key(|c| std::cmp::Reverse(c.1));

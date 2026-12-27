@@ -123,9 +123,10 @@ fn arc_plan_dims_without_hiding() {
     assert_eq!(plan.near.iter().filter(|a| !a.crisp).count(), 3);
 }
 
-/// QW6b: every arc pixel of every near-side arc stays inside the disc across
-/// the whole drag-rotate sweep — the "lines going into space" contract (the
-/// old screen-space bezier bow bulged past the rim on limb-hugging chords).
+/// QW6b: every arc pixel of every near-side arc — and every far destination's
+/// G2 wrap-over stub — stays inside the disc across the whole drag-rotate
+/// sweep, the "lines going into space" contract (the old screen-space bezier
+/// bow bulged past the rim on limb-hugging chords).
 #[test]
 fn great_circle_arcs_never_leave_the_disc() {
     let body = Rect::from_min_size(pos2(0.0, 0.0), vec2(740.0, 500.0));
@@ -149,6 +150,17 @@ fn great_circle_arcs_never_leave_the_disc() {
                             (*p - o.at).length() <= o.radius + 0.5,
                             "arc pixel {p} escapes the disc (yaw {yaw}, pitch {pitch}, {})",
                             arc.cc
+                        );
+                    }
+                    drawn += run.len();
+                }
+            }
+            for fa in &plan.far_arcs {
+                for run in arcs::great_circle_runs(&o, home_geo, fa.to) {
+                    for p in &run {
+                        assert!(
+                            (*p - o.at).length() <= o.radius + 0.5,
+                            "stub pixel {p} escapes the disc (yaw {yaw}, pitch {pitch})"
                         );
                     }
                     drawn += run.len();

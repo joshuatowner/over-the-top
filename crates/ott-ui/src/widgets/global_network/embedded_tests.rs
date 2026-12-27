@@ -9,7 +9,8 @@ use ott_core::{GeoHit, GeoResolver, GeoStatus, MockGeoDb, MockSocketProvider, So
 
 use crate::widgets::{
     global_network::{
-        cc_labels, embedded, resolve_cc_labels, GlobalNetworkState, LensMode, LOCAL, UNRESOLVED,
+        cc_labels, embedded, map_2d, resolve_cc_labels, GlobalNetworkState, LensMode, LOCAL,
+        UNRESOLVED,
     },
     testutil::cursor_icon_at,
 };
@@ -167,6 +168,46 @@ fn refresh_sample_preserves_user_state() {
     assert_eq!(state.filters().state.as_deref(), Some("EST"));
     assert_eq!(state.lens_mode(), LensMode::Globe3D);
     assert_eq!(state.churn_note().as_deref(), Some("60s churn +3 / −1"));
+}
+
+/// QW5b: the embedded lens's wiring keeps every marker and arc pixel inside
+/// its own frame body at the screenshot's compact geometry — the plan
+/// endpoints, the home marker's crosshair budget and the fitted bow all
+/// clear the rect (the painter additionally clips to it).
+#[test]
+fn embedded_lens_geometry_stays_inside_the_frame() {
+    let ctx = layout_ctx();
+    let rect = Rect::from_min_size(Pos2::ZERO, egui::vec2(640.0, 260.0));
+    let layout = embedded::embedded_layout(&ctx, rect, &mock());
+    let body = layout.body;
+    let proj = map_2d::Projection::new(body);
+    let plan = map_2d::arc_plan(&mock(), proj);
+    assert!(!plan.is_empty(), "the mock sheet plots arcs");
+    let home = map_2d::contained(
+        proj.project(map_2d::HOME_LON, map_2d::HOME_LAT)
+            .expect("home in crop"),
+        body,
+        map_2d::HOME_PAD,
+    );
+    assert!(
+        body.shrink(11.5).contains(home),
+        "home ticks inside the frame"
+    );
+    for arc in &plan {
+        assert!(
+            body.shrink(4.0).contains(arc.at),
+            "{} marker escapes the lens body",
+            arc.cc
+        );
+        let (c0, c1) = map_2d::bow_controls_fit(home, arc.at, body);
+        for q in map_2d::bezier_points(home, c0, c1, arc.at) {
+            assert!(
+                body.shrink(1.0).contains(q),
+                "{} arc escapes the lens body at {q}",
+                arc.cc
+            );
+        }
+    }
 }
 
 /// GN6 test seam: the two-pass click frame over [`embedded::paint_embedded`]

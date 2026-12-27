@@ -7,7 +7,7 @@ use eframe::egui;
 use egui_kittest::Harness;
 use ott_core::mock_provider::PRESEED_SAMPLES;
 
-use super::PreviewApp;
+use super::{hub, PreviewApp};
 
 /// GN3/GN4 target: the 2D-map sheet over the §6 mock — one deterministic
 /// frame (the r2 `global_net_2d_map_1280x760.png` geometry).
@@ -96,6 +96,26 @@ pub(super) fn paint_global_net_with(
 /// GN3 target: deterministic mock data — one frame, ready.
 pub(super) fn run_global_net(harness: &mut Harness<'_, PreviewApp>) {
     harness.step();
+}
+
+/// QW5b target: the standalone compact mini lens at the screenshot's
+/// 640×260 geometry over the 66-row busy host — the fan-out stress case the
+/// containment fix pins (endpoint rings + arc sweeps stay inside the frame).
+pub(super) fn build_global_net_embedded(cc: &mut eframe::CreationContext<'_>) -> PreviewApp {
+    ott_ui::theme::install(cc);
+    let mock = ott_ui::widgets::global_network::GlobalNetworkState::mock();
+    PreviewApp::GlobalNetMini(Box::new(hub::sixty_six_rows(&mock)))
+}
+
+/// The mini over a BG canvas at its own rect (the production dashboard
+/// seats it in the bottom band; the target isolates it for the crop).
+pub(super) fn paint_global_net_mini(
+    ui: &mut egui::Ui,
+    state: &ott_ui::widgets::global_network::GlobalNetworkState,
+) {
+    let screen = ui.max_rect();
+    ui.painter().rect_filled(screen, 0.0, ott_ui::theme::BG);
+    ott_ui::widgets::global_network::embedded::paint_embedded(ui, screen, state);
 }
 
 /// GN6 target: the production dashboard with the embedded Global Network

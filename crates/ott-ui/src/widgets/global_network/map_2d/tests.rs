@@ -5,8 +5,8 @@
 use eframe::egui::{pos2, vec2, Rect};
 
 use super::{
-    arc_plan, bezier_points, bow_controls, centroid, est_tally, mask, Projection, HOME_LAT,
-    HOME_LON, LAT_BOT, LAT_TOP,
+    arc_plan, bezier_points, bow_controls, bow_controls_fit, centroid, contained, est_tally,
+    jitter, mask, Projection, ARC_PAD, HOME_LAT, HOME_LON, HOME_PAD, LAT_BOT, LAT_TOP, MARKER_PAD,
 };
 use crate::widgets::global_network::{GlobalNetworkState, LOCAL, UNRESOLVED};
 
@@ -173,6 +173,81 @@ fn bow_and_tessellation_seams() {
     );
     assert_eq!(pts.first(), Some(&pos2(1.0, 2.0)));
     assert_eq!(pts.last(), Some(&pos2(7.0, 6.0)));
+}
+
+/// QW5b containment contract: extreme high-latitude (CA/GB/IE/NL/DE) and
+/// cross-ocean (AU/SG/BR) endpoints keep every marker and arc pixel inside
+/// the lens body — at the full sheet's geometry, the screenshot's compact
+/// mini (593×203), a starved compact rect and a degenerate 60×60 body alike.
+#[test]
+fn arcs_and_markers_stay_inside_the_lens_body() {
+    let bodies = [
+        Rect::from_min_size(pos2(0.0, 0.0), vec2(1276.0, 672.0)),
+        Rect::from_min_size(pos2(22.0, 47.0), vec2(593.0, 203.0)),
+        Rect::from_min_size(pos2(0.0, 0.0), vec2(240.0, 120.0)),
+        Rect::from_min_size(pos2(0.0, 0.0), vec2(60.0, 60.0)),
+    ];
+    let all_cc = [
+        "US", "CA", "BR", "GB", "FR", "DE", "NL", "IE", "SG", "JP", "KR", "CN", "IN", "AU",
+    ];
+    for body in bodies {
+        let p = Projection::new(body);
+        let home = contained(
+            p.project(HOME_LON, HOME_LAT)
+                .expect("home sits in the crop"),
+            body,
+            HOME_PAD,
+        );
+        // The crosshair ticks reach 11px + stroke: the contained centre
+        // keeps them all inside the frame.
+        assert!(
+            body.shrink(11.5).contains(home),
+            "home {home} escapes the crosshair budget in {body}"
+        );
+        for cc in all_cc {
+            let (lat, lon) = centroid(cc).expect("table entry");
+            let Some(base) = p.project(lon, lat) else {
+                continue;
+            };
+            for ordinal in 1..=14 {
+                let at = jitter(base, ordinal, body);
+                assert!(
+                    body.shrink(MARKER_PAD - 1.0).contains(at),
+                    "{cc} #{ordinal} marker {at} escapes {body}"
+                );
+                let (c0, c1) = bow_controls_fit(home, at, body);
+                let pts = bezier_points(home, c0, c1, at);
+                assert!(
+                    pts.iter().all(|q| body.shrink(1.0).contains(*q)),
+                    "{cc} #{ordinal} arc escapes {body}"
+                );
+            }
+        }
+    }
+}
+
+/// The bow-fit seam is lossless when the sweep fits (the full sheet keeps
+/// its exact r2 arcs) and pulls the controls back inside a starved body
+/// otherwise (QW5b: the ideal sweep left the top edge there).
+#[test]
+fn bow_fit_is_lossless_when_it_fits_and_tightens_otherwise() {
+    let roomy = Rect::from_min_size(pos2(0.0, 0.0), vec2(720.0, 400.0));
+    let (p0, p1) = (pos2(212.0, 110.0), pos2(314.0, 83.0));
+    let ideal = bow_controls(p0, p1);
+    let fitted = bow_controls_fit(p0, p1, roomy);
+    assert!(
+        (ideal.0.x - fitted.0.x).abs() < 0.001
+            && (ideal.0.y - fitted.0.y).abs() < 0.001
+            && (ideal.1.x - fitted.1.x).abs() < 0.001
+            && (ideal.1.y - fitted.1.y).abs() < 0.001,
+        "a roomy body keeps the ideal bow byte-identical: {ideal:?} vs {fitted:?}"
+    );
+    let tight = Rect::from_min_size(pos2(0.0, 0.0), vec2(120.0, 40.0));
+    let (t0, t1) = bow_controls_fit(pos2(35.0, 11.0), pos2(100.0, 7.0), tight);
+    assert!(
+        tight.shrink(ARC_PAD).contains(t0) && tight.shrink(ARC_PAD).contains(t1),
+        "the starved body pulls the sweep back inside: c0 {t0}, c1 {t1}"
+    );
 }
 
 /// Centroids resolve the r2 story's countries and degrade honestly on an

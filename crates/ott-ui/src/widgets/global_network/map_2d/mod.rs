@@ -22,8 +22,15 @@
 //! at the r2 design home (40.7°N 74°W): v1 has no home geolocation (LOCAL
 //! rows reveal nothing), so the constant is the documented design default.
 
+mod arcs;
 pub(crate) mod bands;
 pub mod mask;
+
+pub(crate) use arcs::jitter;
+pub use arcs::{
+    bezier_points, bow_controls, bow_controls_fit, contained, ARC_PAD, BEZIER_STEPS, BOW_FRAC,
+    BOW_MAX, BOW_MIN, FAN_REF_DIM, FAN_SCALE_MIN, HOME_PAD, MARKER_PAD,
+};
 
 #[cfg(test)]
 mod tests;
@@ -61,13 +68,6 @@ pub const CHIP_PAD_X: f32 = 8.0;
 pub const CHIP_GAP: f32 = 8.0;
 /// Gap between adjacent tally chips.
 pub const CHIP_STEP: f32 = 8.0;
-/// Arc bow fraction of the home→target distance (clamped below).
-pub const BOW_FRAC: f32 = 0.2;
-/// Arc bow clamp (px).
-pub const BOW_MIN: f32 = 10.0;
-pub const BOW_MAX: f32 = 80.0;
-/// Bezier tessellation segment count.
-pub const BEZIER_STEPS: usize = 24;
 /// Tally caption (r2 verbatim).
 pub const REMOTE_COUNTRIES: &str = "REMOTE COUNTRIES";
 
@@ -170,24 +170,11 @@ pub fn arc_plan(state: &GlobalNetworkState, proj: Projection) -> Vec<ArcPlan> {
         let crisp = !state.filters().is_active() || state.filters().matches(row);
         out.push(ArcPlan {
             cc: row.cc.clone(),
-            at: jitter(base, ordinal),
+            at: jitter(base, ordinal, proj.body),
             crisp,
         });
     }
     out
-}
-
-/// Same-country fan-out: the first row sits on the centroid; later rows walk
-/// a deterministic spiral ring (no random, no per-frame flicker). The ring
-/// radius stays clear of the 6px marker diameter + cc label so the r2 sheet's
-/// dense clusters (US ×3 beside home, JP ×2) never collide (GN7).
-fn jitter(base: Pos2, ordinal: usize) -> Pos2 {
-    if ordinal <= 1 {
-        return base;
-    }
-    let k = ordinal as f32;
-    let angle = k * 2.4;
-    base + Vec2::new(angle.cos(), angle.sin()) * (6.0 + 4.5 * k)
 }
 
 /// PA5 GN-1 cluster spread: the label anchor slots tried in order from the
@@ -246,37 +233,6 @@ pub fn place_cc_label(
 /// The marker exclusion box: ring + fill footprint a cc label must clear.
 pub fn marker_box(at: Pos2) -> Rect {
     Rect::from_center_size(at, Vec2::splat(9.0))
-}
-
-/// Cubic-bezier control points for a home→target arc, bowing away from the
-/// chord on the upper side (the r2 arcs' great-circle-like sweep; a target
-/// straight down bows east). Pure seam for the painter + the tests.
-pub fn bow_controls(p0: Pos2, p1: Pos2) -> (Pos2, Pos2) {
-    let d = p1 - p0;
-    let dist = d.length().max(1.0);
-    let mut perp = Vec2::new(-d.y, d.x) / dist;
-    let alt = -perp;
-    if alt.y < perp.y || (alt.y == perp.y && alt.x > perp.x) {
-        perp = alt;
-    }
-    let off = perp * (dist * BOW_FRAC).clamp(BOW_MIN, BOW_MAX);
-    (p0 + d / 3.0 + off, p0 + d * (2.0 / 3.0) + off)
-}
-
-/// Tessellate a cubic bezier into a polyline (the `PathShape::line` house
-/// idiom; `BEZIER_STEPS` segments).
-pub fn bezier_points(p0: Pos2, c0: Pos2, c1: Pos2, p1: Pos2) -> Vec<Pos2> {
-    (0..=BEZIER_STEPS)
-        .map(|i| {
-            let t = i as f32 / BEZIER_STEPS as f32;
-            let u = 1.0 - t;
-            let v = p0.to_vec2() * (u * u * u)
-                + c0.to_vec2() * (3.0 * u * u * t)
-                + c1.to_vec2() * (3.0 * u * t * t)
-                + p1.to_vec2() * (t * t * t);
-            Pos2::new(v.x, v.y)
-        })
-        .collect()
 }
 
 /// The EST-only country tally (the r2 `REMOTE COUNTRIES` chips): count-desc
@@ -355,8 +311,13 @@ pub fn paint_lens(
 /// The world body: faint graticule → dot-matrix continents → bezier arcs →
 /// ringed markers → the home marker on top.
 fn paint_world(ui: &mut egui::Ui, proj: &Projection, state: &GlobalNetworkState) {
-    let painter = ui.painter();
-    paint_graticule(painter, proj);
+    // Owned clone: the world painter carries the clip and outlives the
+    // `&mut ui` hand-off to `place_cc_label` (the ui reference would not).
+    let mut painter = ui.painter().clone();
+    // QW5b belt-and-braces: every world primitive clips to the lens body,
+    // so even a sub-pixel dot graze at the frame cannot paint outside it.
+    painter.set_clip_rect(proj.body);
+    paint_graticule(&painter, proj);
     // Square dot pitch: the row count is derived from the column pitch so
     // the matrix keeps the r2 pattern's uniform ~7px rhythm (the 3° mask
     // rows resample onto the finer latitude band).
@@ -375,11 +336,14 @@ fn paint_world(ui: &mut egui::Ui, proj: &Projection, state: &GlobalNetworkState)
         }
     }
     let plan = arc_plan(state, *proj);
-    let home = proj
-        .project(HOME_LON, HOME_LAT)
-        .unwrap_or_else(|| proj.body.center());
+    let home = contained(
+        proj.project(HOME_LON, HOME_LAT)
+            .unwrap_or_else(|| proj.body.center()),
+        proj.body,
+        HOME_PAD,
+    );
     for arc in &plan {
-        let (c0, c1) = bow_controls(home, arc.at);
+        let (c0, c1) = bow_controls_fit(home, arc.at, proj.body);
         let ink = if arc.crisp {
             theme::PRIMARY
         } else {
@@ -413,18 +377,15 @@ fn paint_world(ui: &mut egui::Ui, proj: &Projection, state: &GlobalNetworkState)
         } else {
             theme::INK_DIM
         };
-        {
-            let painter = ui.painter();
-            painter.circle_stroke(arc.at, 3.0, Stroke::new(1.0, ink));
-            painter.circle_filled(arc.at, 1.2, ink);
-        }
+        painter.circle_stroke(arc.at, 3.0, Stroke::new(1.0, ink));
+        painter.circle_filled(arc.at, 1.2, ink);
         if !labelled.contains(&arc.cc.as_str())
             && place_cc_label(ui, proj.body, arc.at, &arc.cc, ink, &mut placed)
         {
             labelled.push(&arc.cc);
         }
     }
-    paint_home_marker(ui.painter(), ui.ctx(), home, state.host());
+    paint_home_marker(&painter, ui.ctx(), home, state.host(), proj.body);
 }
 
 /// The faint graticule: meridians every 30°, parallels every 20°; the
@@ -455,7 +416,13 @@ fn paint_graticule(painter: &egui::Painter, proj: &Projection) {
 /// The home marker: ringed dot + crosshair ticks + the `HOME · <host>`
 /// caption (the r2 home grammar; never dimmed — it is the arc origin). The
 /// globe lens carries its own below-marker caption variant (GN5).
-fn paint_home_marker(painter: &egui::Painter, ctx: &egui::Context, at: Pos2, host: &str) {
+fn paint_home_marker(
+    painter: &egui::Painter,
+    ctx: &egui::Context,
+    at: Pos2,
+    host: &str,
+    body: Rect,
+) {
     painter.circle_stroke(at, 5.0, Stroke::new(1.2, theme::PRIMARY));
     painter.circle_filled(at, 1.5, theme::PRIMARY);
     for dir in [
@@ -470,6 +437,17 @@ fn paint_home_marker(painter: &egui::Painter, ctx: &egui::Context, at: Pos2, hos
         );
     }
     let caption = format!("HOME · {host}");
+    let cap_w = processes::measure(ctx, theme::exo(theme::MICRO_SIZE), &caption);
+    let cap_box = Rect::from_min_size(
+        Pos2::new(at.x - 9.0 - cap_w, at.y + 21.0),
+        Vec2::new(cap_w, 10.0),
+    );
+    // QW5b: the caption band only lands when it clears the frame with the
+    // label grammar's 2px margin — a starved body degrades to the ringed
+    // marker alone (the ledger carries the host story).
+    if !body.shrink(2.0).contains_rect(cap_box) {
+        return;
+    }
     label_node(ctx, &caption);
     // Below the fan-out ring (the r2 home grammar): at the old +12px offset
     // the caption band cut straight through the US ×3 jitter cluster beside

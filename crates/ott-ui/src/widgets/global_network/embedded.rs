@@ -196,9 +196,15 @@ pub fn paint_embedded(ui: &mut egui::Ui, rect: Rect, state: &GlobalNetworkState)
     match state.geo() {
         GeoStatus::Loaded { .. } => {
             let proj = map_2d::Projection::new(layout.body);
-            paint_dot_matrix(painter, &proj);
-            paint_arc_preview(painter, &proj, state);
-            paint_home_dot(painter, &proj);
+            // QW5b belt-and-braces: the lens content clips to the frame body
+            // (the frame stroke itself stays unclipped so its hairline rides
+            // the rect edge centred). Owned clone: the ui reference would not
+            // survive the borrow below.
+            let mut lens = ui.painter().clone();
+            lens.set_clip_rect(proj.body);
+            paint_dot_matrix(&lens, &proj);
+            paint_arc_preview(&lens, &proj, state);
+            paint_home_dot(&lens, &proj);
         }
         _ => {
             label_node(&ctx, GEO_NOTE);
@@ -278,11 +284,14 @@ fn paint_arc_preview(
     state: &GlobalNetworkState,
 ) {
     let plan = map_2d::arc_plan(state, *proj);
-    let home = proj
-        .project(map_2d::HOME_LON, map_2d::HOME_LAT)
-        .unwrap_or_else(|| proj.body.center());
+    let home = map_2d::contained(
+        proj.project(map_2d::HOME_LON, map_2d::HOME_LAT)
+            .unwrap_or_else(|| proj.body.center()),
+        proj.body,
+        map_2d::HOME_PAD,
+    );
     for arc in &plan {
-        let (c0, c1) = map_2d::bow_controls(home, arc.at);
+        let (c0, c1) = map_2d::bow_controls_fit(home, arc.at, proj.body);
         let ink = if arc.crisp {
             theme::PRIMARY
         } else {
@@ -300,9 +309,12 @@ fn paint_arc_preview(
 /// The home marker at the compact scale: the ringed dot only (the full
 /// lens's crosshair ticks + caption belong to the 1280px sheet).
 fn paint_home_dot(painter: &egui::Painter, proj: &map_2d::Projection) {
-    let home = proj
-        .project(map_2d::HOME_LON, map_2d::HOME_LAT)
-        .unwrap_or_else(|| proj.body.center());
+    let home = map_2d::contained(
+        proj.project(map_2d::HOME_LON, map_2d::HOME_LAT)
+            .unwrap_or_else(|| proj.body.center()),
+        proj.body,
+        map_2d::HOME_PAD,
+    );
     painter.circle_stroke(home, 5.0, Stroke::new(1.2, theme::PRIMARY));
     painter.circle_filled(home, 1.5, theme::PRIMARY);
 }

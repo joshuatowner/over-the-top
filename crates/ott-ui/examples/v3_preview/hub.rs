@@ -138,7 +138,7 @@ fn band_fixture(state: &GlobalNetworkState) -> BandData {
 /// prove the rows stop strictly above them. Synthetic rows clone the mock's
 /// shape with fresh ports; the geo labels re-resolve through the mock DB
 /// (unknown IPs degrade to `—`, the honest miss).
-fn sixty_six_rows(base: &GlobalNetworkState) -> GlobalNetworkState {
+pub(super) fn sixty_six_rows(base: &GlobalNetworkState) -> GlobalNetworkState {
     let seed: Vec<ott_core::SocketRow> = base.rows().iter().map(|r| r.row.clone()).collect();
     let mut rows = seed.clone();
     while rows.len() < 66 {

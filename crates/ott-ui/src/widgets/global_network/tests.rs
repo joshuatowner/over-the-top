@@ -282,6 +282,61 @@ fn seg_cells_set_the_facets() {
     );
 }
 
+/// QW4a: the header meta never crosses the right-anchored chip row — the
+/// full meta fits verbatim at 1280, narrower bands ellipsis-fit, and a band
+/// too narrow for the ellipsis drops the meta entirely (title + chips always
+/// survive).
+#[test]
+fn header_fit_meta_never_overlaps_chips() {
+    let ctx = layout_ctx();
+    let state = mock();
+    let meta_w = |text: &str| {
+        crate::widgets::processes::measure(&ctx, crate::theme::exo(crate::theme::LABEL_SIZE), text)
+    };
+    for width in [1280.0, 1000.0, 800.0, 600.0, 400.0, 200.0] {
+        let band = Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(width, 40.0));
+        let fit = super::tokens::header_fit(&ctx, band, &state);
+        if let Some(meta) = &fit.meta {
+            assert!(
+                fit.meta_x + meta_w(meta) <= fit.chips_left + 0.5,
+                "width {width}: meta {meta:?} crosses the chips at x {}",
+                fit.chips_left,
+            );
+        }
+    }
+    // 1280: the full meta fits verbatim (no truncation at the r2 geometry).
+    let wide = Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(1280.0, 40.0));
+    let fit = super::tokens::header_fit(&ctx, wide, &state);
+    assert_eq!(fit.meta.as_deref(), Some(state.header_meta().as_str()));
+    // Mid width: the truncation path kicks in (ellipsis, strict prefix).
+    let mid = Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(800.0, 40.0));
+    let fit = super::tokens::header_fit(&ctx, mid, &state);
+    let shown = fit.meta.expect("meta survives at 800");
+    assert!(shown.ends_with('…'));
+    assert!(shown.len() < state.header_meta().len());
+    assert!(state.header_meta().starts_with(shown.trim_end_matches('…')));
+    // Tiny band: the meta drops entirely (never a clipped run).
+    let tiny = Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(200.0, 40.0));
+    assert!(super::tokens::header_fit(&ctx, tiny, &state).meta.is_none());
+}
+
+/// QW4a: `fit_meta` is char-boundary safe and degrades to `None` when even
+/// the bare ellipsis does not fit.
+#[test]
+fn fit_meta_truncates_at_char_boundaries() {
+    let ctx = layout_ctx();
+    let full = "abc déf ghï · socket-table layer";
+    assert_eq!(
+        super::tokens::fit_meta(&ctx, full, 10_000.0).as_deref(),
+        Some(full)
+    );
+    let tight = super::tokens::fit_meta(&ctx, full, 24.0).expect("truncation fits");
+    assert!(tight.ends_with('…'));
+    assert!(tight.len() < full.len());
+    assert!(full.starts_with(&tight[..tight.len() - "…".len()]));
+    assert!(super::tokens::fit_meta(&ctx, full, 2.0).is_none());
+}
+
 /// The `[2D MAP │ 3D GLOBE]` toggle switches the shared lens mode (GN5) and
 /// carries the pointing-hand cursor on hover.
 #[test]

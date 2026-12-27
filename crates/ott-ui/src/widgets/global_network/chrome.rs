@@ -14,13 +14,12 @@ use crate::{
     widgets::{
         detail_shell::{
             chip_rect, header_band_above, header_slots, paint_annunciator_chip, segmented_toggle,
-            ChipTone,
         },
         processes,
     },
 };
 
-use super::{label_node, GlobalNetworkState, LensMode, TITLE};
+use super::{label_node, GlobalNetworkState, LensMode};
 
 /// Toolbar band height (process pills + churn note).
 pub const TOOLBAR_H: f32 = 36.0;
@@ -210,47 +209,33 @@ fn active_index(labels: &[String], label: &str) -> usize {
 /// Header-band extras: the meta line right of the shell title and the
 /// `PARTIAL-OWNERSHIP` / `GEO LOADED` chips right-anchored in the actions
 /// slot (the shell owns title/✕/`Esc`; the widgets own their own chrome).
+/// QW4a: the meta run ellipsis-fits into the room left of the chip row
+/// ([`super::tokens::header_fit`]) so the two never overlap when the band
+/// narrows.
 pub fn paint_header_band(ui: &mut egui::Ui, content: Rect, state: &GlobalNetworkState) {
-    let band = header_band_above(content);
-    let slots = header_slots(band, 0.0);
+    let slots = header_slots(header_band_above(content), 0.0);
     let ctx = ui.ctx();
-    let title_font = theme::exo_bold(theme::TITLE_SIZE);
-    let title_w = processes::measure(ctx, title_font, TITLE);
-    let meta = state.header_meta();
-    label_node(ctx, &meta);
-    ui.painter().text(
-        Pos2::new(content.min.x + title_w + 12.0, slots.cy),
-        Align2::LEFT_CENTER,
-        &meta,
-        theme::exo(theme::LABEL_SIZE),
-        theme::INK_SUB,
-    );
-    // Chips right-anchored, GEO chip rightmost (r2 header grammar).
-    let mut chips: Vec<(&str, ChipTone)> = Vec::new();
-    if state.coverage() != ott_core::OwnerCoverage::Full {
-        chips.push(("PARTIAL-OWNERSHIP", ChipTone::Quiet));
-    }
-    chips.push(match state.geo() {
-        ott_core::GeoStatus::Loaded { .. } => ("GEO LOADED", ChipTone::Live),
-        _ => ("GEO-OFFLINE", ChipTone::Quiet),
-    });
-    let mut x = slots.actions.max.x;
-    for (label, tone) in chips.into_iter().rev() {
-        let rect = chip_rect(
-            ctx,
-            Pos2::new(x - chip_w(ctx, label), slots.cy - 9.0),
-            label,
-            false,
+    let fit = super::tokens::header_fit(ctx, content, state);
+    if let Some(meta) = &fit.meta {
+        label_node(ctx, meta);
+        ui.painter().text(
+            Pos2::new(fit.meta_x, slots.cy),
+            Align2::LEFT_CENTER,
+            meta,
+            theme::exo(theme::LABEL_SIZE),
+            theme::INK_SUB,
         );
+    }
+    // Chips laid left-to-right from the shared bound (r2 grammar:
+    // PARTIAL-OWNERSHIP, then GEO rightmost) — `chips_left` is the same
+    // bound the meta run fits against, so painter and fit agree exactly.
+    let mut x = fit.chips_left;
+    for (label, tone) in super::tokens::header_chips(state) {
+        let rect = chip_rect(ctx, Pos2::new(x, slots.cy - 9.0), label, false);
         paint_annunciator_chip(ui.painter(), rect, label, tone, false);
         label_node(ctx, label);
-        x = rect.min.x - PILL_GAP;
+        x = rect.max.x + PILL_GAP;
     }
-}
-
-/// Chip width for a label (measure-then-paint shared seam).
-fn chip_w(ctx: &egui::Context, label: &str) -> f32 {
-    chip_rect(ctx, Pos2::ZERO, label, false).width()
 }
 
 /// The filter toolbar: the `[2D MAP │ 3D GLOBE]` lens toggle (GN5) +

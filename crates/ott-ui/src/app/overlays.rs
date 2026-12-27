@@ -407,11 +407,14 @@ impl OverTheTopApp {
             self.overlays.global_net_open = false;
             return;
         }
-        let meta = self.global_net.header_meta();
+        // QW4a: the shell's right meta slot stays empty — the widget paints
+        // its own meta line beside the title and the annunciator chips in
+        // the actions slot; a shell-side copy duplicated the run straight
+        // into the chips / `ESC` cluster.
         let spec = widgets::detail_shell::ShellSpec {
             mode: self.config.detail_window_mode,
             title: widgets::global_network::TITLE,
-            meta: &meta,
+            meta: "",
             panel_size: egui::Vec2::new(1280.0, 760.0),
         };
         // PA10: the install view drives the GEO-OFFLINE empty state; the

@@ -186,13 +186,15 @@ impl OverTheTopApp {
 
     /// GN6: commit one fresh socket-table sample into the shared surface
     /// state — the churn tracker diffs consecutive samples (the `60s churn`
-    /// note), the geo hits map to the r2 CC labels, and the user-owned state
-    /// (filters, lens mode, globe view, identity) survives the swap.
+    /// note), the geo hits map to the r2 geo labels (T6b: city/coords ride
+    /// along), and the user-owned state (filters, lens mode, globe view,
+    /// identity) survives the swap.
     /// `pub(super)`: the PA10 geo hot-reload re-samples through it.
     pub(super) fn commit_socket_table(&mut self, table: ott_core::SocketTable) {
         let diff = self.socket_churn.observe(&table.rows);
-        let cc = widgets::global_network::cc_labels(&table.hits);
-        self.global_net.refresh_sample(table.rows, table.geo, cc);
+        let labels = widgets::global_network::geo_labels(&table.hits);
+        self.global_net
+            .refresh_sample(table.rows, table.geo, labels);
         self.global_net
             .set_churn(diff.added.len(), diff.closed.len());
     }
@@ -257,8 +259,9 @@ impl OverTheTopApp {
             {
                 let table = provider.sample_socket_table();
                 let diff = self.socket_churn.observe(&table.rows);
-                let cc = widgets::global_network::cc_labels(&table.hits);
-                self.global_net.refresh_sample(table.rows, table.geo, cc);
+                let labels = widgets::global_network::geo_labels(&table.hits);
+                self.global_net
+                    .refresh_sample(table.rows, table.geo, labels);
                 self.global_net
                     .set_churn(diff.added.len(), diff.closed.len());
             }

@@ -12,6 +12,12 @@
 //! the same linear-scan grammar — the standard 11 rows answer
 //! identically through delegation, and the §6 country contract in
 //! `ott-core` stays untouched (the fixture is example-local).
+//!
+//! T6b: [`city_showcase_state`] resolves the same table over a **City DB**
+//! fixture ([`CityShowcaseGeo`], `db_kind = City`) — every endpoint carries
+//! its real city center, so both lenses plot exact coordinates, the
+//! tooltips/ledger carry `city, cc` and the lens meta reads
+//! `city coordinates`. The Country-DB §6 story stays byte-identical.
 
 use std::net::{IpAddr, Ipv4Addr};
 
@@ -20,7 +26,7 @@ use ott_core::{
     SocketRow, SocketState,
 };
 
-use ott_ui::widgets::global_network::{resolve_cc_labels, GlobalNetworkState};
+use ott_ui::widgets::global_network::{resolve_geo_labels, GlobalNetworkState};
 
 /// The mock home address + josh's uid (the §6 contract rows).
 const HOME: Ipv4Addr = Ipv4Addr::new(192, 168, 1, 42);
@@ -127,6 +133,83 @@ pub(super) fn showcase_state() -> GlobalNetworkState {
     rows.extend(git_rows());
     let mut resolver = GeoResolver::with_backend(Box::new(ShowcaseGeo));
     let geo = resolver.status().clone();
-    let cc = resolve_cc_labels(&rows, &mut resolver);
-    GlobalNetworkState::build("ott-hud", "josh", rows, geo, cc)
+    let labels = resolve_geo_labels(&rows, &mut resolver);
+    GlobalNetworkState::build("ott-hud", "josh", rows, geo, labels)
+}
+
+// ── T6b: the City-DB verification fixture ───────────────────────────────────
+
+/// The showcase table's endpoint→(cc, city, lat, lon) table: real city
+/// centers for every standard + showcase endpoint (deterministic fixture
+/// data — the same §6 IP story, now City-DB rich).
+const CITY_TABLE: [([u8; 4], &str, &str, f32, f32); 19] = [
+    // discord — the US · DE · JP · SG story.
+    ([162, 159, 130, 233], "US", "Ashburn", 39.04, -77.49),
+    ([158, 175, 128, 96], "DE", "Frankfurt", 50.11, 8.68),
+    ([141, 193, 213, 21], "JP", "Tokyo", 35.68, 139.69),
+    ([139, 180, 14, 8], "SG", "Singapore", 1.35, 103.82),
+    // firefox — US · BR · GB · FR (+ the 151.101.2.69 TIME_WAIT twin).
+    ([151, 101, 65, 69], "US", "Mountain View", 37.39, -122.08),
+    ([189, 7, 194, 23], "BR", "São Paulo", -23.55, -46.63),
+    ([51, 140, 109, 22], "GB", "London", 51.51, -0.13),
+    ([35, 180, 44, 12], "FR", "Paris", 48.86, 2.35),
+    ([151, 101, 2, 69], "US", "Dallas", 32.78, -96.8),
+    // node — US · JP.
+    ([104, 18, 32, 7], "US", "Seattle", 47.61, -122.33),
+    ([133, 11, 104, 22], "JP", "Osaka", 34.69, 135.5),
+    // steam — the Toronto endpoints + the Sydney edge.
+    ([159, 89, 12, 18], "CA", "Toronto", 43.65, -79.38),
+    ([159, 89, 12, 19], "CA", "Toronto", 43.65, -79.38),
+    ([13, 70, 132, 22], "AU", "Sydney", -33.87, 151.21),
+    // element — the high-latitude EU homeservers.
+    ([94, 134, 72, 12], "NL", "Amsterdam", 52.37, 4.9),
+    ([52, 30, 200, 100], "IE", "Dublin", 53.35, -6.26),
+    // git — the KR / CN / IN mirrors.
+    ([121, 53, 240, 18], "KR", "Seoul", 37.57, 126.98),
+    ([117, 18, 232, 48], "CN", "Shanghai", 31.23, 121.47),
+    ([103, 115, 84, 24], "IN", "Mumbai", 19.08, 72.88),
+];
+
+/// T6b: the City-DB geo backend — every tabled endpoint answers with its
+/// city + coordinates (`db_kind = City`); anything else delegates to the
+/// standard country mock (LOCAL short-circuits and honest misses stay in
+/// the resolver, exactly as the real path renders them).
+struct CityShowcaseGeo;
+
+impl GeoDb for CityShowcaseGeo {
+    fn lookup(&self, ip: IpAddr) -> Option<GeoHit> {
+        if let IpAddr::V4(v4) = ip {
+            if let Some((_, cc, city, lat, lon)) = CITY_TABLE
+                .iter()
+                .find(|(o, _, _, _, _)| Ipv4Addr::from(*o) == v4)
+            {
+                return Some(GeoHit {
+                    cc: Some((*cc).to_owned()),
+                    city: Some((*city).to_owned()),
+                    lat: Some(*lat),
+                    lon: Some(*lon),
+                    local: false,
+                });
+            }
+        }
+        MockGeoDb::standard().lookup(ip)
+    }
+
+    fn db_kind(&self) -> GeoDbKind {
+        GeoDbKind::City
+    }
+}
+
+/// T6b verification state: the QW5e showcase table resolved over the City
+/// DB — exact city coordinates plot on both lenses, the tooltips + ledger
+/// carry `city, cc` and the lens meta reads `city coordinates`.
+pub(super) fn city_showcase_state() -> GlobalNetworkState {
+    let mut rows = MockSocketProvider::standard().sample_sockets();
+    rows.extend(steam_rows());
+    rows.extend(element_rows());
+    rows.extend(git_rows());
+    let mut resolver = GeoResolver::with_backend(Box::new(CityShowcaseGeo));
+    let geo = resolver.status().clone();
+    let labels = resolve_geo_labels(&rows, &mut resolver);
+    GlobalNetworkState::build("ott-hud", "josh", rows, geo, labels)
 }

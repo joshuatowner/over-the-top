@@ -16,18 +16,44 @@ use crate::{
     },
 };
 
-/// GN6: map a sampled socket table's geo hits to the r2 CC-column labels —
-/// LOCAL short-circuit → [`LOCAL`], DB hit → its `cc`, honest empty hit →
-/// [`UNRESOLVED`] (E15 §3.4 per-field degrade). Parallel to the sample's
-/// rows, the [`resolve_cc_labels`](super::resolve_cc_labels) contract over
-/// hits instead of a live resolver.
-pub fn cc_labels(hits: &[GeoHit]) -> Vec<String> {
+/// The per-row geo label (T6b): the r2 CC-column token plus the City DB's
+/// city + coordinates. A Country DB (or a miss / LOCAL short-circuit) fills
+/// `cc` only — `city`/`lat`/`lon` stay `None` and the map lenses fall back
+/// to the country centroid (the E15 §3.4 per-field degrade).
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct GeoLabel {
+    /// The r2 CC-column token (`US`, [`LOCAL`](super::LOCAL) or
+    /// [`UNRESOLVED`](super::UNRESOLVED)).
+    pub cc: String,
+    /// City name (English), City DBs only.
+    pub city: Option<String>,
+    /// Approximate latitude (City DBs only).
+    pub lat: Option<f32>,
+    /// Approximate longitude (City DBs only).
+    pub lon: Option<f32>,
+}
+
+/// GN6/T6b: map a sampled socket table's geo hits to the r2 geo labels —
+/// LOCAL short-circuit → [`LOCAL`], DB hit → its `cc` + (City DBs) the
+/// city/coords, honest empty hit → [`UNRESOLVED`] (E15 §3.4 per-field
+/// degrade). Parallel to the sample's rows, the
+/// [`resolve_geo_labels`](super::resolve_geo_labels) contract over hits
+/// instead of a live resolver.
+pub fn geo_labels(hits: &[GeoHit]) -> Vec<GeoLabel> {
     hits.iter()
         .map(|hit| {
             if hit.local {
-                LOCAL.to_owned()
+                GeoLabel {
+                    cc: LOCAL.to_owned(),
+                    ..GeoLabel::default()
+                }
             } else {
-                hit.cc.clone().unwrap_or_else(|| UNRESOLVED.to_owned())
+                GeoLabel {
+                    cc: hit.cc.clone().unwrap_or_else(|| UNRESOLVED.to_owned()),
+                    city: hit.city.clone(),
+                    lat: hit.lat,
+                    lon: hit.lon,
+                }
             }
         })
         .collect()
@@ -59,17 +85,29 @@ pub(super) fn state_rank(state: SocketState) -> u8 {
 
 /// Resolve the per-row geo labels over `resolver` (the GN6 sampler seam):
 /// `None` remote → [`UNRESOLVED`]; LOCAL short-circuit → [`LOCAL`]; DB hit
-/// → its `cc`; DB miss → [`UNRESOLVED`] (E15 §3.4 per-field degrade).
-pub fn resolve_cc_labels(rows: &[SocketRow], resolver: &mut GeoResolver) -> Vec<String> {
+/// → its `cc` + (City DBs) the city/coords; DB miss → [`UNRESOLVED`]
+/// (E15 §3.4 per-field degrade).
+pub fn resolve_geo_labels(rows: &[SocketRow], resolver: &mut GeoResolver) -> Vec<GeoLabel> {
     rows.iter()
         .map(|row| match row.raddr {
-            None => UNRESOLVED.to_owned(),
+            None => GeoLabel {
+                cc: UNRESOLVED.to_owned(),
+                ..GeoLabel::default()
+            },
             Some(ip) => {
                 let hit = resolver.resolve(ip);
                 if hit.local {
-                    LOCAL.to_owned()
+                    GeoLabel {
+                        cc: LOCAL.to_owned(),
+                        ..GeoLabel::default()
+                    }
                 } else {
-                    hit.cc.unwrap_or_else(|| UNRESOLVED.to_owned())
+                    GeoLabel {
+                        cc: hit.cc.unwrap_or_else(|| UNRESOLVED.to_owned()),
+                        city: hit.city,
+                        lat: hit.lat,
+                        lon: hit.lon,
+                    }
                 }
             }
         })

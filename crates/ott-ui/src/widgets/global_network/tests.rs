@@ -9,7 +9,7 @@ use ott_core::{GeoResolver, GeoStatus, MockSocketProvider, Proto, SocketProvider
 
 use crate::widgets::{
     global_network::{
-        chrome, resolve_cc_labels, state_token, GlobalNetworkState, LensMode, LOCAL, UNRESOLVED,
+        chrome, resolve_geo_labels, state_token, GlobalNetworkState, LensMode, LOCAL, UNRESOLVED,
     },
     testutil::{click_at, cursor_icon_at},
 };
@@ -182,8 +182,8 @@ fn geo_offline_degrades_honestly() {
     let rows = MockSocketProvider::standard().sample_sockets();
     let mut resolver = GeoResolver::offline();
     let geo = resolver.status().clone();
-    let cc = resolve_cc_labels(&rows, &mut resolver);
-    let state = GlobalNetworkState::build("ott-hud", "josh", rows, geo, cc);
+    let labels = resolve_geo_labels(&rows, &mut resolver);
+    let state = GlobalNetworkState::build("ott-hud", "josh", rows, geo, labels);
     assert!(matches!(state.geo(), GeoStatus::Missing));
     // 12 remote EST rows less the LOCAL peer, plus the TIME_WAIT remote
     // twin (no DB to resolve either mode): 12 degraded `—` rows offline.

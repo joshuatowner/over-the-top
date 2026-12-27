@@ -153,8 +153,8 @@ pub(super) fn sixty_six_rows(base: &GlobalNetworkState) -> GlobalNetworkState {
     let mut resolver =
         ott_core::GeoResolver::with_backend(Box::new(ott_core::MockGeoDb::standard()));
     let geo = resolver.status().clone();
-    let cc = ott_ui::widgets::global_network::resolve_cc_labels(&rows, &mut resolver);
-    GlobalNetworkState::build("ott-hud", "josh", rows, geo, cc)
+    let labels = ott_ui::widgets::global_network::resolve_geo_labels(&rows, &mut resolver);
+    GlobalNetworkState::build("ott-hud", "josh", rows, geo, labels)
 }
 
 /// UN5 target: the hub on the GLOBAL tab — the shipped GN body through the

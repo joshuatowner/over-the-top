@@ -92,11 +92,14 @@ fn nearest_arc(
 }
 
 /// The hover tooltip readout for one plan entry (the shared sharp-tooltip
-/// grammar's first line rides bright): the `CC` over the dim
-/// `{n} ROW[S] · {PROC} · {IP:port}` meta line — the country, its *plotted*
-/// (near-side) row count and the hovered row's process + remote endpoint.
+/// grammar's first line rides bright): the T6b place label (`CC` or
+/// `city, CC`) over the dim `{n} ROW[S] · {PROC} · {IP:port}` meta line —
+/// the endpoint's place, its *plotted* (near-side) row count and the hovered
+/// row's process + remote endpoint.
 pub fn tooltip_lines(plan: &GlobeArcPlan, idx: usize) -> Vec<String> {
     let arc = &plan.near[idx];
     let n = plan.near.iter().filter(|a| a.cc == arc.cc).count();
-    crate::widgets::global_network::map_2d::hover::tooltip_for(&arc.cc, n, &arc.proc, &arc.remote)
+    let place =
+        crate::widgets::global_network::map_2d::hover::place_label(&arc.cc, arc.city.as_deref());
+    crate::widgets::global_network::map_2d::hover::tooltip_for(&place, n, &arc.proc, &arc.remote)
 }

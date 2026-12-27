@@ -9,8 +9,8 @@ use ott_core::{GeoHit, GeoResolver, GeoStatus, MockGeoDb, MockSocketProvider, So
 
 use crate::widgets::{
     global_network::{
-        cc_labels, embedded, map_2d, resolve_cc_labels, GlobalNetworkState, LensMode, LOCAL,
-        UNRESOLVED,
+        embedded, geo_labels, map_2d, resolve_geo_labels, GeoLabel, GlobalNetworkState, LensMode,
+        LOCAL, UNRESOLVED,
     },
     testutil::cursor_icon_at,
 };
@@ -42,19 +42,44 @@ fn embedded_counts_readout_grammar() {
     assert_eq!(embedded::counts_readout(&state), "EST 0 · LIS 0 · UDP 0");
 }
 
-/// GN6: the geo-hit → CC-label mapping — LOCAL short-circuit, DB hit and
-/// the honest unresolved token (E15 §3.3/§3.4).
+/// GN6/T6b: the geo-hit → label mapping — LOCAL short-circuit, DB hit and
+/// the honest unresolved token (E15 §3.3/§3.4); a City DB hit additionally
+/// carries its city/coords through the label.
 #[test]
-fn cc_labels_map_hits_to_the_r2_vocabulary() {
+fn geo_labels_map_hits_to_the_r2_vocabulary() {
     let hits = vec![
         GeoHit::local(),
         GeoHit::unknown(),
         GeoHit {
             cc: Some("US".to_owned()),
-            ..GeoHit::unknown()
+            city: Some("Ashburn".to_owned()),
+            lat: Some(39.04),
+            lon: Some(-77.49),
+            local: false,
         },
     ];
-    assert_eq!(cc_labels(&hits), vec![LOCAL, UNRESOLVED, "US"]);
+    let labels = geo_labels(&hits);
+    assert_eq!(
+        labels.iter().map(|l| l.cc.as_str()).collect::<Vec<_>>(),
+        vec![LOCAL, UNRESOLVED, "US"]
+    );
+    assert_eq!(labels[2].city.as_deref(), Some("Ashburn"));
+    assert_eq!((labels[2].lat, labels[2].lon), (Some(39.04), Some(-77.49)));
+    // The LOCAL / miss labels stay city-less (the centroid-fallback grammar).
+    assert_eq!(
+        labels[0],
+        GeoLabel {
+            cc: LOCAL.to_owned(),
+            ..GeoLabel::default()
+        }
+    );
+    assert_eq!(
+        labels[1],
+        GeoLabel {
+            cc: UNRESOLVED.to_owned(),
+            ..GeoLabel::default()
+        }
+    );
 }
 
 /// GN6/T4: the framing tag-rule grammar on the embedded band — the wide
@@ -190,8 +215,8 @@ fn refresh_sample_preserves_user_state() {
     let rows = MockSocketProvider::standard().sample_sockets();
     let mut resolver = GeoResolver::with_backend(Box::new(MockGeoDb::standard()));
     let geo = resolver.status().clone();
-    let cc = resolve_cc_labels(&rows, &mut resolver);
-    state.refresh_sample(rows, geo, cc);
+    let labels = resolve_geo_labels(&rows, &mut resolver);
+    state.refresh_sample(rows, geo, labels);
     state.set_churn(3, 1);
 
     assert_eq!(state.counts(), (12, 3, 2, 1));

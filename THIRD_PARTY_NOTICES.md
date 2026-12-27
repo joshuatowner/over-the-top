@@ -20,6 +20,18 @@ to their respective owners; no endorsement or sponsorship is implied.
 | `windows` | [devicons/devicon](https://github.com/devicons/devicon) (`windows11-original.svg`) | **MIT License** (`devicons`); Microsoft Windows trademark. |
 | `freebsd` | [simple-icons](https://github.com/simple-icons/simple-icons) (`freebsd.svg`) | CC0-1.0 repo file; FreeBSD Foundation trademark. |
 
+## GeoIP Data (DB-IP Lite)
+
+The Global Network panel's offline GeoIP lens uses **DB-IP Lite** (City),
+fetched on demand through the app's one-click installer and resolved purely
+locally (no network geolocation calls; the endpoint list stays in memory).
+
+> IP Geolocation by DB-IP (https://db-ip.com) · CC BY 4.0
+
+- License: [Creative Commons Attribution 4.0 International (CC BY 4.0)](https://creativecommons.org/licenses/by/4.0/)
+- Source: https://download.db-ip.com/free/ (`dbip-city-lite-YYYY-MM.mmdb.gz`, monthly releases)
+- The database file is never committed to this repository.
+
 ## Fonts & Runtime Dependencies
 
 - **Exo font family** — embedded inside the binary (SIL Open Font License 1.1).

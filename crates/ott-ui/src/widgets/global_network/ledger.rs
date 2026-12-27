@@ -18,9 +18,12 @@ use super::{label_node, GlobalNetworkState, UNRESOLVED};
 // moved here out of `mod.rs` verbatim — re-exported from there so every
 // call site stays put.
 
-/// One ledger row: the GN1 socket row + its resolved geo label (`US`,
-/// [`LOCAL`](super::LOCAL) or [`UNRESOLVED`] — the r2 CC column vocabulary).
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// One ledger row: the GN1 socket row + its resolved geo label (T6b) —
+/// the r2 CC token (`US`, [`LOCAL`](super::LOCAL) or [`UNRESOLVED`]) plus
+/// the City DB's city + coordinates when present (a Country DB, a miss or
+/// the LOCAL short-circuit fill `city`/`lat`/`lon` with `None` — the
+/// centroid-fallback grammar).
+#[derive(Debug, Clone, PartialEq)]
 pub struct LedgerRow {
     /// The underlying socket-table row.
     pub row: SocketRow,
@@ -28,12 +31,27 @@ pub struct LedgerRow {
     /// [`UNRESOLVED`]; LOCAL short-circuit → [`LOCAL`](super::LOCAL); DB
     /// miss → [`UNRESOLVED`]).
     pub cc: String,
+    /// City name (English), City DBs only.
+    pub city: Option<String>,
+    /// Approximate latitude (City DBs only) — the map lenses plot it
+    /// directly; `None` falls back to the country centroid.
+    pub lat: Option<f32>,
+    /// Approximate longitude (City DBs only).
+    pub lon: Option<f32>,
 }
 
 impl LedgerRow {
     /// The process-group name (the r2 PROC column / pill vocabulary).
     pub fn proc_group(&self) -> &str {
         self.row.proc_name.as_deref().unwrap_or(UNRESOLVED)
+    }
+
+    /// The city-qualified place label (`Mountain View, US`) when the City
+    /// DB resolved one (T6b); `None` on a Country DB / miss / LOCAL row —
+    /// the ledger cell then carries the bare cc token.
+    pub fn place(&self) -> Option<String> {
+        let city = self.city.as_deref().filter(|c| !c.is_empty())?;
+        Some(format!("{city}, {}", self.cc))
     }
 }
 
@@ -63,6 +81,13 @@ pub const COL_PROC: f32 = 70.0;
 pub const COL_PID: f32 = 40.0;
 pub const COL_CC: f32 = 48.0;
 pub const COL_STATE: f32 = 52.0;
+/// Breathing room between a widened city cell's text and the REMOTE column.
+pub const CC_CELL_PAD: f32 = 12.0;
+/// The REMOTE column's readable floor (px): a comfortable IPv4 `ip:port`
+/// run — the city column never squeezes it below this.
+pub const REMOTE_FLOOR_W: f32 = 150.0;
+/// The STATE column's floor (px): the right-aligned `T-WAIT` token + margin.
+pub const STATE_FLOOR_W: f32 = 44.0;
 /// Footnote block: lead + 3 lines.
 pub const FOOT_LEAD: f32 = 8.0;
 pub const FOOT_PITCH: f32 = 14.0;
@@ -77,16 +102,40 @@ pub const ROWS_DROPPED: &str = "MORE ROWS — TALLER VIEWPORT";
 /// Narrow-viewport degrade note.
 pub const TOO_NARROW: &str = "LEDGER TOO NARROW — WIDEN VIEWPORT";
 
-/// Column x positions from the panel left (shared by header + rows).
-fn col_x(rect: Rect) -> [f32; 5] {
+/// Column x positions from the panel left (shared by header + rows); the
+/// CC column carries `cc_w` (T6b: [`COL_CC`] for the bare cc token, the
+/// widened city width when [`cc_column`] accepts the cities).
+fn col_x(rect: Rect, cc_w: f32) -> [f32; 5] {
     let bar = rect.min.x + ROW_PAD_X;
     [
-        bar + BAR_W + 8.0,                               // PROC
-        bar + BAR_W + 8.0 + COL_PROC,                    // PID
-        bar + BAR_W + 8.0 + COL_PROC + COL_PID,          // CC
-        bar + BAR_W + 8.0 + COL_PROC + COL_PID + COL_CC, // REMOTE
-        rect.max.x - ROW_PAD_X,                          // STATE (right edge)
+        bar + BAR_W + 8.0,                             // PROC
+        bar + BAR_W + 8.0 + COL_PROC,                  // PID
+        bar + BAR_W + 8.0 + COL_PROC + COL_PID,        // CC / CITY
+        bar + BAR_W + 8.0 + COL_PROC + COL_PID + cc_w, // REMOTE
+        rect.max.x - ROW_PAD_X,                        // STATE (right edge)
     ]
+}
+
+/// T6b: the ledger's CC-cell grammar over one sample — `Some(width)` when
+/// every resolved city fits a widened CC column (the rows then paint their
+/// `city, cc` place under a `CITY` header), `None` when no city resolved or
+/// the panel is too narrow to carry the widest one without squeezing the
+/// REMOTE / STATE floors (the bare cc token at [`COL_CC`] — the Country-DB
+/// grammar, all-or-nothing so a cell can never overlap its neighbour).
+pub fn cc_column(ctx: &egui::Context, rect: Rect, rows: &[LedgerRow]) -> Option<f32> {
+    let font = theme::exo(theme::TAG_SIZE);
+    let widest = rows
+        .iter()
+        .filter_map(LedgerRow::place)
+        .map(|place| processes::measure(ctx, font.clone(), &place))
+        .fold(0.0, f32::max);
+    if widest <= 0.0 {
+        return None;
+    }
+    let want = widest + CC_CELL_PAD;
+    let head = ROW_PAD_X + BAR_W + 8.0 + COL_PROC + COL_PID;
+    let room = rect.max.x - ROW_PAD_X - STATE_FLOOR_W - REMOTE_FLOOR_W - head;
+    (want <= room).then_some(want)
 }
 
 /// The whole ledger column: framed panel, caption strip, column headers,
@@ -112,9 +161,13 @@ pub fn paint_ledger(ui: &egui::Ui, rect: Rect, state: &GlobalNetworkState) {
         );
         return;
     }
-    let xs = col_x(rect);
+    // T6b: the CC cell carries the cities when the panel can (the widened
+    // `CITY` column), else the bare cc token (the Country-DB grammar).
+    let cc_w = cc_column(ctx, rect, state.rows()).unwrap_or(COL_CC);
+    let xs = col_x(rect, cc_w);
+    let cc_head = if cc_w > COL_CC { "CITY" } else { "CC" };
     let cols_cy = rect.min.y + CAP_H + COLS_H / 2.0;
-    for (i, head) in ["PROC", "PID", "CC", "REMOTE ADDR : PORT", "STATE"]
+    for (i, head) in ["PROC", "PID", cc_head, "REMOTE ADDR : PORT", "STATE"]
         .iter()
         .enumerate()
     {
@@ -146,7 +199,7 @@ pub fn paint_ledger(ui: &egui::Ui, rect: Rect, state: &GlobalNetworkState) {
     let plan = ledger_plan(rect, order.len());
     for (drawn, idx) in order.iter().enumerate().take(plan.drawn) {
         let cy = plan.rows_top + drawn as f32 * ROW_PITCH + ROW_PITCH / 2.0;
-        paint_row(ui, rect, state, *idx, cy);
+        paint_row(ui, rect, state, *idx, cy, cc_w);
     }
     // QW4b: the drop-guard note owns its own whole row slot below the rows
     // (the row loop stops at `plan.drawn`), so the last row never rides into
@@ -279,14 +332,24 @@ fn paint_caption(ui: &egui::Ui, rect: Rect, state: &GlobalNetworkState) {
 }
 
 /// One ledger row: status bar + PROC / PID / CC / REMOTE ADDR : PORT /
-/// STATE with the dim-not-hide inks.
-fn paint_row(ui: &egui::Ui, rect: Rect, state: &GlobalNetworkState, idx: usize, cy: f32) {
+/// STATE with the dim-not-hide inks. T6b: `cc_w` above [`COL_CC`] swaps the
+/// CC cell to the row's `city, cc` place (the widened-column grammar);
+/// rows without a city keep their bare token.
+#[allow(clippy::too_many_arguments)] // the `world::place_cc_label` precedent
+fn paint_row(
+    ui: &egui::Ui,
+    rect: Rect,
+    state: &GlobalNetworkState,
+    idx: usize,
+    cy: f32,
+    cc_w: f32,
+) {
     let Some(entry) = state.rows().get(idx) else {
         return;
     };
     let ctx = ui.ctx();
     let painter = ui.painter();
-    let xs = col_x(rect);
+    let xs = col_x(rect, cc_w);
     let filtered_out = state.filters().is_active() && !state.filters().matches(entry);
     let dim_base = entry.row.state == ott_core::SocketState::TimeWait || entry.row.pid.is_none();
     let (proc_ink, cell_ink, state_ink, bar) = row_inks(filtered_out, dim_base);
@@ -312,8 +375,13 @@ fn paint_row(ui: &egui::Ui, rect: Rect, state: &GlobalNetworkState, idx: usize, 
         .pid
         .map(|p| p.to_string())
         .unwrap_or_else(|| UNRESOLVED.to_owned());
+    let cc_cell = if cc_w > COL_CC {
+        entry.place().unwrap_or_else(|| entry.cc.clone())
+    } else {
+        entry.cc.clone()
+    };
     let cell_font = theme::exo(theme::TAG_SIZE);
-    for (x, text) in [(xs[1], pid), (xs[2], entry.cc.clone())] {
+    for (x, text) in [(xs[1], pid), (xs[2], cc_cell)] {
         label_node(ctx, &text);
         painter.text(
             Pos2::new(x, cy),

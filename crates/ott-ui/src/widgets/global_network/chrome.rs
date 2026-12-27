@@ -50,8 +50,9 @@ pub const HONEST_LABEL: &str = "SCOPE";
 /// The pinned scope line (footnote, r2 verbatim).
 pub const HONEST_SCOPE: &str =
     "per-app country / endpoints only — no per-peer MB/s or RTT without eBPF or active probing.";
-/// Geo attribution line (GEO LOADED mode, r2 verbatim).
-pub const GEO_ATTRIBUTION: &str = "GeoIP: offline GeoLite2-Country (MaxMind, CC BY-SA) · endpoint list in-memory only, never persisted · zero network geolocation calls.";
+/// Geo attribution line (GEO LOADED mode): the CC BY 4.0 credit the DB-IP
+/// Lite license requires (T6b), plus the surface's honesty contract.
+pub const GEO_ATTRIBUTION: &str = "GeoIP: offline DB-IP Lite — IP Geolocation by DB-IP (https://db-ip.com) · CC BY 4.0 · endpoint list in-memory only, never persisted · zero network geolocation calls.";
 /// Geo attribution line (GEO-OFFLINE degrade, E15 §3.4): PA10 replaced the
 /// passive drop-path hint with the one-click install pointer (the map
 /// lens's `[DOWNLOAD GEOIP DB]` button carries the source + license).
@@ -60,7 +61,6 @@ pub const GEO_OFFLINE_NOTE: &str = "GeoIP: no DB loaded — one-click DB-IP Lite
 pub const SURFACE_NOTE: &str = "socket-table layer · /proc/net";
 /// Lens frame caption + projection meta (GN4 paints the body inside).
 pub const LENS_CAP: &str = "LENS · 2D EQUIRECTANGULAR";
-pub const LENS_META: &str = "projection: plate carrée · GeoLite2-Country";
 pub const LENS_META_OFFLINE: &str = "projection: plate carrée · GEO-OFFLINE";
 /// Lens frame caption (GN5 globe mode, r2 verbatim).
 pub const LENS_CAP_3D: &str = "LENS · 3D ORTHOGRAPHIC GLOBE";
@@ -370,6 +370,22 @@ fn paint_cell(ui: &mut egui::Ui, rect: Rect, label: &str, active: bool) -> bool 
     resp.clicked()
 }
 
+/// The lens frame's projection meta (T6b): honest per-DB-kind — a City DB
+/// plots exact city coordinates, a Country DB plots country centroids
+/// (the E15 §3.4 per-field pattern; never a stale vendor claim).
+pub fn lens_meta(geo: &ott_core::GeoStatus) -> String {
+    match geo {
+        ott_core::GeoStatus::Loaded {
+            db: ott_core::GeoDbKind::City,
+        } => "projection: plate carrée · city coordinates".to_owned(),
+        ott_core::GeoStatus::Loaded {
+            db: ott_core::GeoDbKind::Country,
+        } => "projection: plate carrée · country centroids".to_owned(),
+        ott_core::GeoStatus::Loaded { .. } => "projection: plate carrée · geo DB".to_owned(),
+        _ => LENS_META_OFFLINE.to_owned(),
+    }
+}
+
 /// The reserved lens frame: 1px sharp frame + caption strip + projection
 /// meta over a hairline — the caption/meta follow the active lens mode
 /// (GN4 2D map / GN5 3D globe paint the body inside).
@@ -383,10 +399,7 @@ pub fn paint_lens_frame(ui: &mut egui::Ui, rect: Rect, state: &GlobalNetworkStat
         StrokeKind::Middle,
     );
     let (cap, meta): (String, String) = match state.lens_mode() {
-        LensMode::Map2D => match state.geo() {
-            ott_core::GeoStatus::Loaded { .. } => (LENS_CAP.to_owned(), LENS_META.to_owned()),
-            _ => (LENS_CAP.to_owned(), LENS_META_OFFLINE.to_owned()),
-        },
+        LensMode::Map2D => (LENS_CAP.to_owned(), lens_meta(state.geo())),
         LensMode::Globe3D => (
             LENS_CAP_3D.to_owned(),
             super::globe_3d::globe_meta(state.globe()),

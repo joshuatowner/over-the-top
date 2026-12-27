@@ -236,8 +236,12 @@ fn flush(out: &mut Vec<GraticuleLine>, run: &mut Vec<Pos2>, equator: bool) {
 pub struct GlobeArc {
     /// Country label of the arc's remote endpoint.
     pub cc: String,
+    /// City name of the endpoint (T6b; City DBs only — the tooltip's bright
+    /// line rides `city, cc` when present).
+    pub city: Option<String>,
     /// The row's fan-out landing point on the sphere (`(lat, lon)` degrees) —
-    /// the great-circle arc's far endpoint (QW6b).
+    /// the great-circle arc's far endpoint (QW6b); the City DB's exact
+    /// coordinates when present, else the country centroid (T6b).
     pub to: (f32, f32),
     /// Marker point (the projected landing point).
     pub at: Pos2,
@@ -273,19 +277,27 @@ pub fn arc_plan(state: &GlobalNetworkState, ortho: &Ortho) -> GlobeArcPlan {
         if row.cc == LOCAL || row.cc == UNRESOLVED {
             continue;
         }
-        let Some((lat, lon)) = map_2d::centroid(&row.cc) else {
-            continue;
+        // T6b: the City DB's exact coordinates land the arc directly; a
+        // Country DB (lat/lon `None`) falls back to the country centroid
+        // (never a wrong dot — a centroid-less cc stays ledger-only).
+        let base = match (row.lat, row.lon) {
+            (Some(lat), Some(lon)) => (lat, lon),
+            _ => match map_2d::centroid(&row.cc) {
+                Some(ll) => ll,
+                None => continue,
+            },
         };
         let crisp = !state.filters().is_active() || state.filters().matches(row);
         // The ordinal the row would take; committed only once the fanned
         // landing point proves near-side — a far-side row never consumes one
         // (the r2 first-appearance grammar).
-        let landing = arcs::fan_latlon((lat, lon), peek(&seen, &row.cc) + 1);
+        let landing = arcs::fan_latlon(base, peek(&seen, &row.cc) + 1);
         match ortho.project(landing.1, landing.0) {
             Some(at) => {
                 bump(&mut seen, &row.cc);
                 plan.near.push(GlobeArc {
                     cc: row.cc.clone(),
+                    city: row.city.clone(),
                     to: landing,
                     at,
                     crisp,

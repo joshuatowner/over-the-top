@@ -72,12 +72,31 @@ pub(super) fn build_global_net_offline(cc: &mut eframe::CreationContext<'_>) -> 
     let rows = MockSocketProvider::standard().sample_sockets();
     let mut resolver = GeoResolver::offline();
     let geo = resolver.status().clone();
-    let cc = ott_ui::widgets::global_network::resolve_cc_labels(&rows, &mut resolver);
+    let labels = ott_ui::widgets::global_network::resolve_geo_labels(&rows, &mut resolver);
     PreviewApp::GlobalNet(Box::new(
         ott_ui::widgets::global_network::GlobalNetworkState::build(
-            "ott-hud", "josh", rows, geo, cc,
+            "ott-hud", "josh", rows, geo, labels,
         ),
     ))
+}
+
+/// T6b target: the 2D map over the City-DB showcase table — every endpoint
+/// marker lands on its exact city coordinate (the centroid fallback only
+/// survives for a Country-DB load), the ledger CC cell widens to the
+/// `city, cc` places and the lens meta reads `city coordinates`.
+pub(super) fn build_global_net_city(cc: &mut eframe::CreationContext<'_>) -> PreviewApp {
+    ott_ui::theme::install(cc);
+    PreviewApp::GlobalNet(Box::new(showcase::city_showcase_state()))
+}
+
+/// T6b target: the 3D globe over the City-DB showcase table — the
+/// great-circle arcs land on the exact city coordinates (the near/far split
+/// follows the cities' true positions).
+pub(super) fn build_global_net_city_3d(cc: &mut eframe::CreationContext<'_>) -> PreviewApp {
+    ott_ui::theme::install(cc);
+    let mut state = showcase::city_showcase_state();
+    state.set_lens_mode(ott_ui::widgets::global_network::LensMode::Globe3D);
+    PreviewApp::GlobalNet(Box::new(state))
 }
 
 /// The sheet through the real `detail_shell` chrome (full viewport = the
@@ -155,6 +174,39 @@ pub(super) fn run_global_net_hover(harness: &mut Harness<'_, PreviewApp>) {
         .find(|a| a.cc == "JP")
         .expect("the mock plots JP");
     harness.hover_at(jp.at);
+    harness.step();
+    harness.step();
+}
+
+/// T6b target: the City-DB 2D map with the pointer locked on the node
+/// row's endpoint — the tooltip's bright line rides the city-qualified
+/// `Mountain View, US` place (the T6b tooltip grammar's visual check).
+pub(super) fn run_global_net_city_hover(harness: &mut Harness<'_, PreviewApp>) {
+    harness.step();
+    let state = showcase::city_showcase_state();
+    let screen = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(1280.0, 760.0));
+    let geo = ott_ui::widgets::detail_shell::shell_geometry(
+        ott_ui::widgets::detail_shell::ResolvedMode::InlineFull,
+        screen,
+        egui::Vec2::ZERO,
+    );
+    use ott_ui::widgets::global_network::chrome;
+    let body_top = geo.content.min.y + chrome::TOOLBAR_H + chrome::FILT_H + 6.0;
+    let honest_top = geo.content.max.y - chrome::HONEST_H;
+    let body = egui::Rect::from_min_max(
+        egui::pos2(geo.content.min.x, body_top),
+        egui::pos2(geo.content.max.x, (honest_top - 8.0).max(body_top)),
+    );
+    let split = (body.width() - chrome::COL_GAP) * chrome::LEFT_COL_FRAC;
+    let left = egui::Rect::from_min_size(body.min, egui::vec2(split, body.height()));
+    use ott_ui::widgets::global_network::map_2d;
+    let proj = map_2d::Projection::new(map_2d::lens_body(left));
+    let plan = map_2d::arc_plan(&state, proj);
+    let mv = plan
+        .iter()
+        .find(|a| a.city.as_deref() == Some("Mountain View"))
+        .expect("the city fixture plots Mountain View");
+    harness.hover_at(mv.at);
     harness.step();
     harness.step();
 }

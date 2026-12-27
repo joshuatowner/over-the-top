@@ -38,6 +38,7 @@ fn ortho() -> Ortho {
 fn synth_arc(cc: &str, at: Pos2, proc: &str, remote: &str) -> GlobeArc {
     GlobeArc {
         cc: cc.to_owned(),
+        city: None,
         to: HOME_GEO,
         at,
         crisp: true,

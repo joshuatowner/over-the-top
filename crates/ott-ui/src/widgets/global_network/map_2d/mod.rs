@@ -141,12 +141,16 @@ impl Projection {
 
 /// One drawable arc: the ledger row's country + its (jittered) marker point,
 /// the crisp/dim filter ink and the QW5d tooltip payload (the row's process
-/// + remote-endpoint summary).
+/// + remote-endpoint summary + the T6b city).
 #[derive(Debug, Clone, PartialEq)]
 pub struct ArcPlan {
     /// Country label of the arc's remote endpoint.
     pub cc: String,
-    /// Marker point (centroid + same-country jitter).
+    /// City name of the endpoint (T6b; City DBs only — the tooltip's bright
+    /// line rides `city, cc` when present).
+    pub city: Option<String>,
+    /// Marker point (the City DB's exact coordinates when present, else the
+    /// country centroid + same-country jitter).
     pub at: Pos2,
     /// Crisp (`true`) vs dimmed (`false`) ink under the active filter.
     pub crisp: bool,
@@ -171,8 +175,15 @@ pub fn arc_plan(state: &GlobalNetworkState, proj: Projection) -> Vec<ArcPlan> {
         if row.cc == LOCAL || row.cc == UNRESOLVED {
             continue;
         }
-        let Some((lat, lon)) = centroid(&row.cc) else {
-            continue;
+        // T6b: the City DB's exact coordinates plot directly; a Country DB
+        // (lat/lon `None`) falls back to the country centroid (never a wrong
+        // dot — a centroid-less cc stays ledger-only either way).
+        let (lat, lon) = match (row.lat, row.lon) {
+            (Some(lat), Some(lon)) => (lat, lon),
+            _ => match centroid(&row.cc) {
+                Some(ll) => ll,
+                None => continue,
+            },
         };
         let Some(base) = proj.project(lon, lat) else {
             continue;
@@ -190,6 +201,7 @@ pub fn arc_plan(state: &GlobalNetworkState, proj: Projection) -> Vec<ArcPlan> {
         let crisp = !state.filters().is_active() || state.filters().matches(row);
         out.push(ArcPlan {
             cc: row.cc.clone(),
+            city: row.city.clone(),
             at: jitter(base, ordinal, proj.body),
             crisp,
             proc: row.proc_group().to_owned(),

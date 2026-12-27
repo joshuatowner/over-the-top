@@ -44,6 +44,10 @@
 //! the E15 §6 mock, GN4 dot-matrix map or GN5 wireframe globe lens (discord:
 //! the dim-not-hide shot); PA10's `global_net_offline_download_1280x760`
 //! carries the GEO-OFFLINE `[DOWNLOAD GEOIP DB]` empty state.
+//! T6b targets: `global_net_city_{2d_map,3d_globe,2d_map_hover}_1280x760` —
+//! the City-DB showcase table: exact city coordinates plot on both lenses,
+//! the tooltips + ledger carry `city, cc` and the lens meta reads
+//! `city coordinates`.
 //! GN6/GN7 target: `dashboard_1440x900_embedded_global_net` — the production
 //! dashboard with the embedded lens seated in the bottom band (the mock
 //! provider feeds the E15 §6 table on the first cadence tick).

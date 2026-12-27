@@ -337,6 +337,7 @@ fn hover_fixture() -> (Vec<ArcPlan>, Pos2, Rect) {
     let home = pos2(100.0, 200.0);
     let arc = |cc: &str, at: Pos2| ArcPlan {
         cc: cc.to_owned(),
+        city: None,
         at,
         crisp: true,
         proc: format!("{cc}-proc"),
@@ -419,6 +420,7 @@ fn tooltip_lines_follow_the_grammar() {
     let mut two = plan.clone();
     two.push(ArcPlan {
         cc: "AA".to_owned(),
+        city: None,
         at: pos2(300.0, 200.0),
         crisp: true,
         proc: "AA-proc".to_owned(),

@@ -51,8 +51,13 @@ pub use filters::NetFilters;
 mod tokens;
 use hub::HubTab;
 use tokens::state_rank;
-pub use tokens::{cc_labels, resolve_cc_labels, state_token};
+pub use tokens::{geo_labels, resolve_geo_labels, state_token, GeoLabel};
 
+/// T6b: the city GeoIP model layer — both lenses' coordinate plotting +
+/// centroid fallback and the ledger's city column (line-budget split out of
+/// the per-module test files).
+#[cfg(test)]
+mod city_geo_tests;
 #[cfg(test)]
 mod diag_tests;
 #[cfg(test)]
@@ -128,12 +133,12 @@ impl GlobalNetworkState {
         user: &str,
         rows: Vec<SocketRow>,
         geo: GeoStatus,
-        cc: Vec<String>,
+        labels: Vec<GeoLabel>,
     ) -> Self {
         let rows = rows
             .into_iter()
-            .zip(cc)
-            .map(|(row, cc)| LedgerRow { row, cc })
+            .zip(labels)
+            .map(|(row, geo)| zip_ledger(row, geo))
             .collect();
         Self {
             rows,
@@ -157,8 +162,8 @@ impl GlobalNetworkState {
         let rows = MockSocketProvider::standard().sample_sockets();
         let mut resolver = GeoResolver::with_backend(Box::new(MockGeoDb::standard()));
         let geo = resolver.status().clone();
-        let cc = resolve_cc_labels(&rows, &mut resolver);
-        Self::build("ott-hud", "josh", rows, geo, cc)
+        let labels = resolve_geo_labels(&rows, &mut resolver);
+        Self::build("ott-hud", "josh", rows, geo, labels)
     }
 
     /// The sample rows with their resolved geo labels.
@@ -261,11 +266,11 @@ impl GlobalNetworkState {
     /// [`set_churn`](Self::set_churn) separately). The app layer drives
     /// this at the E15 §2.5 cadence so the embedded dashboard lens and the
     /// pop-out shell render one shared state.
-    pub fn refresh_sample(&mut self, rows: Vec<SocketRow>, geo: GeoStatus, cc: Vec<String>) {
+    pub fn refresh_sample(&mut self, rows: Vec<SocketRow>, geo: GeoStatus, labels: Vec<GeoLabel>) {
         self.rows = rows
             .into_iter()
-            .zip(cc)
-            .map(|(row, cc)| LedgerRow { row, cc })
+            .zip(labels)
+            .map(|(row, geo)| zip_ledger(row, geo))
             .collect();
         self.geo = geo;
     }
@@ -345,6 +350,18 @@ impl GlobalNetworkState {
         } else {
             format!("{} rows · 1 Hz", self.rows.len())
         }
+    }
+}
+
+/// Zip one sample's rows with their resolved geo labels into ledger rows
+/// (T6b: the city/coords ride along for the map lenses + the city column).
+fn zip_ledger(row: SocketRow, geo: GeoLabel) -> LedgerRow {
+    LedgerRow {
+        row,
+        cc: geo.cc,
+        city: geo.city,
+        lat: geo.lat,
+        lon: geo.lon,
     }
 }
 

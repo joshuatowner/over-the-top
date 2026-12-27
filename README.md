@@ -52,4 +52,6 @@ cargo test --workspace
 
 ## License
 
-MIT — see [LICENSE](LICENSE). Third-party OS icon attributions are in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+MIT — see [LICENSE](LICENSE). Third-party OS icon attributions and the GeoIP
+credit (**IP Geolocation by DB-IP** (https://db-ip.com) · CC BY 4.0) are in
+[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).

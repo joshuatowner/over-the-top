@@ -182,6 +182,24 @@ pub(crate) const TARGETS: &[TargetSpec] = &[
         build: net::build_global_net_offline,
     },
     TargetSpec {
+        name: "global_net_city_2d_map_1280x760",
+        size: [1280.0, 760.0],
+        run: net::run_global_net,
+        build: net::build_global_net_city,
+    },
+    TargetSpec {
+        name: "global_net_city_3d_globe_1280x760",
+        size: [1280.0, 760.0],
+        run: net::run_global_net,
+        build: net::build_global_net_city_3d,
+    },
+    TargetSpec {
+        name: "global_net_city_2d_map_hover_1280x760",
+        size: [1280.0, 760.0],
+        run: net::run_global_net_city_hover,
+        build: net::build_global_net_city,
+    },
+    TargetSpec {
         name: "dashboard_1440x900_embedded_global_net",
         size: [1440.0, 900.0],
         run: net::run_dashboard_global_net,

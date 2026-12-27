@@ -110,13 +110,23 @@ pub fn remote_summary(row: &SocketRow) -> String {
     }
 }
 
-/// The shared sharp-tooltip readout grammar (QW5d): the bright `CC` over the
-/// dim `{n} ROW[S] · {PROC} · {IP:port}` meta line — the country, its plotted
-/// row count and the hovered row's process + remote endpoint. Both lenses
-/// (the 2D map + the QW6c globe) ride this one source.
-pub fn tooltip_for(cc: &str, n: usize, proc: &str, remote: &str) -> Vec<String> {
+/// The tooltip's bright place line (T6b): the city-qualified `city, cc`
+/// (`Mountain View, US`) when the City DB resolved one, else the bare cc.
+pub fn place_label(cc: &str, city: Option<&str>) -> String {
+    match city.filter(|c| !c.is_empty()) {
+        Some(city) => format!("{city}, {cc}"),
+        None => cc.to_owned(),
+    }
+}
+
+/// The shared sharp-tooltip readout grammar (QW5d): the bright place line
+/// (`CC` or T6b's `city, CC`) over the dim `{n} ROW[S] · {PROC} · {IP:port}`
+/// meta line — the endpoint's place, its country's plotted row count and the
+/// hovered row's process + remote endpoint. Both lenses (the 2D map + the
+/// QW6c globe) ride this one source.
+pub fn tooltip_for(place: &str, n: usize, proc: &str, remote: &str) -> Vec<String> {
     vec![
-        cc.to_owned(),
+        place.to_owned(),
         format!(
             "{} ROW{} · {} · {}",
             n,
@@ -128,9 +138,15 @@ pub fn tooltip_for(cc: &str, n: usize, proc: &str, remote: &str) -> Vec<String> 
 }
 
 /// The hover tooltip readout for one plan entry: the country's plotted row
-/// count over the hovered row's process + remote endpoint.
+/// count over the hovered row's process + remote endpoint; the bright line
+/// rides the T6b place label (city-qualified when the City DB resolved one).
 pub fn tooltip_lines(plan: &[ArcPlan], idx: usize) -> Vec<String> {
     let arc = &plan[idx];
     let n = plan.iter().filter(|a| a.cc == arc.cc).count();
-    tooltip_for(&arc.cc, n, &arc.proc, &arc.remote)
+    tooltip_for(
+        &place_label(&arc.cc, arc.city.as_deref()),
+        n,
+        &arc.proc,
+        &arc.remote,
+    )
 }

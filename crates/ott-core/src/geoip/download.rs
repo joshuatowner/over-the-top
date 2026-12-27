@@ -1,13 +1,15 @@
-//! PA9: the one-click GeoIP DB downloader — the DB-IP Lite Country drop.
+//! PA9: the one-click GeoIP DB downloader — the DB-IP Lite City drop.
 //!
 //! User feedback that started this task: *"manual `.mmdb` setup is
 //! untenable"*. E15 §3.2's drop-a-file contract stays intact; this module
 //! only makes the file obtainable with one click:
 //!
-//! - **Source audit (permissive + no account):** the bundled default is
-//!   **DB-IP Lite Country** — CC BY 4.0 (pure attribution, no ShareAlike),
-//!   no account/registration, official `download.db-ip.com` endpoint,
-//!   monthly releases (~4 MB gzipped, ~711k records, 10 languages).
+//! - **Source audit (permissive + no account):** the downloaded default is
+//!   **DB-IP Lite City** (T6a — strictly richer than the Country file: same
+//!   CC BY 4.0 country rows plus city names + coordinates) — CC BY 4.0
+//!   (pure attribution, no ShareAlike), no account/registration, official
+//!   `download.db-ip.com` endpoint, monthly releases (~60 MB gzipped,
+//!   ~127 MB decompressed).
 //!   Rejected: `sapics/ip-location-db` (third-party mirror whose GeoLite2
 //!   half is MaxMind-EULA, not permissive), IPinfo Lite (token-gated
 //!   download + CC BY-**SA** 4.0), ip-api static (no supported
@@ -21,7 +23,13 @@
 //!   `maxminddb::Reader::open_readfile` + `verify()` **before** the live
 //!   file is replaced via `fs::rename` (same directory → atomic on POSIX).
 //!   Any failure removes the temp file; the existing DB at the target (if
-//!   any) is never touched.
+//!   any) is never touched. T6a/mmap note: on POSIX the rename swaps in a
+//!   *new inode*, so any live mapping of the old generation keeps reading
+//!   valid bytes until the resolver is rebuilt; on Windows a replace is
+//!   refused while the old DB is memory-mapped (`ERROR_USER_MAPPED_FILE`),
+//!   so the update protocol is drop-before-replace — the resolver reload
+//!   drops the old backend first, and a refused rename surfaces as an
+//!   honest [`DownloadStatus::Failed`] (see [`MmdbGeoDb::open`]).
 //! - **Background thread + [`DownloadStatus`]:** [`GeoIpDownloader::start`]
 //!   spawns one thread; the UI polls [`GeoIpDownloader::status`] and
 //!   hot-reloads the resolver on [`DownloadStatus::Ready`] (PA10 wires
@@ -39,18 +47,19 @@ use flate2::read::GzDecoder;
 
 use super::geoip_data_dir;
 
-/// Attribution string for the UI (the PA10 caption:
-/// `DB-IP Lite · ~4 MB · CC BY 4.0`).
+/// Attribution string for the UI (the Settings GEOIP row footnote; T6b
+/// extends the full CC BY 4.0 credit across the Global Network surfaces).
 pub const DB_IP_ATTRIBUTION: &str = "DB-IP Lite · CC BY 4.0";
 
-/// The installed file's name in the drop dir — contains `country` so
-/// [`discover_mmdb`](super::discover_mmdb) prefers it, and is stable so a
-/// re-download (the UPDATE path) replaces the same file in place.
-pub const DB_FILE_NAME: &str = "dbip-country-lite.mmdb";
+/// The installed file's name in the drop dir — contains `city` so
+/// [`discover_mmdb`](super::discover_mmdb) prefers it (T6a: City over
+/// Country), and is stable so a re-download (the UPDATE path) replaces the
+/// same file in place.
+pub const DB_FILE_NAME: &str = "dbip-city-lite.mmdb";
 
 /// Official DB-IP free-download endpoint base (month-stamped files).
 /// `pub(super)`: pinned by `download_tests`.
-pub(super) const DB_IP_FREE_BASE: &str = "https://download.db-ip.com/free/dbip-country-lite-";
+pub(super) const DB_IP_FREE_BASE: &str = "https://download.db-ip.com/free/dbip-city-lite-";
 
 /// Polite, self-identifying user agent.
 const USER_AGENT: &str = concat!("over-the-top/", env!("CARGO_PKG_VERSION"));
@@ -60,14 +69,15 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
 /// Request budget: in reqwest's blocking client this covers the whole
 /// request **and** every body `read` (each `Response::read` call is
 /// wrapped in this timeout), so a wedged connection dies instead of
-/// hanging the downloader thread forever (~4 MB on a slow link).
+/// hanging the downloader thread forever (~60 MB on a slow link).
 const TOTAL_TIMEOUT: Duration = Duration::from_secs(300);
 /// Streaming chunk size.
 const FETCH_CHUNK: usize = 64 * 1024;
 /// Cap on the `content-length`-driven pre-allocation — a broken or
-/// malicious header must not ask for an absurd reservation (the real
-/// file is ~4 MB).
-const MAX_PREALLOC: u64 = 64 * 1024 * 1024;
+/// malicious header must not ask for an absurd reservation (T6a: the real
+/// DB-IP Lite City file is ~60 MB gzipped; 128 MiB keeps the generous
+/// headroom the Country-era 64 MiB cap gave its ~4 MB file).
+const MAX_PREALLOC: u64 = 128 * 1024 * 1024;
 /// HTTP 404 — the month-fallback absorbs it (DB-IP publishes around the 1st).
 const HTTP_NOT_FOUND: u16 = 404;
 
@@ -117,7 +127,7 @@ pub fn default_fetch() -> DbFetch {
     Arc::new(|progress| fetch_db_ip_lite(&DbSource::db_ip_lite(), progress))
 }
 
-/// The bundled DB source: month-stamped DB-IP Lite Country `.mmdb.gz`
+/// The bundled DB source: month-stamped DB-IP Lite City `.mmdb.gz`
 /// URLs, newest first — the previous month is the fallback for the first
 /// days of a month, before DB-IP publishes the new release.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -127,7 +137,7 @@ pub struct DbSource {
 }
 
 impl DbSource {
-    /// The default source: DB-IP Lite Country (CC BY 4.0, no account).
+    /// The default source: DB-IP Lite City (CC BY 4.0, no account).
     pub fn db_ip_lite() -> Self {
         let (year, month) = current_year_month();
         Self {
@@ -316,8 +326,9 @@ fn part_path(target: &Path) -> PathBuf {
 }
 
 /// Decode `(de)compress` the payload to the MMDB bytes. The gzip stream
-/// decodes fully in memory — the ~4 MB gz / tens-of-MB worst case is
-/// inside E15 §5's resident budget for the download's lifetime only.
+/// decodes fully in memory — the ~60 MB gz inflates to a ~127 MB MMDB,
+/// inside E15 §5's resident budget for the download's lifetime only (the
+/// installed reader mmaps it instead of keeping a second copy — T6a).
 fn decoded_bytes(payload: &DbPayload) -> Result<Cow<'_, [u8]>, String> {
     if !payload.gzipped {
         return Ok(Cow::Borrowed(&payload.bytes));
@@ -374,7 +385,7 @@ impl Default for GeoIpDownloader {
 }
 
 impl GeoIpDownloader {
-    /// The downloader over the default source (DB-IP Lite Country).
+    /// The downloader over the default source (DB-IP Lite City).
     pub fn new() -> Self {
         Self::with_fetch(default_fetch())
     }

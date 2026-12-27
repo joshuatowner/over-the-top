@@ -30,7 +30,7 @@ use std::net::{IpAddr, Ipv4Addr};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use super::mmdb::{discover_mmdb, geoip_data_dir, MmdbGeoDb};
+use super::mmdb::{bundled_candidates, bundled_path_for, discover_mmdb, geoip_data_dir, MmdbGeoDb};
 use super::{GeoDb, GeoDbKind, GeoHit, GeoResolver, GeoStatus};
 
 // ---------------------------------------------------------------------------
@@ -337,21 +337,22 @@ fn discovered_name(dir: &Path) -> Option<String> {
     discover_mmdb(dir).and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()))
 }
 
-/// [`discover_mmdb`] preference rules (E15 §3.2): `country` first, then
-/// `city`, then alphabetical; junk and directories ignored; the suffix is
-/// case-insensitive.
+/// [`discover_mmdb`] preference rules (E15 §3.2, T6a): `city` first
+/// (strictly richer than Country), then `country`, then alphabetical; junk
+/// and directories ignored; the suffix is case-insensitive.
 #[test]
 fn discover_mmdb_preference_rules() {
-    // Country beats city and beats alphabetical order.
+    // City beats country and beats alphabetical order.
     let dir = FixtureDir::new("prefer");
-    dir.write_file("acity.mmdb", b"x");
-    dir.write_file("zcountry.mmdb", b"x");
-    assert_eq!(
-        discovered_name(&dir.path).as_deref(),
-        Some("zcountry.mmdb"),
-        "country preference outranks alphabetical"
-    );
-
+    dir.write_file("acountry.mmdb", b"x");
+    dir.write_file("middle.mmdb", b"x");
+    dir.write_file("zcity.mmdb", b"x");
+    assert_eq!(discovered_name(&dir.path).as_deref(), Some("zcity.mmdb"));
+    // Without a city file, country wins over alphabetical.
+    let dir = FixtureDir::new("country-prefer");
+    dir.write_file("acountry.mmdb", b"x");
+    dir.write_file("middle.mmdb", b"x");
+    assert_eq!(discovered_name(&dir.path).as_deref(), Some("acountry.mmdb"));
     // City alone is still a hit.
     let dir = FixtureDir::new("city-only");
     dir.write_file("GeoLite2-City.mmdb", b"x");
@@ -378,6 +379,76 @@ fn discover_mmdb_preference_rules() {
     let dir = FixtureDir::new("case");
     dir.write_file("DB.MMDB", b"x");
     assert_eq!(discovered_name(&dir.path).as_deref(), Some("DB.MMDB"));
+}
+
+/// T6a: the bundled-fallback resolution. `bundled_candidates` lays out the
+/// three packaging geometries relative to the exe (Linux `../share`, macOS
+/// `../Resources`, Windows beside-the-exe), and `bundled_path_for` takes
+/// the first candidate directory that holds a discoverable DB.
+#[test]
+fn bundled_fallback_resolution() {
+    let dir = FixtureDir::new("bundled");
+    let bin = dir.path.join("bin");
+    fs::create_dir_all(&bin).unwrap();
+    let exe = bin.join("over-the-top");
+    // The three candidate layouts, in order.
+    let candidates = bundled_candidates(&exe);
+    assert_eq!(candidates.len(), 3);
+    assert!(
+        candidates[0].ends_with("share/over-the-top/geoip"),
+        "Linux layout"
+    );
+    assert!(candidates[1].ends_with("Resources/geoip"), "macOS layout");
+    assert_eq!(candidates[2], bin.join("geoip"), "Windows .msi layout");
+    // Nothing bundled yet → None (the honest dev-build state).
+    assert_eq!(bundled_path_for(&exe), None);
+    // The Linux-layout bundle wins when present (the scanned path keeps the
+    // exe-relative `bin/..` prefix, so compare the tail components).
+    let linux_dir = dir.path.join("share/over-the-top/geoip");
+    fs::create_dir_all(&linux_dir).unwrap();
+    fs::write(linux_dir.join("dbip-city-lite.mmdb"), b"x").unwrap();
+    let found = bundled_path_for(&exe).expect("Linux-layout bundle found");
+    assert!(found.ends_with("share/over-the-top/geoip/dbip-city-lite.mmdb"));
+    // With the share layout gone, the beside-the-exe `geoip\` (the Windows
+    // .msi layout) is the next hit.
+    fs::remove_dir_all(dir.path.join("share")).unwrap();
+    let win_dir = bin.join("geoip");
+    fs::create_dir_all(&win_dir).unwrap();
+    fs::write(win_dir.join("GeoLite2-City.mmdb"), b"x").unwrap();
+    assert_eq!(
+        bundled_path_for(&exe),
+        Some(win_dir.join("GeoLite2-City.mmdb"))
+    );
+}
+
+/// T6a mmap: the reader is memory-mapped, so two simultaneous opens of the
+/// same file coexist as separate mappings (the resolver-rebuild / second-
+/// surface case) and serve identical lookups. The decode contract itself is
+/// pinned by [`lookup_decodes_country_city_and_misses`], which now runs
+/// through the mmap reader.
+#[test]
+fn concurrent_mmap_mappings_serve_identical_lookups() {
+    let dir = FixtureDir::new("mmap");
+    let path = dir.write_file("GeoLite2-Country.mmdb", &fixture_bytes());
+    let first = MmdbGeoDb::open(&path).expect("first mapping");
+    let second = MmdbGeoDb::open(&path).expect("second mapping while the first lives");
+    for octets in [[200, 1, 2, 3], [100, 2, 3, 4], [5, 6, 7, 8]] {
+        assert_eq!(
+            first.lookup(v4(octets)),
+            second.lookup(v4(octets)),
+            "{octets:?}"
+        );
+    }
+    let de = second.lookup(v4([100, 2, 3, 4])).expect("DE hit");
+    assert_eq!(
+        de.city.as_deref(),
+        Some("Berlin"),
+        "city row via the mapping"
+    );
+    assert!(
+        de.lat.is_some() && de.lon.is_some(),
+        "coords via the mapping"
+    );
 }
 
 /// The drop directory sits under the `over-the-top` project data dir

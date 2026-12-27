@@ -38,11 +38,13 @@ tokio = { version = "1", features = ["rt", "time", "net"] }
 nvml-wrapper = "0.13"
 # T38: statvfs `f_bfree` for df-consistent disk usage (Linux-only dependency).
 libc = "0.2"
-# GN2: offline-first GeoIP MMDB reader (user-supplied DB, zero network calls).
-# Pure Rust, tiny footprint (ipnetwork + memchr + serde + thiserror); the
-# default feature set is used — `mmap` stays off because its `open_mmap` is
-# `unsafe` and a user-swapped DB file makes that contract a footgun.
-maxminddb = "0.34"
+# GN2: offline-first GeoIP MMDB reader (user-supplied or bundled DB, zero
+# network lookups). Pure Rust, tiny footprint (ipnetwork + memchr + serde +
+# thiserror). T6a enables `mmap` so the ~25 MB DB-IP Lite City file costs
+# page-cache RSS instead of a private heap copy; `open_mmap` is `unsafe` and
+# the safety invariant (read-only DB, rename-swap updates) is documented and
+# upheld at the single call site in `ott-core::geoip::mmdb`.
+maxminddb = { version = "0.34", features = ["mmap"] }
 # PA9: gunzip the DB-IP Lite `.mmdb.gz` one-click download. Tiny pure-Rust
 # addition — `miniz_oxide` (its default backend) is already in the tree via
 # `image`, so this adds no new dependency compile, and zero shell is used.

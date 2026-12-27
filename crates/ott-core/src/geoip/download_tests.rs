@@ -60,7 +60,7 @@ fn dir_files(dir: &Path) -> Vec<String> {
 // ---------------------------------------------------------------------------
 
 /// A valid payload installs atomically: the target opens through the real
-/// reader, `discover_mmdb` prefers it (the name carries `country`), and
+/// reader, `discover_mmdb` prefers it (T6a: the name carries `city`), and
 /// no `.part` temp file lingers.
 #[test]
 fn valid_payload_installs_verifiable_db() {
@@ -152,9 +152,14 @@ fn year_month_pins() {
 
 /// The candidate list: newest month first, previous month as the
 /// fallback, both on the official free endpoint with the `.mmdb.gz`
-/// stamp; the clock-driven default keeps the same shape.
+/// stamp; the clock-driven default keeps the same shape. The base URL
+/// itself is pinned literally (T6a: DB-IP Lite **City**, not Country).
 #[test]
 fn db_ip_lite_url_candidates() {
+    assert_eq!(
+        DB_IP_FREE_BASE,
+        "https://download.db-ip.com/free/dbip-city-lite-"
+    );
     assert_eq!(
         db_ip_lite_urls(2026, 12),
         vec![
@@ -262,11 +267,11 @@ fn progress_wires_into_status_stream() {
 // ---------------------------------------------------------------------------
 
 /// Live check — **not part of the hermetic gate** (`#[ignore]`):
-/// downloads the real ~4 MB DB-IP Lite file through the full pipeline
-/// and installs it into a temp dir. Run with
+/// downloads the real ~60 MB DB-IP Lite City file through the full
+/// pipeline and installs it into a temp dir. Run with
 /// `cargo test -p ott-core -- --ignored geoip`.
 #[test]
-#[ignore = "needs network: downloads the real ~4 MB DB-IP Lite file"]
+#[ignore = "needs network: downloads the real ~60 MB DB-IP Lite City file"]
 fn live_db_ip_lite_downloads_and_verifies() {
     let dir = FixtureDir::new("live");
     let target = dir.path.join(DB_FILE_NAME);
@@ -278,8 +283,8 @@ fn live_db_ip_lite_downloads_and_verifies() {
         DownloadStatus::Ready,
         "live download must succeed"
     );
-    let db = MmdbGeoDb::open(&target).expect("installed DB opens");
-    assert!(db.database_type().to_ascii_lowercase().contains("country"));
+    let db = MmdbGeoDb::open(&target).expect("installed DB opens (mmap)");
+    assert!(db.database_type().to_ascii_lowercase().contains("city"));
     let hit = db
         .lookup(IpAddr::V4(Ipv4Addr::new(8, 8, 8, 8)))
         .expect("8.8.8.8 resolves in the real DB");

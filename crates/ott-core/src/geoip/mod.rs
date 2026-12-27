@@ -5,17 +5,18 @@
 //! `06_global_network_r2` reference renders (`GEO LOADED` header chip,
 //! `REMOTE COUNTRIES` tally, the `CC` ledger column):
 //!
-//! - **Offline-first, user-supplied DB (E15 §3.2):** the app ships without
-//!   any database (the eDEX-UI lesson). [`GeoResolver::auto`] scans
-//!   `~/.local/share/over-the-top/geoip/` for a `*.mmdb`; an explicit path
-//!   hook exists for the future `geoip_mmdb_path` setting. No DB →
+//! - **Offline-first DB resolution (E15 §3.2, T6a):** [`GeoResolver::auto`]
+//!   scans the user drop dir `~/.local/share/over-the-top/geoip/` for a
+//!   `*.mmdb` first, then falls back to the release-bundled DB next to the
+//!   executable (`bundled_path_for`); an explicit path hook exists for the
+//!   future `geoip_mmdb_path` setting. No DB anywhere →
 //!   [`GeoStatus::Missing`] → the UI's dim `GEO-OFFLINE` chip (§3.4: missing
 //!   data ≠ critical, never red).
 //! - **Zero network geolocation calls (E15 §3.3, non-negotiable):**
 //!   [`maxminddb`] is a local binary-search reader; remote IPs never leave
 //!   the machine, and the endpoint list stays in-memory only.
-//! - **One-click DB install (PA9):** [`GeoIpDownloader`] fetches the
-//!   permissively licensed DB-IP Lite Country file (CC BY 4.0, no account)
+//! - **One-click DB install (PA9, T6a):** [`GeoIpDownloader`] fetches the
+//!   permissively licensed DB-IP Lite City file (CC BY 4.0, no account)
 //!   with a single static-URL GET — the download carries no user/remote IP
 //!   addresses, so the zero-network-lookup guarantee above holds — and
 //!   installs it atomically into the same drop directory.
@@ -45,6 +46,8 @@ pub use download::{
 };
 pub use local::is_local_ip;
 pub use mmdb::{discover_mmdb, geoip_data_dir, MmdbGeoDb};
+
+use mmdb::bundled_path_for;
 pub use mock::MockGeoDb;
 
 use std::collections::HashMap;
@@ -183,15 +186,24 @@ impl std::fmt::Debug for GeoResolver {
 }
 
 impl GeoResolver {
-    /// Auto-detect: scan the `~/.local/share/over-the-top/geoip/` drop
-    /// directory (E15 §3.2) for a user-supplied MMDB; `Missing` when the
-    /// directory or any `*.mmdb` is absent (the default first-run state —
-    /// the app ships without a DB).
+    /// Auto-detect (E15 §3.2, T6a): scan the user drop dir
+    /// `~/.local/share/over-the-top/geoip/` for an MMDB first, then fall
+    /// back to the release-bundled DB next to the executable
+    /// (`bundled_path_for`); `Missing` when neither holds a `*.mmdb` (the
+    /// honest dev-build state). The drop dir always wins — a user-installed
+    /// DB supersedes the bundle.
     pub fn auto() -> Self {
-        match geoip_data_dir() {
-            Some(dir) => Self::from_dir(&dir),
-            None => Self::offline(),
+        if let Some(dir) = geoip_data_dir() {
+            if let Some(path) = discover_mmdb(&dir) {
+                return Self::open_path(&path);
+            }
         }
+        if let Ok(exe) = std::env::current_exe() {
+            if let Some(path) = bundled_path_for(&exe) {
+                return Self::open_path(&path);
+            }
+        }
+        Self::offline()
     }
 
     /// Scan an explicit drop directory (PA10: the hot-reload seam — the

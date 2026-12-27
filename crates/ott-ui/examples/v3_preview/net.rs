@@ -40,6 +40,18 @@ pub(super) fn build_global_net_3d_rotated(cc: &mut eframe::CreationContext<'_>) 
     PreviewApp::GlobalNet(Box::new(state))
 }
 
+/// T2 target: the globe tilted to the north pole — the view centers at 89°N,
+/// where the old 2° lat/lon grid's meridian convergence was worst (the
+/// equal-area Fibonacci surface's polar verification shot).
+pub(super) fn build_global_net_3d_polar(cc: &mut eframe::CreationContext<'_>) -> PreviewApp {
+    ott_ui::theme::install(cc);
+    let mut state = ott_ui::widgets::global_network::GlobalNetworkState::mock();
+    state.set_lens_mode(ott_ui::widgets::global_network::LensMode::Globe3D);
+    // The pitch clamp's upper bound centers the view exactly on the pole.
+    state.globe_mut().pitch = 89.0 - ott_ui::widgets::global_network::map_2d::HOME_LAT;
+    PreviewApp::GlobalNet(Box::new(state))
+}
+
 /// GN3 sanity target: the `discord` process filter active — the four
 /// discord rows stay crisp while every other row dims (r2 filter render).
 pub(super) fn build_global_net_discord(cc: &mut eframe::CreationContext<'_>) -> PreviewApp {

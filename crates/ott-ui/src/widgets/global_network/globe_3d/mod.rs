@@ -41,6 +41,9 @@ mod world;
 
 #[cfg(test)]
 mod hover_tests;
+/// T2: the equal-area Fibonacci land surface — band-uniform spacing tests.
+#[cfg(test)]
+mod land_tests;
 #[cfg(test)]
 mod tests;
 

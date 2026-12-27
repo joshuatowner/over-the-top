@@ -337,19 +337,6 @@ fn globe_meta_formats_the_center() {
     assert_eq!(globe_meta(&v), "centered on 40.7°N 126.0°E");
 }
 
-/// The 2° mask cell containing `(lon, lat)` + its centre — the cell-centre
-/// grammar `land_dots` resamples (row 0 = 90..88°N, col 0 = 180..178°W).
-fn cell_of(lon: f32, lat: f32) -> (usize, usize, f32, f32) {
-    let col = ((lon + 180.0) / map_2d::mask::STEP) as usize;
-    let row = ((90.0 - lat) / map_2d::mask::STEP) as usize;
-    (
-        col,
-        row,
-        -180.0 + (col as f32 + 0.5) * map_2d::mask::STEP,
-        90.0 - (row as f32 + 0.5) * map_2d::mask::STEP,
-    )
-}
-
 /// QW6a: the surface paints every near-side land cell inside the disc, culls
 /// the far side (strictly fewer dots than the whole mask), and shades toward
 /// the limb — screen distance grows as depth falls.
@@ -387,35 +374,32 @@ fn land_dots_cover_the_near_side_only() {
     }
 }
 
-/// The surface tracks the view: the home cell paints at the default centre;
-/// a 180° yaw culls it and paints the opposite hemisphere instead.
+/// The surface tracks the view: a Fibonacci land dot paints within one cell
+/// pitch (~10px) of the view centre on the home side; a 180° yaw culls it and
+/// paints the opposite hemisphere around the rotated centre instead.
 #[test]
 fn land_dots_track_the_view_center() {
-    let (col, row, clon, clat) = cell_of(map_2d::HOME_LON, map_2d::HOME_LAT);
-    assert!(map_2d::mask::is_land(col, row), "the home cell is land");
     let o = ortho();
-    let home_at = o.project(clon, clat).expect("home side is near");
     assert!(
-        land_dots(&o)
-            .iter()
-            .any(|d| (d.at - home_at).length() < 0.01),
-        "the home-side cell paints a dot"
+        land_dots(&o).iter().any(|d| (d.at - o.at).length() < 10.0),
+        "a land dot paints near the home-side view centre"
     );
-    // 180° yaw (600px right-drag): the home cell hides, central Asia paints.
+    // 180° yaw (600px right-drag): the home side hides, central Asia paints.
     let mut view = GlobeView::default();
     view.apply_drag(vec2(-600.0, 0.0));
     let o2 = Ortho::new(
         Rect::from_min_size(pos2(0.0, 0.0), vec2(740.0, 500.0)),
         view,
     );
-    assert!(o2.project(clon, clat).is_none(), "the home cell is culled");
-    let (col2, row2, clon2, clat2) = cell_of(107.0, 41.0); // Inner Mongolia
-    assert!(map_2d::mask::is_land(col2, row2), "the Asia cell is land");
-    let asia_at = o2.project(clon2, clat2).expect("Asia side is near");
+    assert!(
+        o2.project(map_2d::HOME_LON, map_2d::HOME_LAT).is_none(),
+        "the home side is culled"
+    );
+    let asia_at = o2.project(107.0, 41.0).expect("Asia side is near");
     assert!(
         land_dots(&o2)
             .iter()
-            .any(|d| (d.at - asia_at).length() < 0.01),
+            .any(|d| (d.at - asia_at).length() < 10.0),
         "the opposite hemisphere paints too"
     );
 }

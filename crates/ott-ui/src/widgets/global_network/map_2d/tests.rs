@@ -41,20 +41,20 @@ fn projection_maps_the_crop_honestly() {
 #[test]
 fn land_mask_marks_continents_and_oceans() {
     // DE (~10.5°E, 49.5°N), US (~−100.5°W, 40.5°N), AU (~133.5°E, −25.5°S).
-    assert!(mask::is_land(63, 13), "Germany is land");
-    assert!(mask::is_land(26, 16), "US is land");
-    assert!(mask::is_land(104, 38), "Australia is land");
+    assert!(mask::is_land(95, 19), "Germany is land");
+    assert!(mask::is_land(40, 25), "US is land");
+    assert!(mask::is_land(156, 57), "Australia is land");
     // Mid-Pacific / mid-Atlantic are ocean.
-    assert!(!mask::is_land(13, 29), "mid-Pacific is ocean");
-    assert!(!mask::is_land(43, 29), "mid-Atlantic is ocean");
+    assert!(!mask::is_land(20, 44), "mid-Pacific is ocean");
+    assert!(!mask::is_land(65, 44), "mid-Atlantic is ocean");
     assert!(!mask::is_land(999, 3), "out-of-range degrades");
-    // The 3° grid holds a plausible continent budget (raster = 1523).
+    // The 2° grid holds a plausible continent budget (raster = 6287).
     let dots = mask::land_dots();
-    assert!(dots > 1200 && dots < 1800, "land dots = {dots}");
+    assert!(dots > 5500 && dots < 7000, "land dots = {dots}");
 }
 
 /// QW5a alignment contract: every named city projects inside the lens body
-/// and its containing 3° mask cell is land — an endpoint ring can never float
+/// and its containing 2° mask cell is land — an endpoint ring can never float
 /// in a mask gap (the screenshots' ocean-dot misalignment).
 #[test]
 fn known_cities_land_on_the_mask_inside_the_lens() {
@@ -66,6 +66,10 @@ fn known_cities_land_on_the_mask_inside_the_lens() {
         ("Sydney", -33.9, 151.2),
         ("San Francisco", 37.8, -122.4),
         ("São Paulo", -23.5, -46.6),
+        // QW5c: the coastline-legibility set on the upgraded 2° mask.
+        ("Dublin", 53.35, -6.26),
+        ("Osaka", 34.69, 135.5),
+        ("Rome", 41.89, 12.49),
     ];
     for (name, lat, lon) in cities {
         let at = p
@@ -75,8 +79,8 @@ fn known_cities_land_on_the_mask_inside_the_lens() {
             p.body.contains(at),
             "{name} projects inside the lens body, got {at}"
         );
-        let col = ((lon + 180.0) / 3.0) as usize;
-        let row = ((90.0 - lat) / 3.0) as usize;
+        let col = ((lon + 180.0) / mask::STEP) as usize;
+        let row = ((90.0 - lat) / mask::STEP) as usize;
         assert!(
             mask::is_land(col, row),
             "{name} ({lat}°, {lon}°) falls on ocean cell ({row}, {col})"
@@ -93,8 +97,8 @@ fn centroid_markers_sit_on_land_cells() {
         "US", "CA", "BR", "GB", "FR", "DE", "NL", "IE", "SG", "JP", "KR", "CN", "IN", "AU",
     ] {
         let (lat, lon) = centroid(cc).expect("table entry");
-        let col = ((lon + 180.0) / 3.0) as usize;
-        let row = ((90.0 - lat) / 3.0) as usize;
+        let col = ((lon + 180.0) / mask::STEP) as usize;
+        let row = ((90.0 - lat) / mask::STEP) as usize;
         assert!(
             mask::is_land(col, row),
             "{cc} centroid ({lat}°, {lon}°) is an ocean cell ({row}, {col})"

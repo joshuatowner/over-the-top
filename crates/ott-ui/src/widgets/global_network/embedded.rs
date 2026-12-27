@@ -264,9 +264,9 @@ fn paint_dot_matrix(painter: &egui::Painter, proj: &map_2d::Projection) {
     let dlat = (map_2d::LAT_TOP - map_2d::LAT_BOT) / rows as f32;
     for row in 0..rows {
         let lat = map_2d::LAT_TOP - (row as f32 + 0.5) * dlat;
-        let mrow = (((90.0 - lat) / 3.0) as usize).min(mask::ROWS - 1);
+        let mrow = (((90.0 - lat) / mask::STEP) as usize).min(mask::ROWS - 1);
         for col in 0..mask::COLS {
-            if let Some(p) = proj.project(-180.0 + (col as f32 + 0.5) * 3.0, lat) {
+            if let Some(p) = proj.project(-180.0 + (col as f32 + 0.5) * mask::STEP, lat) {
                 if mask::is_land(col, mrow) {
                     painter.circle_filled(p, map_2d::DOT_R, theme::INK_DIM);
                 }

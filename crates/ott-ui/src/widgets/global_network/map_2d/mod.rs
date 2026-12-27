@@ -319,16 +319,16 @@ fn paint_world(ui: &mut egui::Ui, proj: &Projection, state: &GlobalNetworkState)
     painter.set_clip_rect(proj.body);
     paint_graticule(&painter, proj);
     // Square dot pitch: the row count is derived from the column pitch so
-    // the matrix keeps the r2 pattern's uniform ~7px rhythm (the 3° mask
+    // the matrix keeps the r2 pattern's uniform ~7px rhythm (the 2° mask
     // rows resample onto the finer latitude band).
     let pitch = proj.body.width() / mask::COLS as f32;
     let rows = ((proj.body.height() / pitch).round().max(1.0)) as usize;
     let dlat = (LAT_TOP - LAT_BOT) / rows as f32;
     for row in 0..rows {
         let lat = LAT_TOP - (row as f32 + 0.5) * dlat;
-        let mrow = (((90.0 - lat) / 3.0) as usize).min(mask::ROWS - 1);
+        let mrow = (((90.0 - lat) / mask::STEP) as usize).min(mask::ROWS - 1);
         for col in 0..mask::COLS {
-            if let Some(p) = proj.project(-180.0 + (col as f32 + 0.5) * 3.0, lat) {
+            if let Some(p) = proj.project(-180.0 + (col as f32 + 0.5) * mask::STEP, lat) {
                 if mask::is_land(col, mrow) {
                     painter.circle_filled(p, DOT_R, theme::INK_DIM);
                 }

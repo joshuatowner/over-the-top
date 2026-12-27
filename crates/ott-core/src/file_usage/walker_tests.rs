@@ -128,18 +128,30 @@ fn dropping_the_job_cancels_the_walker() {
 
 #[test]
 fn deep_chain_finalizes_iteratively() {
-    // 800-deep single-child chain (PATH_MAX-bounded): the finalize
-    // cascade is iterative (E12 §5.1 arena rationale) and totals must
-    // tile exactly.
+    // PATH_MAX-bounded single-child chain: the finalize cascade is
+    // iterative (E12 §5.1 arena rationale) and totals must tile exactly.
+    // The depth adapts to the platform PATH_MAX budget (Linux 4096 →
+    // ~800, macOS 1024 → ~180): every level appends a worst-case
+    // `d799`-style segment (4 chars + `/` separator = 5 bytes), and the
+    // fixture-root length + a safety margin come off the top.
+    #[cfg(target_os = "macos")]
+    const PATH_MAX: usize = 1024;
+    #[cfg(not(target_os = "macos"))]
+    const PATH_MAX: usize = 4096;
+
     let fx = FixtureRoot::new("deep");
+    const SEGMENT_MAX: usize = 5; // worst case `d799` + `/`
+    let root_len = fx.root().as_os_str().len();
+    let depth = (PATH_MAX.saturating_sub(root_len + 16) / SEGMENT_MAX).clamp(64, 800);
+
     let mut path = fx.root().to_path_buf();
-    for i in 0..800 {
+    for i in 0..depth {
         path = path.join(format!("d{i}"));
         fs::create_dir(&path).expect("mkdir chain");
     }
     fs::write(path.join("leaf.txt"), [0u8; 7]).expect("write leaf");
     let (_, summary) = scan(fx.root(), &ScanOptions::default());
-    assert_eq!(summary.total_dirs, 801);
+    assert_eq!(summary.total_dirs, depth as u64 + 1);
     assert_eq!(summary.total_files, 1);
     assert_eq!(summary.total_bytes, 7);
     assert!(summary.complete);

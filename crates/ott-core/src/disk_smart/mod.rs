@@ -49,6 +49,10 @@
 mod cache;
 mod hwmon;
 mod mock;
+// T7b: the Windows unprivileged SMART lane (DE1) — the NVMe
+// SMART/Health log page via the protocol-specific storage query +
+// `IOCTL_STORAGE_PREDICT_FAILURE` for everything else.
+mod win32;
 
 #[cfg(all(feature = "udisks", target_os = "linux"))]
 pub mod udisks;
@@ -59,6 +63,10 @@ pub use mock::MockSmartBackend;
 
 #[cfg(all(feature = "udisks", target_os = "linux"))]
 pub use udisks::UdisksSmartBackend;
+
+// T7b: the Windows SMART backend (the provider-seam wiring is T7c).
+#[cfg(target_os = "windows")]
+pub use win32::Win32SmartBackend;
 
 /// Status-first SMART health of one physical disk (E10 §2/§5): the hero
 /// chip leads, the health percentage is secondary.
@@ -286,3 +294,5 @@ impl SmartBackend for NoSmartBackend {
 mod hwmon_tests;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod win32_tests;

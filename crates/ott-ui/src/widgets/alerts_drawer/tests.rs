@@ -42,7 +42,7 @@ fn sample_frame<'a>(
         history,
         history_note: "NEWEST FIRST · CAPPED 200 · TIMES UTC\nIN-MEMORY — RESETS ON RESTART",
         rules,
-        rules_note: "USER FILE MERGES BY ID. TOGGLES =\nSET_ENABLED(ID), INSTANT.",
+        rules_note: "USER FILE MERGES BY ID ·\nTOGGLES SAVE INSTANTLY",
         history_count: 6,
         history_cap: 200,
     }

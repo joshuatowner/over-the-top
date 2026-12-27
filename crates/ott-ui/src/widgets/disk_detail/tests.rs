@@ -384,6 +384,6 @@ fn source_lines_carry_per_drive_provenance() {
     };
     assert_eq!(
         source_line(&view),
-        "SOURCE: /SYS/BLOCK · /PROC/DISKSTATS — LIVE. SMART: UNAVAILABLE (NoUdisks) · DEGRADES PER-FIELD, NEVER PER-VIEW"
+        "SOURCE: /SYS/BLOCK · /PROC/DISKSTATS — LIVE. SMART: UNAVAILABLE (NoUdisks) — OTHER FIELDS STILL LIVE"
     );
 }

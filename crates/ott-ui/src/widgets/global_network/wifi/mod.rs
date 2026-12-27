@@ -1,7 +1,7 @@
 //! WF2: the approved `b1` Wi-Fi tab body (`net_panel_b1_tabs_wifi_1280x760`)
 //! — the radio's own state over the WF1 [`ott_core::net_wifi`] sweep:
 //! association + signal sparkline (left), link rate + frame counters +
-//! unit/degrade contract (middle), channel busy% radar + cached neighbor
+//! units & limits (middle), channel busy% radar + cached neighbor
 //! BSS ledger (right).
 //!
 //! Contract (the `b1` sheet's honesty grammar + SYNTHESIS §4/§5):
@@ -107,7 +107,7 @@ pub struct WifiLayout {
     pub assoc: Rect,
     pub signal: Rect,
     /// Middle column: LINK RATE + FRAME COUNTERS (fixed heads) + the
-    /// UNIT & DEGRADE CONTRACT card (slack).
+    /// UNITS & LIMITS card (slack).
     pub rate: Rect,
     pub counters: Rect,
     pub contract: Rect,
@@ -226,7 +226,7 @@ pub(super) fn paint_lane_note(ui: &mut egui::Ui, rect: Rect, note: &str) {
 /// The pinned footer band: the tab's honesty contract in one dim line
 /// (the DIAG/PORTS sibling grammar).
 fn paint_footnote(ui: &mut egui::Ui, rect: Rect) {
-    let note = "TRUE dBm THROUGHOUT · SCAN LANE = KERNEL CACHE ONLY — TRIGGER LOCKED (CAP_NET_ADMIN) · rfkill = DISPLAY-ONLY · NO #c40606 IN THIS LANE";
+    let note = "TRUE dBm THROUGHOUT · SCAN LANE = KERNEL CACHE ONLY — TRIGGER LOCKED (CAP_NET_ADMIN) · rfkill = DISPLAY-ONLY";
     label_node(ui.ctx(), note);
     ui.painter().text(
         Pos2::new(rect.min.x + PAD_X, rect.max.y - FOOT_H / 2.0),

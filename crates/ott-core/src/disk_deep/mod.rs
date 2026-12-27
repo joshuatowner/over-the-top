@@ -9,8 +9,8 @@
 //!   "hand-rolled scanner" verdict).
 //! - **Allow-list filter:** keep `nvme*n*`, `sd*`, `vd*`, `mmcblk*`;
 //!   everything else (`loop*`, `ram*`, `zram*`, `sr*`, `dm-*`, `md*`,
-//!   `mmcblk0rpmb`, …) is dropped per the v1/lsblk convention — the r2
-//!   footer states it verbatim: "LOOP*/DM*/MD* FILTERED PER V1 RULES".
+//!   `mmcblk0rpmb`, …) is dropped per the lsblk convention — the
+//!   footer states it verbatim: "LOOP*/DM*/MD* FILTERED OUT".
 //! - **Grouping:** the kernel nests partitions under their disk's sysfs
 //!   directory (`/sys/block/sda/sda1`, host-verified on kernel 7.3); the
 //!   scanner walks both the top level and each surviving disk's

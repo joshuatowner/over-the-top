@@ -43,7 +43,7 @@ pub const FOOTNOTE_PITCH: f32 = 16.0;
 /// Footer band height (pinned to the panel bottom).
 pub const FOOTER_H: f32 = 22.0;
 /// The read-only footer (r2 verbatim).
-pub const FOOTER: &str = "READ-ONLY · STAT-WALK · ZERO-SHELL · ZERO-PRIV · V1 NO DELETE ACTIONS";
+pub const FOOTER: &str = "READ-ONLY · NO SHELL · NO PRIVILEGES · NO DELETE ACTIONS";
 /// The sort caption tail (r2: `CHILDREN OF ~ · SORTED GB` + the ▾ mark).
 pub const SORT_CAPTION: &str = "SORTED GB";
 /// Boundary-row count meta (r2: the dashed `— NOT SCANNED` stub).

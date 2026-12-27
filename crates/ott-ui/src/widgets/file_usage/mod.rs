@@ -62,7 +62,7 @@ impl VizMode {
     /// Caption strip text of the framed body (r2 section-header grammar).
     pub const fn caption(self) -> &'static str {
         match self {
-            Self::Sunburst => "SUNBURST — CONCENTRIC RINGS · AREA-HONEST",
+            Self::Sunburst => "SUNBURST — CONCENTRIC RINGS · AREA = SIZE",
             Self::Treemap => "TREEMAP — SQUARIFIED · AREA = GB · 2 PX GAPS",
         }
     }

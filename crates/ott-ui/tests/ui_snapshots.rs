@@ -1453,7 +1453,8 @@ fn export_modal_artifact(harness: &mut Harness<OverTheTopApp>, t: &DetailTargets
 /// T35: the process-detail modal end-to-end — a process-row click opens the
 /// centered overlay (group header, per-PID table, STOP/FORCE STOP buttons);
 /// clicking a PID row selects it (labels switch to `STOP PID 1002`); Stop
-/// executes the safe no-op handler raising the "Kill disabled in POC" banner
+/// executes the safe no-op handler raising the "KILL DISABLED — NO SIGNALS
+/// ARE SENT" banner
 /// with zero side effects (the process list survives untouched); ✕ and
 /// Escape both close it. Exports the modal-open frame for the VLM check.
 #[test]
@@ -1520,7 +1521,9 @@ fn process_detail_modal_open_select_kill_and_close() {
     harness.step(); // one more frame: the banner paints after the click frame
     let found = texts_of(&harness);
     assert!(
-        found.iter().any(|s| s == "Kill disabled in POC"),
+        found
+            .iter()
+            .any(|s| s == "KILL DISABLED — NO SIGNALS ARE SENT"),
         "no-op banner missing: {found:?}"
     );
     assert!(
@@ -1548,7 +1551,9 @@ fn modal_closes(harness: &mut Harness<OverTheTopApp>, t: &DetailTargets) {
         "✕ must close the modal"
     );
     assert!(
-        !found.iter().any(|s| s == "Kill disabled in POC"),
+        !found
+            .iter()
+            .any(|s| s == "KILL DISABLED — NO SIGNALS ARE SENT"),
         "closing must reset the kill feedback"
     );
 

@@ -1,5 +1,5 @@
 //! WF2 `b1` text-panel grammar: the ASSOCIATION / LINK RATE / FRAME
-//! COUNTERS / UNIT & DEGRADE CONTRACT cards — caption rule + right-anchored
+//! COUNTERS / UNITS & LIMITS cards — caption rule + right-anchored
 //! chips + label-left / value-right rows with hairline separators, plus the
 //! shared formatting helpers (MAC, security class, channel run).
 
@@ -277,11 +277,11 @@ pub(super) fn paint_frame_counters(ui: &mut egui::Ui, rect: Rect, radio: &WifiRa
     paint_annunciator_chip(ui.painter(), chip_rect, chip, ChipTone::Quiet, false);
 }
 
-/// The UNIT & DEGRADE CONTRACT card: the lane's honesty contract (the
-/// `b1` sheet's static notes) + the three discipline chips.
+/// The UNITS & LIMITS card: the lane's honesty notes (the `b1` sheet's
+/// static notes) + the two discipline chips.
 pub(super) fn paint_contract(ui: &mut egui::Ui, rect: Rect) {
     paint_panel(ui, rect);
-    let y0 = paint_caption(ui, rect, "UNIT & DEGRADE CONTRACT", &[]);
+    let y0 = paint_caption(ui, rect, "UNITS & LIMITS", &[]);
     let notes = [
         "LINUX: dBm + SURVEY + SCAN CACHE = UNPRIV READS",
         "WIN11 24H2+: SCAN NEEDS LOCATION CONSENT — NEVER PROMPTED IN BACKGROUND",
@@ -290,10 +290,9 @@ pub(super) fn paint_contract(ui: &mut egui::Ui, rect: Rect) {
     ];
     let chips = [
         "rfkill = DISPLAY-ONLY (WRITE = ROOT)",
-        "RADIO BLOCKED = DIM CHIP, NEVER RED (NPT RULE 5)",
-        "SIGNAL RAMP = GRAYSCALE · #c40606 UNUSED IN THIS LANE",
+        "RADIO BLOCKED = DIM CHIP, NEVER RED",
     ];
-    let chip_band_h = 3.0 * 20.0 + 4.0;
+    let chip_band_h = 2.0 * 20.0 + 4.0;
     let mut y = y0 + 6.0;
     for note in notes {
         if y + 12.0 > rect.max.y - chip_band_h {

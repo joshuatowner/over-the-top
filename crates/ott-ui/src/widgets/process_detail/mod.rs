@@ -13,7 +13,7 @@ use crate::{format, theme};
 use super::processes;
 
 /// Feedback banner raised by the no-op kill handler (T35).
-pub const KILL_DISABLED_BANNER: &str = "Kill disabled in POC";
+pub const KILL_DISABLED_BANNER: &str = "KILL DISABLED — NO SIGNALS ARE SENT";
 
 /// v1 `.process-detail-container` font size — Q3 scale value step, so the
 /// modal's rows match the ledger rows they detail (was a private 14px).

@@ -70,7 +70,7 @@ const NOTE_BAND: f32 = NOTE_LINE_H + NOTE_GAP;
 /// SI2 Alt 3: the Tier C rows this ledger deliberately never renders
 /// (content spec §2/§3 — battery/base-clock/DIMM), kept honest by the dim
 /// note line above the footer hint.
-const TIER_C_NOTE: &str = "DESKTOP VARIANT — BATTERY / BASE CLOCK / DIMM ROWS OMITTED (TIER C)";
+const TIER_C_NOTE: &str = "DESKTOP VARIANT — BATTERY / BASE CLOCK / DIMM ROWS OMITTED";
 
 /// The two ledger ladders (D2 README: shared ledger language at two
 /// surfaces), picked from the content-rect height.

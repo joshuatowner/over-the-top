@@ -13,7 +13,7 @@
 //!   `N of M rows` while any filter is active.
 //! - **Honesty chips + footnotes (E15 §3.4/§4):** `GEO LOADED` / `GEO-OFFLINE`
 //!   and `PARTIAL-OWNERSHIP` annunciators, the `OWNERSHIP n/m`, `GEO` and
-//!   `CHURN` footnotes, and the pinned `HONEST SCOPE` line — *per-app country
+//!   `CHURN` footnotes, and the pinned `SCOPE` line — *per-app country
 //!   / endpoints only, no per-peer MB/s without eBPF*.
 //! - **Sharp grammar (P0.1):** rectilinear `0px` filter pills / cells,
 //!   1px `#5C5C5C` frames, white-inverted active cell; `#c40606` never fires

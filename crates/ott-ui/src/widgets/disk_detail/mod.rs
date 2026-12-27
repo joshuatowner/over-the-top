@@ -67,12 +67,11 @@ const LEDGER_INSET: f32 = 24.0;
 /// Content width at or above which the column divider paints.
 const MIN_COLUMNED_WIDTH: f32 = 700.0;
 
-/// Standing footer warning (r2 design decision 2 — health % is a
-/// vendor heuristic; lead with status, never average across disks).
-const HEURISTIC_NOTE: &str =
-    "HEALTH % IS A VENDOR HEURISTIC — LEAD WITH STATUS · NEVER AVERAGED ACROSS DISKS";
+/// Standing footer warning: health % is a vendor-supplied estimate —
+/// the status chip carries the per-disk verdict.
+const HEURISTIC_NOTE: &str = "HEALTH % IS A VENDOR ESTIMATE — THE STATUS CHIP IS THE CALL";
 /// Footer right-column chrome lines.
-const FOOTER_BRAND: &str = "OVER-THE-TOP V3";
+const FOOTER_BRAND: &str = "OVER-THE-TOP";
 const FOOTER_CLOSE: &str = "ESC CLOSE";
 
 /// One frame's Disk Deep-Dive inputs (the DD4/DD5 join): the DD1 physical
@@ -139,7 +138,7 @@ pub fn unavailable_status(reason: SmartUnavailableReason) -> &'static str {
 pub fn source_line(view: &DiskDetailView<'_>) -> String {
     if let SmartHealth::Unavailable(reason) = view.smart.status {
         return format!(
-            "SOURCE: /SYS/BLOCK · /PROC/DISKSTATS — LIVE. SMART: UNAVAILABLE ({}) · DEGRADES PER-FIELD, NEVER PER-VIEW",
+            "SOURCE: /SYS/BLOCK · /PROC/DISKSTATS — LIVE. SMART: UNAVAILABLE ({}) — OTHER FIELDS STILL LIVE",
             reason_word(reason)
         );
     }

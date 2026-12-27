@@ -210,7 +210,7 @@ pub fn derivation_rows(smart: &SmartSnapshot) -> Vec<LedgerRow> {
     ]
 }
 
-/// The `LIVE SYSFS INVENTORY (INTACT)` rows (the r2 sdb story: sysfs stays
+/// The `LIVE SYSFS INVENTORY` rows (the r2 sdb story: sysfs stays
 /// live while SMART is down).
 pub fn sysfs_inventory_rows(disk: &PhysicalDisk) -> Vec<LedgerRow> {
     let rotational = match disk.rotational {

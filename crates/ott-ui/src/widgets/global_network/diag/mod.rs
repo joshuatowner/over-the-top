@@ -105,7 +105,7 @@ pub fn render_diag_tab(ui: &mut egui::Ui, rect: Rect, data: &mut DiagData) {
 /// QW8b/M4: the pinned footer note band — the DIAG tab's honesty contract in
 /// one dim line (the PORTS `BIND SCOPE ONLY …` sibling grammar).
 fn paint_footnote(ui: &egui::Ui, rect: Rect) {
-    let note = "SENDER-SIDE RTT — A SILENT HOP MEANS FILTERED, NEVER ZERO · DNS TIMING IS RESOLVER-LOCAL, NOT INTERNET LATENCY · RUN PROBES ONE PACKET PER HOP";
+    let note = "SILENT HOP = FILTERED, NEVER ZERO · DNS TIMING IS RESOLVER-LOCAL, NOT INTERNET LATENCY · ONE PACKET PER HOP";
     label_node(ui.ctx(), note);
     ui.painter().text(
         Pos2::new(rect.min.x + PAD_X, rect.max.y - FOOT_H / 2.0),

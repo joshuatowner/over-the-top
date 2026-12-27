@@ -45,10 +45,11 @@ pub const COL_GAP: f32 = 12.0;
 pub const LEFT_COL_FRAC: f32 = 0.615;
 /// The filter-row caption (r2 verbatim).
 pub const FILTER_CAP: &str = "FILTER";
-/// Honest-scope band lead (r2 verbatim).
-pub const HONEST_LABEL: &str = "HONEST SCOPE";
-/// The honest-scope line (task-mandated footnote, r2 verbatim).
-pub const HONEST_SCOPE: &str = "per-app country / endpoints only — no per-peer MB/s or RTT without eBPF or active probing (out of scope v1).";
+/// Pinned-band lead (r2 verbatim).
+pub const HONEST_LABEL: &str = "SCOPE";
+/// The pinned scope line (footnote, r2 verbatim).
+pub const HONEST_SCOPE: &str =
+    "per-app country / endpoints only — no per-peer MB/s or RTT without eBPF or active probing.";
 /// Geo attribution line (GEO LOADED mode, r2 verbatim).
 pub const GEO_ATTRIBUTION: &str = "GeoIP: offline GeoLite2-Country (MaxMind, CC BY-SA) · endpoint list in-memory only, never persisted · zero network geolocation calls.";
 /// Geo attribution line (GEO-OFFLINE degrade, E15 §3.4): PA10 replaced the
@@ -56,7 +57,7 @@ pub const GEO_ATTRIBUTION: &str = "GeoIP: offline GeoLite2-Country (MaxMind, CC 
 /// lens's `[DOWNLOAD GEOIP DB]` button carries the source + license).
 pub const GEO_OFFLINE_NOTE: &str = "GeoIP: no DB loaded — one-click DB-IP Lite install available in the map lens · endpoint list in-memory only, never persisted · zero network geolocation calls.";
 /// Surface footer right note (r2 verbatim).
-pub const SURFACE_NOTE: &str = "socket-table layer · ott-core net_sockets";
+pub const SURFACE_NOTE: &str = "socket-table layer · /proc/net";
 /// Lens frame caption + projection meta (GN4 paints the body inside).
 pub const LENS_CAP: &str = "LENS · 2D EQUIRECTANGULAR";
 pub const LENS_META: &str = "projection: plate carrée · GeoLite2-Country";

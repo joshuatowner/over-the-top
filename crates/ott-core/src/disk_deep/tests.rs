@@ -31,8 +31,8 @@ fn classify_keeps_allowed_families() {
 }
 
 /// DD1 filters: loop/ram/zram (snap noise), optical, logical volumes,
-/// RPMB and malformed names are dropped (the r2 footer: "LOOP*/DM*/MD*
-/// FILTERED PER V1 RULES").
+/// RPMB and malformed names are dropped (the footer: "LOOP*/DM*/MD*
+/// FILTERED OUT").
 #[test]
 fn classify_drops_noise_devices() {
     for name in [

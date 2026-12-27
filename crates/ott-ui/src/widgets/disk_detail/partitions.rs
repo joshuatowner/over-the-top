@@ -54,8 +54,8 @@ const BAR_H: f32 = 8.0;
 /// Left-column width at or above which the bar + percent columns
 /// paint (narrower rects keep name + meta only).
 const MIN_BARRED_WIDTH: f32 = BAR_X + BAR_W + 40.0;
-/// The r2 filter-disclosure note (E09 allow-list, verbatim).
-const FILTER_NOTE: &str = "NO OTHER PARTITIONS · LOOP*/DM*/MD* FILTERED PER V1 RULES";
+/// The partition-map filter-disclosure note (allow-list, verbatim).
+const FILTER_NOTE: &str = "NO OTHER PARTITIONS · LOOP*/DM*/MD* FILTERED OUT";
 /// QW3: the bottom note slot below the last drawn row rule (footnote
 /// offset + text half-height) — the section's bottom chrome, shared by
 /// the plan resolver and the painter.

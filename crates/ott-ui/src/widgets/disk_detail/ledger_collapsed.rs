@@ -10,7 +10,7 @@
 //!    under the section header rule (dim `INK_SUB`; red discipline
 //!    holds: no `#c40606` here, the hero chip carries the only red
 //!    SMART story);
-//! 2. the `LIVE SYSFS INVENTORY (INTACT)` ledger (the r2 sdb story's
+//! 2. the `LIVE SYSFS INVENTORY` ledger (the r2 sdb story's
 //!    live half — sysfs stays readable while SMART is down);
 //! 3. a live I/O summary row — the 60 s ring's newest rates — when the
 //!    ring carries samples (per-field degrade: an empty ring simply
@@ -46,7 +46,7 @@ const IO_ROW_DY: f32 = 28.0;
 /// charcoal band instead of stranding the story above empty space, but
 /// the spec rows never turn into air.
 pub(super) const INV_PITCH_MAX: f32 = 64.0;
-const INV_TITLE: &str = "LIVE SYSFS INVENTORY (INTACT)";
+const INV_TITLE: &str = "LIVE SYSFS INVENTORY";
 
 /// The collapsed column's natural content bottom below the section header
 /// rule (QW8b/N8: the stretch's reference — inventory block + the optional
@@ -144,7 +144,7 @@ pub(super) fn paint_collapsed(ui: &mut egui::Ui, rect: Rect, view: &DiskDetailVi
     }
 }
 
-/// The `LIVE SYSFS INVENTORY (INTACT)` ledger below the status row:
+/// The `LIVE SYSFS INVENTORY` ledger below the status row:
 /// title + rule + fixed-pitch rows (the r2 inventory grammar, DD6; the
 /// pitch is the caller-resolved QW8b/N8 stretch). Returns the column's
 /// bottom edge (the last row rule) for the I/O summary row that may

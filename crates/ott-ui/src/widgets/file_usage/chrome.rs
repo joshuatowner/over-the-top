@@ -51,7 +51,7 @@ pub const BREAD_HINT: &str = "CLICK BLOCK OR ROW TO DRILL · BACKSPACE = UP";
 pub const DEDUP_OFF: &str = "DEDUP OFF · HARDLINKS COUNTED PER PATH";
 pub const DEDUP_ON: &str = "DEDUP ON · HARDLINKS COUNTED ONCE";
 /// Cancelled-state right note (E14 §3: partial results kept + labeled).
-pub const CANCELLED_NOTE: &str = "PARTIAL RESULTS KEPT · RESCAN WITH FU6";
+pub const CANCELLED_NOTE: &str = "PARTIAL RESULTS KEPT · REOPEN TO RESCAN";
 /// The indeterminate sweep marker (never a percentage — E14 §3): a white
 /// block head sweeping a 1px-framed channel (PA5 FU-2: the bare grey dash on
 /// a hairline read as a slider thumb, not progress).

@@ -144,6 +144,8 @@ impl OverTheTopApp {
             })
             .collect();
         let sink_ready = self.notifier.available();
+        const DEFAULT_NOTE: &str = "USER FILE MERGES BY ID ·\nTOGGLES SAVE INSTANTLY";
+        let rules_note = self.drawer_rule_note.clone();
         DrawerData {
             engine_meta: format!(
                 "ENGINE {} · {} RULES · SINK: {}",
@@ -169,9 +171,7 @@ impl OverTheTopApp {
             ),
             rules,
             rule_ids,
-            rules_note: self.drawer_rule_note.clone().unwrap_or_else(|| {
-                "USER FILE MERGES BY ID. TOGGLES =\nSET_ENABLED(ID), INSTANT.".to_owned()
-            }),
+            rules_note: rules_note.unwrap_or_else(|| DEFAULT_NOTE.into()),
             history_count: history.len(),
             history_cap: engine.history_cap(),
         }

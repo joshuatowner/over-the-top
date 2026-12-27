@@ -390,7 +390,7 @@ fn paint_footnotes(ui: &egui::Ui, rect: Rect, rows_bottom: f32, state: &GlobalNe
         ),
         _ => "GEO-OFFLINE · country column degrades to — · no DB loaded".to_owned(),
     };
-    let churn = "CHURN   TIME_WAIT listed but excluded from hero EST count (60 s window)";
+    let churn = "CHURN   TIME_WAIT listed but excluded from the EST count (60 s window)";
     for (i, line) in [ownership, geo, churn.to_owned()].into_iter().enumerate() {
         let cy = rows_bottom + FOOT_LEAD + i as f32 * FOOT_PITCH;
         label_node(ctx, &line);

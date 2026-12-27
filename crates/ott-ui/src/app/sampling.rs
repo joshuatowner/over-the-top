@@ -330,3 +330,19 @@ impl OverTheTopApp {
         }
     }
 }
+
+impl OverTheTopApp {
+    /// BA5: deterministic battery seam for the v3 preview harness and layout
+    /// tests — installs a snapshot + pre-filled history and forces the band
+    /// visible (real runs probe the provider instead). WF2: moved here from
+    /// `mod.rs` to keep that file under the 500-line gate.
+    pub fn seed_battery_preview(
+        &mut self,
+        snapshot: ott_core::BatterySnapshot,
+        history: ott_core::BatteryHistory,
+    ) {
+        self.battery_enabled = true;
+        self.battery_snapshot = Some(snapshot);
+        self.battery_history = history;
+    }
+}

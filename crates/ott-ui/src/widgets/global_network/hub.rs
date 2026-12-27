@@ -32,7 +32,7 @@ use crate::{
     format, theme,
     widgets::{
         detail_shell::segmented_toggle,
-        global_network::{chrome, diag, label_node, ports, render_body, GlobalNetworkState},
+        global_network::{chrome, diag, label_node, ports, render_body, wifi, GlobalNetworkState},
         net_status::BadgeOutcome,
         processes,
     },
@@ -66,18 +66,6 @@ impl HubTab {
             HubTab::Ports => "PORTS",
             HubTab::Diag => "DIAG",
             HubTab::Wifi => "WI-FI",
-        }
-    }
-
-    /// The honest pending note for the one tab whose surface build is
-    /// still pending (the P3 Wi-Fi radio lane): a dim caption stating the
-    /// lane is not wired yet — never an empty frame, never stub data
-    /// posing as a ledger. UN5 shipped the PORTS + DIAG bodies; GLOBAL is
-    /// the shipped GN pipeline.
-    fn pending_note(self) -> &'static str {
-        match self {
-            HubTab::Wifi => "WI-FI LANE · PENDING",
-            _ => "",
         }
     }
 }
@@ -373,27 +361,6 @@ pub fn paint_tab_bar(
     resp.clicked.and_then(|i| tabs.get(i).copied())
 }
 
-/// The honest pending state for the one tab whose surface build is still
-/// pending (the P3 Wi-Fi radio lane): a single dim centered note — never
-/// an empty frame, never stub data.
-fn paint_pending_body(ui: &mut egui::Ui, rect: Rect, tab: HubTab) {
-    if rect.width() <= 0.0 || rect.height() <= 0.0 {
-        return;
-    }
-    let note = tab.pending_note();
-    if note.is_empty() {
-        return;
-    }
-    label_node(ui.ctx(), note);
-    ui.painter().text(
-        rect.center(),
-        Align2::CENTER_CENTER,
-        note,
-        theme::exo(theme::MICRO_SIZE),
-        theme::INK_DIM,
-    );
-}
-
 // ── The hub shell ──────────────────────────────────────────────────────────
 
 /// Per-frame inputs for [`render_hub`], bundled as a struct to stay under
@@ -418,15 +385,19 @@ pub struct HubSpec<'a> {
     /// probe run into it; the `RUN` chip sets `run_requested`, which the
     /// app layer clears after spawning the bounded sweep).
     pub diag: &'a mut diag::DiagData,
+    /// WF2: the Wi-Fi tab's sweep inputs — the latest [`WifiTabData`] the
+    /// app layer feeds from its [`ott_core::net_wifi`] provider at ~1 Hz
+    /// while the shell is open (the deterministic `b1` persona in previews).
+    pub wifi: &'a wifi::WifiTabData,
 }
 
 /// Renders the tabbed hub into the shell content `rect`: the header-band
 /// extras (the shipped chrome) → the summary band → the tab bar → the
 /// active tab's body. The GLOBAL tab runs the shipped GN body pipeline
 /// unchanged over the same shared state; PORTS and DIAG run their UN5 tab
-/// bodies over the same [`HubSpec`] readings; WI-FI keeps the honest
-/// pending note until the P3 radio lane lands. Returns the geo-install
-/// action when the GLOBAL tab's `[DOWNLOAD GEOIP DB]` button was clicked.
+/// bodies and WI-FI the approved `b1` body over the same [`HubSpec`]
+/// readings. Returns the geo-install action when the GLOBAL tab's
+/// `[DOWNLOAD GEOIP DB]` button was clicked.
 pub fn render_hub(
     ui: &mut egui::Ui,
     content: Rect,
@@ -457,7 +428,7 @@ pub fn render_hub(
             None
         }
         HubTab::Wifi => {
-            paint_pending_body(ui, layout.body, HubTab::Wifi);
+            wifi::render_wifi_tab(ui, layout.body, spec.wifi);
             None
         }
     }

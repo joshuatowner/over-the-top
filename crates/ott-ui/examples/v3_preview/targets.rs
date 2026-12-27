@@ -206,6 +206,12 @@ pub(crate) const TARGETS: &[TargetSpec] = &[
         build: hub::build_net_hub_diag,
     },
     TargetSpec {
+        name: "net_hub_wifi_1280x760",
+        size: [1280.0, 760.0],
+        run: hub::run_net_hub,
+        build: hub::build_net_hub_wifi,
+    },
+    TargetSpec {
         name: "alerts_bar_on_1440x900",
         size: [1440.0, 900.0],
         run: al4::run_alerts_bar_on,

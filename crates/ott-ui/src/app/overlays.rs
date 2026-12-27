@@ -91,40 +91,6 @@ impl Overlays {
     }
 }
 
-/// DD5: the parent physical disk a clicked partition label belongs to
-/// (`sdb2`/`nvme0n1p2` → `sdb`/`nvme0n1`, a whole-disk row maps to
-/// itself); the longest inventory name wins (`nvme0n1` over `nvme0`).
-/// `None` when no inventory disk claims the label (tmpfs rows, loop
-/// devices) — the deep-dive never opens for a device it cannot describe.
-pub(super) fn parent_disk_for(label: &str, inventory: &[ott_core::PhysicalDisk]) -> Option<String> {
-    inventory
-        .iter()
-        .filter(|d| claims(label, &d.name))
-        .max_by_key(|d| d.name.len())
-        .map(|d| d.name.clone())
-}
-
-/// `true` when `disk` claims `label`: the disk itself, an `p<N>`
-/// partition (NVMe/MMC style), or a trailing-digit partition of a
-/// letter-ending base (sd/vd/xvd style). The digit rule never joins
-/// `nvme0n10` onto `nvme0n1` — a trailing digit on the *disk* name means
-/// a different namespace, not a partition of it.
-fn claims(label: &str, disk: &str) -> bool {
-    if label == disk {
-        return true;
-    }
-    if !label.starts_with(disk) || label.len() == disk.len() {
-        return false;
-    }
-    let rest = &label[disk.len()..];
-    if let Some(digits) = rest.strip_prefix('p') {
-        return !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit());
-    }
-    !rest.is_empty()
-        && rest.bytes().all(|b| b.is_ascii_digit())
-        && !disk.chars().last().is_some_and(|c| c.is_ascii_digit())
-}
-
 impl OverTheTopApp {
     /// DD5: resolve a clicked partition label to its parent physical disk
     /// in the current inventory (never-block `try_lock` — a busy provider
@@ -132,7 +98,7 @@ impl OverTheTopApp {
     pub(super) fn resolve_parent_disk(&mut self, label: &str) -> Option<String> {
         let mut provider = self.provider.try_lock().ok()?;
         let disks = provider.sample_disk_inventory();
-        parent_disk_for(label, &disks)
+        super::panels::parent_disk_for(label, &disks)
     }
 
     /// DD5: open the Disk Deep-Dive shell for a clicked partition label —
@@ -427,6 +393,11 @@ impl OverTheTopApp {
         // sysinfo/disk shells) and the summary band's live readings (each
         // source hides its cell when it has no reading this frame).
         let radio = ott_core::net_wifi::detect();
+        // WF2: tick the Wi-Fi lane while the shell is open (the tab's only
+        // consumer) and hand the hub the owned frame.
+        self.wifi_run
+            .tick(self.started.elapsed().as_millis() as u64);
+        let wifi_data = self.wifi_run.view();
         let rows = self.global_net.rows();
         let (_, listeners, _, _) = self.global_net.counts();
         let band = widgets::global_network::hub::BandData {
@@ -466,6 +437,7 @@ impl OverTheTopApp {
             radio: &radio,
             ports: &ports,
             diag: &mut self.diag_run.data,
+            wifi: &wifi_data,
         };
         let close = widgets::detail_shell::show_detail_shell(ui, screen, &spec, &mut |ui, rect| {
             action = widgets::global_network::hub::render_hub(ui, rect, state, &mut hub_spec);

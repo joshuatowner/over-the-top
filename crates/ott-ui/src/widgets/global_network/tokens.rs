@@ -3,9 +3,11 @@
 //! [`super`] verbatim — re-exported there so every call site stays put).
 
 use eframe::egui::{self, Context, Rect};
-use ott_core::{GeoHit, GeoResolver, SocketRow, SocketState};
+use ott_core::{GeoHit, GeoResolver, Proto, SocketRow, SocketState};
 
-use super::{chrome::PILL_GAP, GlobalNetworkState, LOCAL, TITLE, UNRESOLVED};
+use super::{
+    chrome::PILL_GAP, GlobalNetworkState, LOCAL, MAX_PILLS, STATE_ORDER, TITLE, UNRESOLVED,
+};
 use crate::{
     theme,
     widgets::{
@@ -123,6 +125,95 @@ pub fn header_fit(ctx: &Context, content: Rect, state: &GlobalNetworkState) -> H
         meta_x,
         meta: fit_meta(ctx, &state.header_meta(), room),
         chips_left: slots.actions.max.x - chips_w,
+    }
+}
+
+// ── WF2 line-budget split: the filter/vocabulary helpers ────────────────────
+// Moved verbatim out of [`super`] (the 500-line gate): the surface state's
+// display vocabulary — filter pill/option labels, the geo-unresolved count
+// and the churn note.
+
+impl GlobalNetworkState {
+    /// The process pill labels: `ALL` + the named groups in ledger order
+    /// (cap [`MAX_PILLS`]; the unresolved group has no pill).
+    pub fn pills(&self) -> Vec<String> {
+        let mut pills = vec!["ALL".to_owned()];
+        for group in self.groups().iter().filter(|g| g.name != UNRESOLVED) {
+            if pills.len() > MAX_PILLS {
+                break;
+            }
+            pills.push(group.name.clone());
+        }
+        pills
+    }
+
+    /// The state filter tokens: `ALL` + the tokens present in the table, in
+    /// [`STATE_ORDER`] order.
+    pub fn state_options(&self) -> Vec<String> {
+        let mut out = vec!["ALL".to_owned()];
+        for token in STATE_ORDER {
+            if self.rows.iter().any(|r| state_token(r.row.state) == token) {
+                out.push((*token).to_owned());
+            }
+        }
+        out
+    }
+
+    /// The proto filter tokens (`ALL` + the protos present in the table).
+    pub fn proto_options(&self) -> Vec<String> {
+        let mut out = vec!["ALL".to_owned()];
+        if self.rows.iter().any(|r| r.row.proto == Proto::Tcp) {
+            out.push("TCP".to_owned());
+        }
+        if self.rows.iter().any(|r| r.row.proto == Proto::Udp) {
+            out.push("UDP".to_owned());
+        }
+        out
+    }
+
+    /// The country filter tokens: `ALL` + remote countries count-desc
+    /// (first-appearance tiebreak), then `LOCAL`, then [`UNRESOLVED`] last.
+    pub fn cc_options(&self) -> Vec<String> {
+        let mut counts: Vec<(String, usize)> = Vec::new();
+        for row in &self.rows {
+            match counts.iter_mut().find(|(t, _)| *t == row.cc) {
+                Some((_, n)) => *n += 1,
+                None => counts.push((row.cc.clone(), 1)),
+            }
+        }
+        // Remote countries count-desc (stable → first-appearance tiebreak),
+        // then LOCAL, then the unresolved token last.
+        let mut countries: Vec<(String, usize)> = counts
+            .iter()
+            .filter(|(t, _)| t != LOCAL && t != UNRESOLVED)
+            .cloned()
+            .collect();
+        countries.sort_by_key(|c| std::cmp::Reverse(c.1));
+        let mut out = vec!["ALL".to_owned()];
+        out.extend(countries.into_iter().map(|(t, _)| t));
+        if counts.iter().any(|(t, _)| t == LOCAL) {
+            out.push(LOCAL.to_owned());
+        }
+        if counts.iter().any(|(t, _)| t == UNRESOLVED) {
+            out.push(UNRESOLVED.to_owned());
+        }
+        out
+    }
+
+    /// Remote rows whose geo label degraded to [`UNRESOLVED`] (the GEO
+    /// footnote's unresolved count).
+    pub fn geo_unresolved(&self) -> usize {
+        self.rows
+            .iter()
+            .filter(|r| r.row.raddr.is_some() && r.cc == UNRESOLVED)
+            .count()
+    }
+
+    /// The toolbar churn note (`60s churn +3 / −2`), `None` while the window
+    /// is quiet (never paint a fake zero delta).
+    pub fn churn_note(&self) -> Option<String> {
+        (self.churn_added + self.churn_closed > 0)
+            .then(|| format!("60s churn +{} / −{}", self.churn_added, self.churn_closed))
     }
 }
 

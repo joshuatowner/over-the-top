@@ -27,6 +27,41 @@ pub(super) fn provider_battery_available(provider: &ProviderHandle) -> bool {
         .unwrap_or(false)
 }
 
+/// DD5: the parent physical disk a clicked partition label belongs to
+/// (`sdb2`/`nvme0n1p2` → `sdb`/`nvme0n1`, a whole-disk row maps to
+/// itself); the longest inventory name wins (`nvme0n1` over `nvme0`).
+/// `None` when no inventory disk claims the label (tmpfs rows, loop
+/// devices) — the deep-dive never opens for a device it cannot describe.
+/// WF2: moved here from `overlays.rs` for the 500-line gate.
+pub(super) fn parent_disk_for(label: &str, inventory: &[ott_core::PhysicalDisk]) -> Option<String> {
+    inventory
+        .iter()
+        .filter(|d| claims(label, &d.name))
+        .max_by_key(|d| d.name.len())
+        .map(|d| d.name.clone())
+}
+
+/// `true` when `disk` claims `label`: the disk itself, an `p<N>`
+/// partition (NVMe/MMC style), or a trailing-digit partition of a
+/// letter-ending base (sd/vd/xvd style). The digit rule never joins
+/// `nvme0n10` onto `nvme0n1` — a trailing digit on the *disk* name means
+/// a different namespace, not a partition of it.
+fn claims(label: &str, disk: &str) -> bool {
+    if label == disk {
+        return true;
+    }
+    if !label.starts_with(disk) || label.len() == disk.len() {
+        return false;
+    }
+    let rest = &label[disk.len()..];
+    if let Some(digits) = rest.strip_prefix('p') {
+        return !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit());
+    }
+    !rest.is_empty()
+        && rest.bytes().all(|b| b.is_ascii_digit())
+        && !disk.chars().last().is_some_and(|c| c.is_ascii_digit())
+}
+
 impl OverTheTopApp {
     /// R2: section framing grammar pre-pass — paints the crisp chrome layer
     /// under every widget: drafting corner brackets on the hero instruments

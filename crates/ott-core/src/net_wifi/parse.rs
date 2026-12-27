@@ -12,6 +12,13 @@
 //! (`include/uapi/linux/{netlink,genetlink}.h` — every constant was read
 //! off the host headers, 2026-12-27); size asserts pin the layout at
 //! compile time.
+//!
+//! WF2: only the Linux `nl80211` lane calls the wire framing, so off
+//! Linux the module carries the platform-module dead-code allowance (the
+//! `net_sockets/procfs` precedent) — the IE/security vocabulary the mock
+//! exercises stays live everywhere.
+
+#![cfg_attr(not(target_os = "linux"), allow(dead_code))]
 
 use crate::net_wifi::types::WifiSecurity;
 

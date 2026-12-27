@@ -12,7 +12,7 @@
 /// namespace trap) open nothing.
 #[test]
 fn parent_disk_resolution_claims_partitions_only() {
-    use super::overlays::parent_disk_for;
+    use super::panels::parent_disk_for;
 
     let disk = |name: &str| ott_core::PhysicalDisk {
         name: name.to_owned(),

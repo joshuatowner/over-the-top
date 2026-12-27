@@ -10,6 +10,12 @@
 //!
 //! A frequency outside a plan (or off its 5 MHz grid) resolves to
 //! `None` — the UI hides the channel row, never invents a number.
+//!
+//! WF2: the nl80211 width table only feeds the Linux row lane, so off
+//! Linux the module carries the platform-module dead-code allowance
+//! (the `net_sockets/procfs` precedent) — the band math stays live.
+
+#![cfg_attr(not(target_os = "linux"), allow(dead_code))]
 
 use crate::net_wifi::types::{WifiBand, WifiChannel};
 

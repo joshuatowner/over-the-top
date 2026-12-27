@@ -5,6 +5,7 @@
 //! UN5 tab bodies). The PORTS lens rides the E15 §6 mock socket table;
 //! the DIAG tab seeds the host-truth fixture measured unprivileged on this
 //! host (DIAG_FEASIBILITY §4, 2026-12-22) — zero fabricated numbers.
+use std::collections::VecDeque;
 use std::net::{IpAddr, Ipv4Addr};
 use std::time::Duration;
 
@@ -13,10 +14,12 @@ use egui_kittest::Harness;
 use ott_core::net_diag::{
     DefaultRoute, DnsKind, DnsOutcome, DnsTiming, HopOutcome, RttReading, TraceHop, TraceReport,
 };
+use ott_core::net_wifi::{MockWifiProvider, WifiProvider as _};
 use ott_core::MockTelemetryProvider;
 use ott_ui::widgets::global_network::{
     diag::DiagData,
     hub::{BandData, HubSpec, HubTab},
+    wifi::WifiTabData,
     GlobalNetworkState,
 };
 use ott_ui::widgets::net_status::BadgeOutcome;
@@ -181,6 +184,29 @@ pub(super) fn build_net_hub_diag(cc: &mut eframe::CreationContext<'_>) -> Previe
     PreviewApp::NetHub(Box::new(state))
 }
 
+/// WF2 target: the `b1` Wi-Fi tab — the deterministic `MockWifiProvider`
+/// persona sweep (PERSONA-5G / ch 36 / -52 dBm / 1200.9 Mbit/s / the eight
+/// survey channels / the six cached neighbors) with a synthetic 60-sample
+/// sparkline trace ending at the persona's NOW (the `b1` sheet's own
+/// PERSONA TRACE grammar).
+pub(super) fn build_net_hub_wifi(cc: &mut eframe::CreationContext<'_>) -> PreviewApp {
+    ott_ui::theme::install(cc);
+    let mut state = ott_ui::widgets::global_network::GlobalNetworkState::mock();
+    state.set_hub_tab(HubTab::Wifi);
+    PreviewApp::NetHub(Box::new(state))
+}
+
+/// The `b1` persona frame: the mock sweep + the deterministic synthetic
+/// sparkline trace (jagged around the persona's -52 dBm NOW, never a
+/// production number — the sheet's PERSONA TRACE is synthetic by contract).
+fn wifi_persona() -> WifiTabData {
+    let sample = MockWifiProvider::standard().sample();
+    let history: VecDeque<i8> = (0..60)
+        .map(|i| -52 - (((59 - i) * 13) % 15) as i8)
+        .collect();
+    WifiTabData::from_snapshot(sample, history)
+}
+
 /// UN5 target: the hub shell is painter-only and deterministic — one frame
 /// paints the fixture, ready for `render()`.
 pub(super) fn run_net_hub(harness: &mut Harness<'_, PreviewApp>) {
@@ -201,7 +227,20 @@ pub(super) fn paint_net_hub(ui: &mut egui::Ui, state: &mut GlobalNetworkState) {
         panel_size: egui::Vec2::new(1280.0, 760.0),
     };
     let band = band_fixture(state);
-    let radio = ott_core::net_wifi::WifiDetection::Absent;
+    // WF2: the `WI-FI` tab rides the mock persona (the confirmed-radio
+    // sweep the tab's auto-hide gate needs); every other tab keeps the
+    // host-truth `Absent` 3-tab bar.
+    let (radio, wifi) = if state.hub_tab() == HubTab::Wifi {
+        (
+            ott_core::net_wifi::WifiDetection::Present(vec!["wlan0".to_owned()]),
+            wifi_persona(),
+        )
+    } else {
+        (
+            ott_core::net_wifi::WifiDetection::Absent,
+            WifiTabData::empty(),
+        )
+    };
     let geo = ott_ui::widgets::geo_install::GeoDbView::default();
     let socket_rows: Vec<ott_core::SocketRow> =
         state.rows().iter().map(|r| r.row.clone()).collect();
@@ -217,6 +256,7 @@ pub(super) fn paint_net_hub(ui: &mut egui::Ui, state: &mut GlobalNetworkState) {
         radio: &radio,
         ports: &ports,
         diag: &mut diag,
+        wifi: &wifi,
     };
     let _ = ott_ui::widgets::detail_shell::show_detail_shell(
         ui,

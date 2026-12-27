@@ -26,6 +26,9 @@ mod probes;
 mod sample_log;
 mod sampling;
 mod scale;
+/// WF2: the Wi-Fi lane's sampler state (provider + last sweep + the 60-sample
+/// signal ring) feeding the hub's `WI-FI` tab while the shell is open.
+mod wifi;
 
 pub use cadence::UpdateCadence;
 pub use poller::{PollCadences, TelemetryPoller, NET_LOG_CAPACITY};
@@ -160,6 +163,10 @@ pub struct OverTheTopApp {
     /// and the [`panel_min_size`](crate::layout::panel_min_size) floor plus
     /// the slot fit checks are the only hide mechanisms.
     global_net_enabled: bool,
+    /// WF2: the Wi-Fi lane's sampler state (provider + last sweep + the
+    /// 60-sample signal ring) — ticked only while the Global Network shell
+    /// is open (the `WI-FI` tab's only consumer).
+    wifi_run: wifi::WifiRun,
     /// PA10: the GeoIP one-click download state (downloader + the last
     /// polled status + the Ready-edge reload guard).
     geoip: geo_install::GeoIpInstall,
@@ -361,6 +368,7 @@ impl OverTheTopApp {
             global_net_cadence: UpdateCadence::new(Duration::from_secs(1)),
             socket_churn: ott_core::SocketChurnTracker::new(),
             global_net_enabled: true,
+            wifi_run: wifi::WifiRun::new(),
             // PA10: the one-click GeoIP downloader (poll per frame in
             // `take_frame_snapshot`; the Ready edge hot-reloads the resolver).
             geoip: geo_install::GeoIpInstall::new(),
@@ -397,19 +405,6 @@ impl OverTheTopApp {
     /// `history_samples`-sample pre-seed run (O3 default: 100).
     pub fn cpu_history_len(&self) -> usize {
         self.cpu_history.sample_count()
-    }
-
-    /// BA5: deterministic battery seam for the v3 preview harness and layout
-    /// tests — installs a snapshot + pre-filled history and forces the band
-    /// visible (real runs probe the provider instead).
-    pub fn seed_battery_preview(
-        &mut self,
-        snapshot: ott_core::BatterySnapshot,
-        history: ott_core::BatteryHistory,
-    ) {
-        self.battery_enabled = true;
-        self.battery_snapshot = Some(snapshot);
-        self.battery_history = history;
     }
 }
 

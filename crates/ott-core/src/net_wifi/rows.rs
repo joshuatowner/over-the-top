@@ -4,6 +4,12 @@
 //! kernel field lands as an honest `Option`, malformed rows drop, never
 //! panic. The nl80211 command/attribute constants below were read off
 //! the host headers (`/usr/include/linux/nl80211.h`, 2026-12-27).
+//!
+//! WF2: only the Linux `nl80211` lane calls the row parsers, so off
+//! Linux the module carries the platform-module dead-code allowance (the
+//! `net_sockets/procfs` precedent).
+
+#![cfg_attr(not(target_os = "linux"), allow(dead_code))]
 
 use crate::net_wifi::channel::{channel_from_mhz, channel_width_from_nl80211};
 use crate::net_wifi::parse::{

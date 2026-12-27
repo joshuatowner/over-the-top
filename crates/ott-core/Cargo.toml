@@ -23,12 +23,15 @@ nvml = ["dep:nvml-wrapper"]
 # in-app annunciator remains the source of truth. `zbus` is already in the
 # tree via egui/accesskit, so enabling this adds no new heavy dependency.
 desktop-notify = ["dep:notify-rust"]
-# DD3 (planned hook, deliberately NOT declared yet): `udisks = ["dep:zbus"]`
-# would gate an unprivileged UDisks2 D-Bus SMART backend (E10 §3.1(d))
-# replacing `disk_smart::NoSmartBackend`'s `Unavailable(NoClient)`
-# fallback. The default build stays zero-D-Bus so heavy `zbus` compile
-# churn can never block overnight builds — see the `disk_smart` module
-# docs for the exact interface contract the feature would implement.
+# SA1: real UDisks2 D-Bus SMART backend (`disk_smart::udisks::
+# UdisksSmartBackend`) replacing `NoSmartBackend`'s `Unavailable(NoClient)`
+# fallback on Linux. Off in ott-core itself (standalone consumers stay
+# zero-D-Bus); `ott-ui` forwards it on Linux by default so shipped builds
+# carry real SMART. `zbus` is a Linux-only optional dep pinned to the 5.19
+# copy already in the tree via egui/accesskit (DF4 §3: zero new heavy
+# crates); on non-Linux targets the feature is inert — the backend module
+# and its D-Bus surface never compile.
+udisks = ["dep:zbus"]
 
 [dependencies]
 serde = { workspace = true }
@@ -50,3 +53,13 @@ notify-rust = { workspace = true, optional = true }
 # declarations (`proc_listpids`/`proc_pidinfo`/`proc_pidfdinfo`), per
 # `XPLAT_COLLECTORS.md` §5. Linux builds are unchanged.
 libc = { workspace = true }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+# SA1: UDisks2 D-Bus client for the `udisks`-gated SMART backend. Linux-only
+# and optional: the `udisks` feature (`dep:zbus`) is the only enabler, and
+# on non-Linux targets neither the dep nor the backend compiles (Windows/
+# macOS stay zero-D-Bus). Version pinned to the 5.19 copy already locked
+# via egui-winit → accesskit_unix → atspi (DF4 §3: zero new heavy crates
+# for the shipped binary; the lockfile's 6.8 copy behind `desktop-notify`
+# stays untouched).
+zbus = { version = "5.19", optional = true }

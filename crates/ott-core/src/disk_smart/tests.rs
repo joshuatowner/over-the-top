@@ -88,11 +88,13 @@ fn no_smart_backend_answers_unavailable_for_every_drive() {
     }
 }
 
-/// DF3 provider seam: the live provider answers the honest
-/// build-lacks-client story for every drive, and the hwmon temp fill
-/// only ever *adds* a field — a SATA drive never resolves the NVMe-only
-/// reader, so its degrade stays honest on every host (host-independent:
-/// `NoSmartBackend` never touches sysfs, and the fill is `None`-safe).
+/// DF3/SA1 provider seam: **without** the `udisks` feature the live
+/// provider answers the honest build-lacks-client story for every drive
+/// (DF2 §3.1); **with** it the seam rides the cached UDisks backend —
+/// real stories or honest per-drive reasons, never the build-lacks-client
+/// line. The hwmon temp fill only ever *adds* a field, and its NVMe-only
+/// reader never resolves a SATA name (host-independent: the reader
+/// rejects every non-NVMe name before touching sysfs).
 #[test]
 fn provider_seam_is_honest_and_hwmon_fill_is_nvme_only() {
     use crate::TelemetryProvider as _;
@@ -101,13 +103,22 @@ fn provider_seam_is_honest_and_hwmon_fill_is_nvme_only() {
         let snapshot = provider
             .smart_snapshot(name)
             .unwrap_or_else(|| panic!("{name} must always get a snapshot"));
+        assert_eq!(snapshot.disk, name);
+        #[cfg(all(feature = "udisks", target_os = "linux"))]
+        assert_ne!(
+            snapshot.status,
+            SmartHealth::Unavailable(SmartUnavailableReason::NoClient),
+            "the udisks seam never blames the build for a missing client"
+        );
+        #[cfg(not(all(feature = "udisks", target_os = "linux")))]
         assert_eq!(
             snapshot.status,
             SmartHealth::Unavailable(SmartUnavailableReason::NoClient)
         );
     }
-    let sda = provider.smart_snapshot("sda").expect("sda snapshot");
-    assert!(sda.temp_c.is_none(), "SATA never resolves NVMe hwmon");
+    // The fill is NVMe-only: a SATA drive never resolves the hwmon
+    // reader, so its degrade stays honest on every host.
+    assert!(crate::NvmeHwmonTemp.temp_c("sda").is_none());
 }
 
 /// The trait default is "no story" (the container/chroot seam).

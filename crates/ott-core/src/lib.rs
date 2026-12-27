@@ -62,6 +62,9 @@ pub use disk_smart::{
     SmartAttribute, SmartBackend, SmartHealth, SmartSnapshot, SmartUnavailableReason,
     SMART_CACHE_MIN_S,
 };
+// SA1: the real UDisks2 SMART backend (Linux + `udisks` feature only).
+#[cfg(all(feature = "udisks", target_os = "linux"))]
+pub use disk_smart::udisks::UdisksSmartBackend;
 pub use file_usage::{
     mock_file_usage_tree, recommended_workers, squarified_treemap, sunburst_ring_radii,
     sunburst_rings, sunburst_spans, DirFinished, FileNode, MockFileUsage, MockFileUsageTree,
@@ -209,6 +212,34 @@ pub trait TelemetryProvider: Send {
     }
 }
 
+/// SA1: the Linux + `udisks` SMART path — the real UDisks2 backend
+/// behind the ≥60 s [`CachedSmartBackend`] + sleeping-drive guard. The
+/// cache and its lazy bus connection live in a process-wide static (one
+/// SMART cache per process is the right resource model; the host's
+/// drives are provider-independent). A panic under the lock cannot
+/// corrupt snapshots (immutable clones), so poison is ignored.
+#[cfg(all(feature = "udisks", target_os = "linux"))]
+fn udisks_smart_snapshot(disk: &str) -> Option<SmartSnapshot> {
+    use std::sync::Mutex;
+    static SMART_CACHE: Mutex<Option<CachedSmartBackend<disk_smart::udisks::UdisksSmartBackend>>> =
+        Mutex::new(None);
+    let mut guard = SMART_CACHE.lock().unwrap_or_else(|p| p.into_inner());
+    let cache = guard.get_or_insert_with(|| {
+        CachedSmartBackend::new(disk_smart::udisks::UdisksSmartBackend::new())
+    });
+    let now_s = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let mut snapshot = cache.poll(disk, now_s)?;
+    // DF3 §3.2: the hwmon composite temp fills whenever the snapshot
+    // reports none (NVMe-only reader; reading never wakes a drive).
+    if snapshot.temp_c.is_none() {
+        snapshot.temp_c = disk_smart::NvmeHwmonTemp.temp_c(disk);
+    }
+    Some(snapshot)
+}
+
 impl TelemetryProvider for SysinfoProvider {
     fn sample(&mut self) -> SystemSnapshot {
         sysinfo_provider::SysinfoProvider::sample(self)
@@ -245,21 +276,32 @@ impl TelemetryProvider for SysinfoProvider {
     }
 
     fn smart_snapshot(&mut self, disk: &str) -> Option<SmartSnapshot> {
-        // DD5/E10 §4 default build: zero D-Bus — every drive answers
-        // `Unavailable(NoClient)` (DF2 §3.1: the honest
-        // build-lacks-client story, true even where `udisksd` runs).
-        let mut backend = disk_smart::NoSmartBackend;
-        let mut snapshot = backend.smart_for(disk)?;
-        // DF3 §3.2: the one unprivileged health field — the kernel
-        // hwmon composite temp — fills whenever the snapshot reports
-        // none, so stat row and ledger agree (NVMe-only: the reader
-        // rejects every non-NVMe name, so other families keep their
-        // honest degrade; reading hwmon never wakes a drive — the
-        // kernel fetches the SMART log internally).
-        if snapshot.temp_c.is_none() {
-            snapshot.temp_c = disk_smart::NvmeHwmonTemp.temp_c(disk);
+        // SA1 (Linux + `udisks`): the real UDisks2 backend behind the
+        // ≥60 s cache + sleeping-drive guard — the detail shell
+        // re-samples per frame, so the backend must never be touched
+        // per frame; the process-wide static cache lives in
+        // `udisks_smart_snapshot` above.
+        #[cfg(all(feature = "udisks", target_os = "linux"))]
+        return udisks_smart_snapshot(disk);
+        // DD5/E10 §4 default build (no `udisks` feature): zero D-Bus —
+        // every drive answers `Unavailable(NoClient)` (DF2 §3.1: the
+        // honest build-lacks-client story, true even where `udisksd`
+        // runs).
+        #[cfg(not(all(feature = "udisks", target_os = "linux")))]
+        {
+            let mut backend = disk_smart::NoSmartBackend;
+            let mut snapshot = backend.smart_for(disk)?;
+            // DF3 §3.2: the one unprivileged health field — the kernel
+            // hwmon composite temp — fills whenever the snapshot reports
+            // none, so stat row and ledger agree (NVMe-only: the reader
+            // rejects every non-NVMe name, so other families keep their
+            // honest degrade; reading hwmon never wakes a drive — the
+            // kernel fetches the SMART log internally).
+            if snapshot.temp_c.is_none() {
+                snapshot.temp_c = disk_smart::NvmeHwmonTemp.temp_c(disk);
+            }
+            Some(snapshot)
         }
-        Some(snapshot)
     }
 
     fn sample_partition_usage(&mut self) -> Vec<PartitionUsage> {

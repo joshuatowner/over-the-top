@@ -30,18 +30,19 @@
 //!   attribute table, `sdb` `Unavailable(NoUdisks)`) so DD4–DD6 render
 //!   the r2 stories without D-Bus.
 //!
-//! **Optional `udisks` feature (planned, off by default — NOT wired
-//! yet):** a future `udisks = ["dep:zbus"]` feature would add a
-//! `UdisksSmartBackend` implementing [`SmartBackend`] over the
-//! unprivileged UDisks2 D-Bus client (E10 §3.1(d), the Mission Center
-//! precedent): `org.freedesktop.UDisks2.Drive.Ata` props
-//! (`SmartSupported`/`Enabled`/`Failing`/`PowerOnSeconds`/
-//! `Temperature` (Kelvin, 0 = unknown)/`NumAttributesFailing`/
-//! `NumBadSectors`/`SelftestStatus`) + `SmartGetAttributes()` for the
-//! [`SmartAttribute`] ledger, with `SmartUpdate()` invoked **only** from
-//! [`CachedSmartBackend::refresh`]. Until then heavy `zbus` compile
-//! churn must never block default/overnight builds (E10 §4 v1 verdict:
-//! UDisks-or-`Unavailable`, no direct ioctl path in ott-core).
+//! **The `udisks` feature (SA1 — wired):** `udisks = ["dep:zbus"]` adds
+//! [`udisks::UdisksSmartBackend`], the unprivileged UDisks2 D-Bus client
+//! (E10 §3.1(d), the Mission Center precedent): ATA
+//! (`org.freedesktop.UDisks2.Drive.Ata`) + NVMe
+//! (`org.freedesktop.UDisks2.NVMe.Controller`) typed properties and
+//! `SmartGetAttributes()` ledgers, slotted at the provider seam behind
+//! [`CachedSmartBackend`]. Off in ott-core itself (standalone consumers
+//! stay zero-D-Bus); `ott-ui` forwards it by default on Linux so shipped
+//! builds carry real SMART, while Windows/macOS compile with zero D-Bus
+//! (the `zbus` dep is Linux-only — DF4 §3: pinned to the 5.19 copy
+//! already in the tree). `SmartUpdate()` is deliberately not called —
+//! reads never wake a drive; the explicit refresh wiring (E10 §3.1(d))
+//! belongs to a future refresh seam.
 //!
 //! UI-free by contract: pure `ott-core` data, no `egui`.
 
@@ -49,9 +50,15 @@ mod cache;
 mod hwmon;
 mod mock;
 
+#[cfg(all(feature = "udisks", target_os = "linux"))]
+pub mod udisks;
+
 pub use cache::{CachedSmartBackend, SMART_CACHE_MIN_S};
 pub use hwmon::NvmeHwmonTemp;
 pub use mock::MockSmartBackend;
+
+#[cfg(all(feature = "udisks", target_os = "linux"))]
+pub use udisks::UdisksSmartBackend;
 
 /// Status-first SMART health of one physical disk (E10 §2/§5): the hero
 /// chip leads, the health percentage is secondary.
@@ -258,9 +265,11 @@ pub trait SmartBackend: Send {
 /// build). The view degrades per-field, never per-view (E10 §5 rule 1:
 /// the `UNAVAILABLE` chip + one calm status line; sysfs inventory and
 /// diskstats IO stay live; the NVMe hwmon temp fills at the provider
-/// seam). The planned `udisks` feature (module header) would replace
-/// this with the unprivileged UDisks2 client; heavy `zbus` compile
-/// churn must never block default builds.
+/// seam). The `udisks` feature (SA1, module header) carries the real
+/// unprivileged UDisks2 client — `ott-ui` forwards it by default on
+/// Linux and the provider seam routes through it — while this backend
+/// stays the zero-D-Bus answer for feature-less builds (ott-core
+/// standalone, Windows/macOS, `--no-default-features`).
 #[derive(Debug, Clone, Copy, Default)]
 pub struct NoSmartBackend;
 

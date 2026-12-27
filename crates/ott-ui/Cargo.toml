@@ -18,15 +18,25 @@ workspace = true
 # probe reports no GPU and the VRAM strip stays hidden (visibility is
 # probe-driven — there is no config toggle). `--no-default-features` builds
 # the inert stub path in `ott-core` (byte-identical dashboards without NVML).
-# T34: forwards to `ott-core/nvml`.
-default = ["nvml"]
+# T34: forwards to `ott-core/nvml`. SA1: also forwards `udisks` so Linux
+# builds carry the real UDisks2 SMART backend out of the box (the
+# `ott-core` feature is Linux-only — on Windows/macOS the forward is inert
+# and those builds stay zero-D-Bus).
+default = ["nvml", "udisks"]
 nvml = ["ott-core/nvml"]
+# SA1: forwards to `ott-core/udisks` — the unprivileged UDisks2 D-Bus SMART
+# backend (`disk_smart::udisks::UdisksSmartBackend`) behind a ≥60 s cache.
+# Inert off Linux (the `zbus` dep is Linux-only there); opt out with
+# `--no-default-features --features nvml` for the `NoSmartBackend` stub.
+udisks = ["ott-core/udisks"]
 # AL4: forwards to `ott-core/desktop-notify` — the rate-limited desktop
-# D-Bus notifier sink (E19 §7/§10). Off by default so standard builds stay
-# zero-D-Bus (`notify-rust`/`zbus` never compile); the default sink is the
-# silent `NoopNotifier` and the in-app annunciator stays the source of
-# truth. The desktop notifier's one-shot server probe degrades to a silent
-# no-op on headless hosts.
+# D-Bus notifier sink (E19 §7/§10). Off by default so `notify-rust` (and
+# its own `zbus` copy) never compile into standard builds — SA1's Linux
+# SMART backend links the separate 5.19 `zbus` already in the tree via
+# egui/accesskit, so this stays a zero-cost opt-in. The default sink is
+# the silent `NoopNotifier` and the in-app annunciator stays the source
+# of truth. The desktop notifier's one-shot server probe degrades to a
+# silent no-op on headless hosts.
 desktop-notify = ["ott-core/desktop-notify"]
 # SH2 GPU instanced shader POC — strictly OFF by default: the default CPU
 # `Painter` build never compiles `widgets/gpu_shaders/` (the whole module is

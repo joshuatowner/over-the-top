@@ -21,11 +21,12 @@
 //!   active critical indicator (BAT-1: history stays monochrome).
 //! - **Axis:** `-2H` / `NOW` micro-caps one size step up (BAT-4) under a
 //!   `#333333` baseline.
-//! - **Rest grammar (QW2b):** a `Full` pack at rest (or a driver exposing no
+//! - **Rest grammar (QW2b/QW8b):** a `Full` pack at rest (or a driver exposing no
 //!   power source) carries no measurable rate, and the empty ring carries
 //!   none yet — the band then paints the solid rest floor step over the
 //!   retained coverage with an honest `AT REST` caption (coverage-suffixed
-//!   while short), or the dashed unmeasured rule + `AWAITING SAMPLES` before
+//!   while short) plus the flat SoC charge trace at the current level (100% ⇒
+//!   band top), or the dashed unmeasured rule + `AWAITING SAMPLES` before
 //!   the first sample lands. Never a blank void (`rest.rs`).
 //!
 //! Contracts:
@@ -316,7 +317,7 @@ pub fn horizon_layout(ctx: &egui::Context, rect: Rect, input: &BatteryHeader<'_>
     // QW2b: no measurable rate trace (rest ring or empty ring) ⇒ the rest
     // grammar keeps the band readable instead of blank dead space.
     let rest = if bins.is_empty() && chart_h > 0.0 {
-        rest::rest_mark(ctx, input, left, right, baseline)
+        rest::rest_mark(ctx, input, left, right, baseline, data_top)
     } else {
         None
     };

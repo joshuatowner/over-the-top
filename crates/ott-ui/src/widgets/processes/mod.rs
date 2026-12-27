@@ -16,6 +16,12 @@ use ott_core::{ProcessGroup, ProcessSort};
 
 use crate::{format, theme};
 
+// QW8b line-budget split: the tray's scroll/filler seams live in `filler`
+// (the `diag_data.rs` / `ledger_collapsed.rs` precedent).
+mod filler;
+use filler::{faded_ink, visible_row_window};
+pub use filler::{ledger_filler_end_cap, ledger_filler_rule_ys, row_fade, FILLER_MAX_RULES};
+
 /// v1 body font size for process rows (`common.scss`: 15px) — Q3 scale
 /// value step, shared with every ledger row on the HUD.
 const FONT_SIZE: f32 = theme::VALUE_SIZE;
@@ -181,24 +187,6 @@ pub fn cell_tint(usage_pct: f32, hovered: bool) -> Color32 {
     over(base, usage_pct.clamp(0.0, 1.0) * TINT_CEIL)
 }
 
-/// V-6/V-7: y positions of the dim filler hairlines below a ledger list —
-/// one per row pitch from the first hypothetical empty row down to the panel
-/// bottom, empty once the real rows fill or overflow the tray. The dim
-/// `HAIRLINE` tone keeps them clearly below the real `#444` separators:
-/// ruled empty slots, never ghost data.
-pub fn ledger_filler_rule_ys(rect: Rect, legend_height: f32, rows: usize) -> Vec<f32> {
-    let mut ys = Vec::new();
-    let mut row = rows as f32 + 1.0;
-    loop {
-        let y = rect.min.y + legend_height + row * ROW_HEIGHT - 0.5;
-        if y > rect.max.y - 0.5 {
-            return ys;
-        }
-        ys.push(y);
-        row += 1.0;
-    }
-}
-
 /// Rows in display order for `sort` (v1 `sortEntries`: descending; the
 /// stable name tie-break lives in [`ott_core::sort_groups`]).
 pub fn sorted_rows(groups: &[ProcessGroup], sort: ProcessSort) -> Vec<ProcessGroup> {
@@ -278,11 +266,23 @@ pub fn paint(
         .content_margin(egui::Margin::ZERO)
         .show(ui, |ui| paint_rows(ui, &geo, &rows, max_mem_bytes))
         .inner;
-    // V-7: dim filler hairlines rule the empty tray below the last row.
+    // V-7: dim filler hairlines rule the empty tray below the last row
+    // (capped, QW8b/N2), with the dim `…` end-cap when the cap dropped slots.
     let filler = Stroke::new(SIDE_BORDER, theme::HAIRLINE);
     let entry = (geo.name_x - 2.0 * ENTRY_PAD_X)..=(geo.value_right + ENTRY_PAD_X);
     for y in ledger_filler_rule_ys(rect, LEGEND_HEIGHT, rows.len()) {
         ui.painter().hline(entry.clone(), y, filler);
+    }
+    if let Some(cap_y) = ledger_filler_end_cap(rect, LEGEND_HEIGHT, rows.len()) {
+        label_node(ui.ctx(), "…");
+        let cap_x = (entry.start() + entry.end()) / 2.0;
+        ui.painter().text(
+            Pos2::new(cap_x, cap_y),
+            Align2::CENTER_CENTER,
+            "…",
+            theme::exo(theme::MICRO_SIZE),
+            theme::HAIRLINE,
+        );
     }
     ui.spacing_mut().item_spacing = prev_spacing;
     clicked
@@ -359,18 +359,6 @@ fn paint_legend_button(ui: &mut egui::Ui, button: &Rect, is_mem: bool, sort: &mu
     }
 }
 
-/// O2 virtualization window (REDRAW_AUDIT §3.1): the row indices whose
-/// [y, y + ROW_HEIGHT) band intersects the scroll viewport. The clip rect
-/// is the viewport (screen space) and `origin` (the scroll content origin,
-/// `ui.max_rect().min`) shifts with the scroll offset; floor/ceil include
-/// partially visible edge rows. Shared by the painter and the unit tests.
-fn visible_row_window(clip: Rect, origin: Pos2, row_count: usize) -> std::ops::Range<usize> {
-    let first = (((clip.min.y - origin.y) / ROW_HEIGHT).floor().max(0.0)) as usize;
-    let last = ((((clip.max.y - origin.y) / ROW_HEIGHT).ceil()).max(0.0)) as usize;
-    let first = first.min(row_count);
-    first..last.clamp(first, row_count)
-}
-
 /// Row list inside the scroll area: hover highlight, value tints,
 /// separators, ellipsized name, right-aligned CPU / MEM values. All rects
 /// are absolute screen coordinates anchored at the scroll content origin
@@ -390,7 +378,8 @@ fn paint_rows(
     max_mem_bytes: u64,
 ) -> Option<String> {
     let origin = ui.max_rect().min;
-    let window = visible_row_window(ui.clip_rect(), origin, rows.len());
+    let clip = ui.clip_rect();
+    let window = visible_row_window(clip, origin, rows.len());
     // Keep egui's auto-ids index-stable across scroll positions — the same
     // trick `ScrollArea::show_rows` uses — so a row's hover/click id matches
     // the unvirtualized layout.
@@ -446,7 +435,9 @@ fn paint_rows(
                 Stroke::new(SIDE_BORDER, SEPARATOR),
             );
         }
-        paint_row_text(ui, group, &cells);
+        // QW8b/N1: the partial row at the clip edge fades its glyphs toward
+        // the viewport bottom instead of slicing them mid-glyph.
+        paint_row_text(ui, group, &cells, row_fade(clip.max.y, row.min.y));
     }
 
     // Reserve the full content height so the scroll range covers every row.
@@ -462,10 +453,13 @@ fn paint_rows(
 
 /// Name + two value runs of one row (absolute screen coordinates). The name
 /// band ends at `cells.name_right` (the bar column minus its air gap).
-fn paint_row_text(ui: &mut egui::Ui, group: &ProcessGroup, cells: &RowRects) {
+/// `fade` (QW8b/N1) scales the glyph ink for the partial row at the scroll
+/// clip edge — 1.0 paints every run untouched.
+fn paint_row_text(ui: &mut egui::Ui, group: &ProcessGroup, cells: &RowRects, fade: f32) {
     let font = theme::exo(FONT_SIZE);
     let cy = cells.cpu.min.y + ROW_HEIGHT / 2.0;
     let painter = ui.painter();
+    let ink = faded_ink(theme::PRIMARY, fade);
 
     label_node(ui.ctx(), &group.name);
     let name_w = (cells.name_right - cells.name_x).max(0.0);
@@ -475,7 +469,7 @@ fn paint_row_text(ui: &mut egui::Ui, group: &ProcessGroup, cells: &RowRects) {
         Align2::LEFT_CENTER,
         &name,
         font.clone(),
-        theme::PRIMARY,
+        ink,
     );
 
     let cpu = format!("{:.2}", group.cpu);
@@ -484,7 +478,7 @@ fn paint_row_text(ui: &mut egui::Ui, group: &ProcessGroup, cells: &RowRects) {
         Align2::RIGHT_CENTER,
         &cpu,
         font.clone(),
-        theme::PRIMARY,
+        ink,
     );
     let mem = format::format_binary_bytes(group.mem);
     painter.text(
@@ -492,7 +486,7 @@ fn paint_row_text(ui: &mut egui::Ui, group: &ProcessGroup, cells: &RowRects) {
         Align2::RIGHT_CENTER,
         &mem,
         font,
-        theme::PRIMARY,
+        ink,
     );
 }
 

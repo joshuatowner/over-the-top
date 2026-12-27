@@ -237,6 +237,25 @@ fn column_height(sections: &[LedgerSection], rhythm: &LedgerRhythm) -> f32 {
     h
 }
 
+/// QW8b/N3: ceiling of the extra row pitch the fitted sheet may stretch to
+/// absorb body slack — the dead charcoal band between the last spec row and
+/// the pinned footer/note bands closes without distorting the rhythm.
+const ROW_STRETCH_CAP: f32 = 6.0;
+
+/// QW8b/N3: per-row pitch growth when `columns_h` of content sits in a
+/// `body_h`-tall body with `rows` key/value rows — absorbs the slack evenly,
+/// capped at [`ROW_STRETCH_CAP`]; exact fit, overflow or no rows → 0.
+pub(super) fn row_stretch(columns_h: f32, body_h: f32, rows: usize) -> f32 {
+    if rows == 0 {
+        return 0.0;
+    }
+    let slack = body_h - columns_h;
+    if slack <= 0.0 {
+        return 0.0;
+    }
+    (slack / rows as f32).min(ROW_STRETCH_CAP)
+}
+
 /// Full content-rect height the Alt 3 surface needs to render without
 /// scrolling: identity band + section lead + columns + footer band + note
 /// band.
@@ -315,6 +334,17 @@ pub fn render_sysinfo(ui: &mut egui::Ui, rect: Rect, snap: &SystemInfoSnapshot) 
     let body_bottom = (rect.max.y - FOOTER_BAND - NOTE_BAND).max(body_top);
     if columns_h <= body_bottom - body_top {
         // The ledger fits — the content-fitted modal lands exactly here.
+        // QW8b/N3: on a slack-carrying surface (the fixed 640×580 Alt 3
+        // reference canvas) the row pitch stretches so the sheet fills the
+        // body down to the pinned footer/note bands instead of stranding a
+        // dead charcoal band; the content-fitted modal keeps its natural
+        // rhythm (zero slack, zero stretch).
+        let rows: usize = sections.iter().map(|s| s.rows.len()).sum();
+        let stretch = row_stretch(columns_h, body_bottom - body_top, rows);
+        let rhythm = LedgerRhythm {
+            row_pitch: rhythm.row_pitch + stretch,
+            ..rhythm
+        };
         ledger::paint_ledger(
             ui,
             Pos2::new(rect.min.x, body_top),

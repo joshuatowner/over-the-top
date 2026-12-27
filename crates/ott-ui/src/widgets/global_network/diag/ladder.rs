@@ -13,18 +13,23 @@ use crate::{
     },
 };
 
-use super::{HOP_PITCH, LADDER_W, LADDER_X, PAD_X, TOKEN_X};
+use super::{LADDER_W, LADDER_X, PAD_X, TOKEN_X};
 
 /// The hop ladder: one row per TTL — `N  <router or *>  [bar]  <rtt or
 /// NO REPLY>`. Silent hops are the dim `*` (never `0 ms`, iron rule 3);
 /// the bar scales to the sender-side RTTs; an all-silent trace carries
 /// the `HOPS FILTERED` chip (DIAG §5 rule 4).
+///
+/// `pitch` is the caller-resolved hop-row pitch (QW8b/M4: the card stretches
+/// it across its slack, capped) — the rows tile it from `y` down.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn paint_ladder(
     ui: &egui::Ui,
     card: Rect,
     mut y: f32,
     hops: &[ott_core::net_diag::TraceHop],
     reached: bool,
+    pitch: f32,
 ) {
     let ctx = ui.ctx();
     let painter = ui.painter();
@@ -40,10 +45,10 @@ pub(super) fn paint_ladder(
         .fold(0.0_f64, f64::max);
     let all_silent = !hops.is_empty() && hops.iter().all(|h| h.outcome == HopOutcome::Silent);
     for hop in hops {
-        if y + HOP_PITCH > card.max.y {
+        if y + pitch > card.max.y {
             break;
         }
-        let cy = y + HOP_PITCH / 2.0;
+        let cy = y + pitch / 2.0;
         let ttl = hop.ttl.to_string();
         label_node(ctx, &ttl);
         painter.text(
@@ -67,7 +72,7 @@ pub(super) fn paint_ladder(
                 );
             }
         }
-        y += HOP_PITCH;
+        y += pitch;
     }
     if reached && y < card.max.y {
         label_node(ctx, "REACHED");
@@ -83,7 +88,7 @@ pub(super) fn paint_ladder(
         let label = "HOPS FILTERED";
         let w = chip_rect(ctx, Pos2::ZERO, label, false).width();
         let rect = Rect::from_min_size(
-            Pos2::new(card.max.x - PAD_X - w, y - HOP_PITCH / 2.0 - 9.0),
+            Pos2::new(card.max.x - PAD_X - w, y - pitch / 2.0 - 9.0),
             Vec2::new(w, 18.0),
         );
         paint_annunciator_chip(painter, rect, label, ChipTone::Quiet, false);

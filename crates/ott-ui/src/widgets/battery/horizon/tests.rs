@@ -148,6 +148,44 @@ fn full_rest_paints_a_visible_floor_step() {
     );
 }
 
+/// QW8b/M1: the `FULL` at-rest band also paints its flat SoC charge trace —
+/// the light `#2B2B2B` charge fill under the `#9A9A9A` level line — so the
+/// chart body above the floor rule is never a blank void. The horizon paints
+/// no other `GUIDE_TERTIARY` fill, so the color pins the trace uniquely.
+#[test]
+fn full_rest_paints_the_soc_charge_trace() {
+    let snap = full();
+    let history = rest_history();
+    let output = paint_frame(
+        Some(BatteryHeader {
+            snapshot: &snap,
+            history: Some(&history),
+        }),
+        band_rect(420.0),
+    );
+    assert!(
+        fills(&output).contains(&crate::theme::GUIDE_TERTIARY),
+        "the at-rest band carries the light SoC charge fill"
+    );
+    assert!(
+        strokes(&output).contains(&crate::theme::INK_SUB),
+        "the charge trace rides a #9A9A9A level line"
+    );
+    // The empty ring stays trace-less: only the dashed rule + baseline paint.
+    let empty = ott_core::BatteryHistory::new();
+    let output = paint_frame(
+        Some(BatteryHeader {
+            snapshot: &snap,
+            history: Some(&empty),
+        }),
+        band_rect(420.0),
+    );
+    assert!(
+        !fills(&output).contains(&crate::theme::GUIDE_TERTIARY),
+        "the unmeasured ring carries no charge fill"
+    );
+}
+
 /// Discharging: `#4D4D4D` steps with `#9A9A9A` top edges, the dim marker
 /// arrow — and never white blocks or red above 15% SoC.
 #[test]

@@ -51,8 +51,14 @@ pub const GATEWAY_H: f32 = 92.0;
 pub const DNS_H: f32 = 84.0;
 /// Gap between the stacked cards.
 pub const CARD_GAP: f32 = 12.0;
-/// Hop-row pitch inside the ladder.
+/// Hop-row pitch inside the ladder (the floor of the QW8b/M4 stretch).
 pub const HOP_PITCH: f32 = 19.0;
+/// QW8b/M4: ceiling of the ladder's slack-absorbing pitch stretch — a tall
+/// card distributes its hops down the sheet instead of stopping above a
+/// dead band, but never past twice the natural pitch.
+pub const HOP_PITCH_MAX: f32 = 38.0;
+/// QW8b/M4: pinned footer note band height (the PORTS sibling's grammar).
+pub const FOOT_H: f32 = 20.0;
 /// Ladder bar max width (scaled to the sender-side RTTs).
 pub const LADDER_W: f32 = 520.0;
 /// Row text inset.
@@ -73,22 +79,41 @@ pub fn render_diag_tab(ui: &mut egui::Ui, rect: Rect, data: &mut DiagData) {
     if rect.width() <= 0.0 || rect.height() <= 0.0 {
         return;
     }
-    let mut y = rect.min.y;
+    // QW8b/M4: the pinned footer note band closes the sheet's bottom (the
+    // PORTS sibling's bind-scope grammar); the card stack stops above it and
+    // the INTERNET PATH card takes the remaining height.
+    let body = Rect::from_min_max(rect.min, Pos2::new(rect.max.x, rect.max.y - FOOT_H));
+    let mut y = body.min.y;
     if data.route_v4.is_some() {
-        let card = Rect::from_min_size(rect.min, Vec2::new(rect.width(), GATEWAY_H));
+        let card = Rect::from_min_size(body.min, Vec2::new(body.width(), GATEWAY_H));
         paint_gateway_card(ui, card, data);
         y = card.max.y + CARD_GAP;
     }
     let dns_card = Rect::from_min_size(
-        Pos2::new(rect.min.x, y),
-        Vec2::new(rect.width(), DNS_H.min((rect.max.y - y).max(0.0))),
+        Pos2::new(body.min.x, y),
+        Vec2::new(body.width(), DNS_H.min((body.max.y - y).max(0.0))),
     );
     paint_dns_card(ui, dns_card, data);
     y = dns_card.max.y + CARD_GAP;
-    if data.route_v4.is_some() && y + HOP_PITCH < rect.max.y {
-        let path = Rect::from_min_max(Pos2::new(rect.min.x, y), Pos2::new(rect.max.x, rect.max.y));
+    if data.route_v4.is_some() && y + HOP_PITCH < body.max.y {
+        let path = Rect::from_min_max(Pos2::new(body.min.x, y), Pos2::new(body.max.x, body.max.y));
         paint_path_card(ui, path, data);
     }
+    paint_footnote(ui, rect);
+}
+
+/// QW8b/M4: the pinned footer note band — the DIAG tab's honesty contract in
+/// one dim line (the PORTS `BIND SCOPE ONLY …` sibling grammar).
+fn paint_footnote(ui: &egui::Ui, rect: Rect) {
+    let note = "SENDER-SIDE RTT — A SILENT HOP MEANS FILTERED, NEVER ZERO · DNS TIMING IS RESOLVER-LOCAL, NOT INTERNET LATENCY · RUN PROBES ONE PACKET PER HOP";
+    label_node(ui.ctx(), note);
+    ui.painter().text(
+        Pos2::new(rect.min.x + PAD_X, rect.max.y - FOOT_H / 2.0),
+        Align2::LEFT_CENTER,
+        note,
+        theme::exo(theme::CAP_SIZE),
+        theme::INK_DIM,
+    );
 }
 
 /// The card caption row: `NN TITLE` micro-caps + an optional right-side
@@ -346,7 +371,17 @@ fn paint_path_card(ui: &mut egui::Ui, card: Rect, data: &mut DiagData) {
             );
         }
         Some(TraceReport::Ran { hops, reached, .. }) => {
-            ladder::paint_ladder(ui, card, y, hops.as_slice(), *reached);
+            // QW8b/M4: the ladder absorbs the card's slack — the hop pitch
+            // stretches (capped at twice the natural pitch) so a tall card
+            // distributes its trace down the sheet instead of stopping above
+            // a dead band.
+            let room = card.max.y - y;
+            let pitch = if hops.is_empty() {
+                HOP_PITCH
+            } else {
+                ((room - 6.0) / hops.len() as f32).clamp(HOP_PITCH, HOP_PITCH_MAX)
+            };
+            ladder::paint_ladder(ui, card, y, hops.as_slice(), *reached, pitch);
         }
     }
 }

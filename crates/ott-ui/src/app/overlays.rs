@@ -255,7 +255,9 @@ impl OverTheTopApp {
             mode: self.config.detail_window_mode,
             title: "SETTINGS",
             meta: "",
-            panel_size: egui::Vec2::new(1160.0, 700.0),
+            // QW8b/M2: content-fitted panel (shared const keeps the snapshot
+            // test's click coordinates in lockstep with the paint).
+            panel_size: egui::Vec2::from(widgets::settings::MODAL_PANEL),
         };
         // AL5: the rule editor needs the live rule views (an owned snapshot
         // — the engine borrow ends here) and reports its actions back

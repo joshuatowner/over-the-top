@@ -28,6 +28,12 @@ pub use layout::{layout, FieldRects, RowRects};
 pub use render::{render_settings, MODE_LABELS, STEP_MS, STEP_SAMPLES};
 pub use rules::{paint_section_toggle, render_rules_editor, RuleAction};
 
+/// QW8b/M2: the Settings modal panel size — content-fitted to the two-column
+/// form (banner row + sections + button band), so the shell carries no dead
+/// charcoal band under the shorter column. The app and the snapshot test
+/// share this const so click coordinates can never drift from the paint.
+pub const MODAL_PANEL: (f32, f32) = (1160.0, 470.0);
+
 /// Upper bound for every interval field (60s — a calm ceiling).
 const MAX_INTERVAL_MS: u64 = 60_000;
 /// History-ring sample bounds (the ring is a fixed allocation).

@@ -32,10 +32,11 @@ fn body_split_keeps_the_footer_band_clear() {
 fn body_split_720p_six_rows_reserves_the_io_band() {
     // 1120×720 full view: the body leaves 383 — six partition rows want
     // 336, leaving 47, below the band minimum. The split trades the
-    // filter note's slot for the legible 58px caption band instead of
-    // spilling `READ`/`WRITE` into the footer (the QW3 screenshot bug).
+    // filter note's slot for the legible 64px caption band instead of
+    // spilling `READ`/`WRITE` into the footer (the QW3 screenshot bug;
+    // QW8b/N5 widened the band's bottom moat to 12px).
     let (part, io_h) = body_split(383.0, 6);
-    assert!((part - 325.0).abs() < 0.01, "part={part}");
+    assert!((part - 319.0).abs() < 0.01, "part={part}");
     assert!((io_h - io::MIN_BAND_H).abs() < 0.01, "io={io_h}");
     // A tall body keeps the natural split (whole map + stretched band).
     let (part, io_h) = body_split(763.0, 6);

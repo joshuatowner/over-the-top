@@ -250,6 +250,50 @@ fn ledger_filler_rules_rule_the_empty_tray() {
     );
 }
 
+/// QW8b/N2: the filler is capped — a 5-row list in a tall tray rules at
+/// most [`FILLER_MAX_RULES`] slots instead of a phantom row field, and the
+/// dim `…` end-cap announces the ledger's end in the first dropped slot.
+#[test]
+fn filler_is_capped_with_an_end_cap() {
+    // 500px tray, legend 47: 12 empty pitches below a 5-row list.
+    let rect = Rect::from_min_size(Pos2::ZERO, Vec2::new(400.0, 500.0));
+    let rules = ledger_filler_rule_ys(rect, LEGEND_HEIGHT, 5);
+    assert_eq!(
+        rules.len(),
+        crate::widgets::processes::FILLER_MAX_RULES,
+        "the filler stops at the cap, not the tray bottom"
+    );
+    let cap = ledger_filler_end_cap(rect, LEGEND_HEIGHT, 5).expect("dropped slots announce");
+    assert!(
+        cap > *rules.last().unwrap() && cap < rect.max.y,
+        "the end-cap rides the slot below the capped filler"
+    );
+    // A list that fills the tray (or the 2-rule case under the cap) gets no
+    // end-cap: nothing was dropped.
+    assert!(ledger_filler_end_cap(rect, LEGEND_HEIGHT, 8).is_none());
+    assert!(ledger_filler_end_cap(
+        Rect::from_min_size(Pos2::ZERO, Vec2::new(400.0, 300.0)),
+        LEGEND_HEIGHT,
+        5
+    )
+    .is_none());
+}
+
+/// QW8b/N1: the scroll-row fade — a fully visible row paints at 1.0, the
+/// partial row at the clip edge fades toward zero (its glyphs never slice
+/// mid-glyph at the viewport bottom).
+#[test]
+fn row_fade_fades_only_the_partial_edge_row() {
+    // Row 0 fully inside a 500px clip: opaque.
+    assert_eq!(row_fade(500.0, 0.0), 1.0);
+    // A row starting 482.5px into a 500px clip shows 17.5/35 of its height.
+    let fade = row_fade(500.0, 482.5);
+    assert!((fade - 0.5).abs() < 1e-6, "partial fade");
+    // A row starting at (or past) the clip edge is fully faded.
+    assert_eq!(row_fade(500.0, 500.0), 0.0);
+    assert_eq!(row_fade(500.0, 900.0), 0.0);
+}
+
 /// V-7 headless probe: a 2-row ledger in a tall tray paints its filler
 /// hairlines in the dim `HAIRLINE` tone — visibly below the real `#444`
 /// separators, never ghost data.
@@ -282,8 +326,14 @@ fn paint_rules_the_empty_tray_with_dim_hairlines() {
                 if stroke.color == theme::HAIRLINE)
         })
         .count();
-    // 2 rows: fillers at 151.5 … 291.5 → 5 hairlines.
-    assert_eq!(fillers, 5, "empty tray must carry 5 filler hairlines");
+    // 2 rows in a 300px tray: 5 empty pitches, but the QW8b/N2 cap rules
+    // only `FILLER_MAX_RULES` of them (the `…` end-cap pins the dropped
+    // slot in `filler_is_capped_with_an_end_cap`).
+    assert_eq!(
+        fillers,
+        crate::widgets::processes::FILLER_MAX_RULES,
+        "the empty tray's filler stays capped"
+    );
 }
 
 /// Q5: the clickable ledger chrome — process rows (open the detail modal)

@@ -154,18 +154,36 @@ fn min_height_band_keeps_every_caption_inside() {
     // QW3: at the band minimum the charts compress to zero, yet both
     // caption rows, the header and the rule all stay inside the rect —
     // the pinned footer below never collides with the band chrome.
+    // QW8b/N5: the last row's ink keeps a real moat above the band bottom
+    // (the footer rule in the compressed branch), not a flush 0px.
     for h in [io::MIN_BAND_H, 80.0, 120.0, io::min_band_h(), 240.0] {
         let rect = egui_rect(0.0, 0.0, 560.0, h);
         let layout = io::io_layout(rect, &[sample(1.0, 1.0, 1.0)]);
         assert!(layout.header_cy - 6.0 >= -0.01, "h={h}");
         assert!(layout.rule_y <= h + 0.01, "h={h}");
-        assert!(layout.read.cap_cy + 6.0 <= h + 0.01, "h={h}");
-        assert!(layout.write.cap_cy + 6.0 <= h + 0.01, "h={h}");
+        assert!(layout.read.cap_cy + 6.0 <= h - 5.0, "h={h}");
+        assert!(layout.write.cap_cy + 6.0 <= h - 5.0, "h={h}");
         assert!(layout.write.chart.baseline <= h + 0.01, "h={h}");
     }
     // The minimum is the chrome exactly: two 40px charts at the natural
     // band, and a legible caption-only band at the minimum.
     assert!(io::MIN_BAND_H < io::min_band_h());
+}
+
+/// QW8b/N5: at the band minimum the WRITE caption's ink no longer hugs the
+/// band bottom (the pinned footer rule) — the `BOTTOM_PAD` moat keeps a
+/// visible breathing gap under the last row.
+#[test]
+fn write_row_keeps_an_ink_moat_at_the_band_minimum() {
+    let rect = egui_rect(0.0, 0.0, 560.0, io::MIN_BAND_H);
+    let layout = io::io_layout(rect, &[]);
+    let ink_bottom = layout.write.cap_cy + 6.0;
+    assert!(
+        ink_bottom <= io::MIN_BAND_H - 5.0,
+        "WRITE ink flush with the footer rule: {ink_bottom}"
+    );
+    // The READ/WRITE caption stack still reads top-down without overlap.
+    assert!(layout.write.cap_cy - layout.read.cap_cy >= 16.0);
 }
 
 /// Minimal screen rect for the resolver tests.

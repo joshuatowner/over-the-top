@@ -288,3 +288,23 @@ fn io_summary_line_reads_the_newest_rates_or_degrades() {
         Some("LIVE I/O · READ 96 MB/s · WRITE 24 MB/s")
     );
 }
+
+/// QW8b/N8: the collapsed column's inventory pitch absorbs the column's
+/// slack (capped at twice the natural rhythm) so the sysfs ledger fills
+/// the column down to its bottom instead of stranding a dead charcoal
+/// band under `MODEL (SYSFS)`; exact fit, overflow and empty rows keep
+/// the natural rhythm.
+#[test]
+fn inv_pitch_stretches_within_the_cap() {
+    use super::ledger_collapsed::{inv_pitch, INV_PITCH, INV_PITCH_MAX};
+    // The 5-row natural block bottom below the header rule.
+    let natural = 264.0;
+    // 160px slack over 5 rows → +32, clamped at the 2× ceiling.
+    assert!((inv_pitch(natural, natural + 160.0, 5) - INV_PITCH_MAX).abs() < 1e-6);
+    // 20px slack over 5 rows → +4 under the ceiling.
+    assert!((inv_pitch(natural, natural + 20.0, 5) - (INV_PITCH + 4.0)).abs() < 1e-6);
+    // Exact fit, overflow and no rows: natural rhythm.
+    assert!((inv_pitch(natural, natural, 5) - INV_PITCH).abs() < 1e-6);
+    assert!((inv_pitch(natural, natural - 40.0, 5) - INV_PITCH).abs() < 1e-6);
+    assert!((inv_pitch(natural, natural + 160.0, 0) - INV_PITCH).abs() < 1e-6);
+}

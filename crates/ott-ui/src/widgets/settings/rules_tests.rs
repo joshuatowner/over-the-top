@@ -21,10 +21,19 @@ fn screen() -> egui::Rect {
     egui::Rect::from_min_size(Pos2::ZERO, Vec2::new(1440.0, 900.0))
 }
 
-/// The content rect the app hands the widget (the 1160×700 panel minus the
-/// shell chrome, centered on the screen).
+/// The content rect the app hands the widget — derived from the shared
+/// [`crate::widgets::settings::MODAL_PANEL`] through the real shell geometry,
+/// so the fixture can never drift from the production panel size.
 fn content() -> egui::Rect {
-    egui::Rect::from_center_size(Pos2::new(720.0, 450.0), Vec2::new(1160.0, 700.0))
+    crate::widgets::detail_shell::shell_geometry(
+        crate::widgets::detail_shell::ResolvedMode::InlineModal,
+        screen(),
+        egui::Vec2::new(
+            crate::widgets::settings::MODAL_PANEL.0,
+            crate::widgets::settings::MODAL_PANEL.1,
+        ),
+    )
+    .content
 }
 
 /// The rule views under test (engine order: `cpu_temp_high` first — the

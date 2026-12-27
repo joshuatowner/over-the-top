@@ -230,3 +230,18 @@ fn display_row_fills_from_viewport() {
     assert_eq!(filled.hostname, bare.hostname);
     assert_eq!(filled.disks.len(), bare.disks.len());
 }
+
+/// QW8b/N3: the fitted sheet's row-pitch stretch absorbs the body slack
+/// evenly, capped at [`ROW_STRETCH_CAP`]; exact fit, overflow and empty
+/// sections carry no stretch (the content-fitted modal keeps its rhythm).
+#[test]
+fn row_stretch_absorbs_slack_within_the_cap() {
+    // 40px slack across 20 rows → +2px per row.
+    assert!((row_stretch(400.0, 440.0, 20) - 2.0).abs() < 1e-6);
+    // A slack that would exceed the cap is clamped.
+    assert!((row_stretch(100.0, 1000.0, 10) - ROW_STRETCH_CAP).abs() < 1e-6);
+    // Exact fit, overflow and no rows: natural rhythm.
+    assert_eq!(row_stretch(440.0, 440.0, 20), 0.0);
+    assert_eq!(row_stretch(500.0, 440.0, 20), 0.0);
+    assert_eq!(row_stretch(400.0, 440.0, 0), 0.0);
+}

@@ -9,6 +9,7 @@ use ott_core::{
 };
 
 use super::ports::{addr_token, exposure_label, group_matches, owner_cell, state_label};
+use eframe::egui;
 
 /// One TCP LISTEN row.
 fn listen(laddr: std::net::IpAddr, lport: u16, proc: Option<&str>) -> SocketRow {
@@ -150,4 +151,23 @@ fn census_counts_sockets_not_groups() {
     // Dual-stack grouping: both families answer "who owns port 22?".
     let group = view.groups.iter().find(|g| g.lport == 22).expect("22");
     assert_eq!(group.class, PortClass::WellKnown);
+}
+
+/// QW8b/M3: the ledger body's filler rules let the body take its remaining
+/// height — one per row pitch below the last drawn row, tiling exactly down
+/// to (never past) the body bottom; an overflowing list leaves nothing to
+/// rule.
+#[test]
+fn ledger_fill_rules_take_the_body_height() {
+    let body = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1240.0, 390.0));
+    // 4 drawn rows: COLS_H 20 + 4×26 = 124 is the first rule (the last row's
+    // bottom boundary), tiling the 26px pitch to 384 ≤ 389.5.
+    let ys = super::ports::ledger_fill_rule_ys(body, 4);
+    assert_eq!(ys.first(), Some(&124.0));
+    assert!(ys.last().is_some_and(|y| *y <= body.max.y - 0.5));
+    for pair in ys.windows(2) {
+        assert_eq!((pair[1] - pair[0]) as i32, 26, "the pitch tiles exactly");
+    }
+    // An overflowing list fills the body — nothing left to rule.
+    assert!(super::ports::ledger_fill_rule_ys(body, 100).is_empty());
 }

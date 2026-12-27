@@ -35,11 +35,43 @@ const STATUS_DY: f32 = 24.0;
 const INV_TITLE_DY: f32 = 64.0;
 const INV_RULE_DY: f32 = 8.0;
 const INV_ROW_LEAD: f32 = 24.0;
-const INV_PITCH: f32 = 32.0;
+/// QW8b/N8: natural inventory row pitch (the r2 rhythm) — the floor of the
+/// stretch.
+pub(super) const INV_PITCH: f32 = 32.0;
 const INV_RULE_DY2: f32 = 12.0;
 /// Live I/O summary row lead below the last inventory rule.
 const IO_ROW_DY: f32 = 28.0;
+/// QW8b/N8: ceiling of the inventory pitch stretch — twice the natural
+/// rhythm (the M4 ladder's slack grammar): a tall column closes its dead
+/// charcoal band instead of stranding the story above empty space, but
+/// the spec rows never turn into air.
+pub(super) const INV_PITCH_MAX: f32 = 64.0;
 const INV_TITLE: &str = "LIVE SYSFS INVENTORY (INTACT)";
+
+/// The collapsed column's natural content bottom below the section header
+/// rule (QW8b/N8: the stretch's reference — inventory block + the optional
+/// I/O summary row).
+fn inventory_natural(rows: usize, has_io: bool) -> f32 {
+    let inv_rule = INV_TITLE_DY + INV_RULE_DY;
+    let mut bottom =
+        inv_rule + INV_ROW_LEAD + rows.saturating_sub(1) as f32 * INV_PITCH + INV_RULE_DY2;
+    if has_io {
+        bottom += IO_ROW_DY + 8.0;
+    }
+    bottom
+}
+
+/// QW8b/N8: the inventory row pitch for `rows` rows whose natural block
+/// bottom sits `natural` below the header rule in a `col_h`-tall column —
+/// the natural [`INV_PITCH`], stretched (capped at [`INV_PITCH_MAX`]) when
+/// the column carries slack; exact fit, overflow or no rows → natural.
+pub(super) fn inv_pitch(natural: f32, col_h: f32, rows: usize) -> f32 {
+    let slack = col_h - natural;
+    if rows == 0 || slack <= 0.0 {
+        return INV_PITCH;
+    }
+    (INV_PITCH + slack / rows as f32).min(INV_PITCH_MAX)
+}
 
 /// The one compact status row (DF2 §3.2a): `SMART UNAVAILABLE ·
 /// <reason word> · <one-line why>` — the calm honest line that
@@ -88,12 +120,19 @@ pub(super) fn paint_collapsed(ui: &mut egui::Ui, rect: Rect, view: &DiskDetailVi
         theme::exo(theme::LABEL_SIZE),
         theme::INK_SUB,
     );
+    // QW8b/N8: the inventory pitch absorbs the column's slack (capped) so
+    // the sysfs ledger fills the column down to its bottom instead of
+    // stranding a dead charcoal band under `MODEL (SYSFS)`.
+    let rows = sysfs_inventory_rows(view.disk);
+    let io_line = io_summary_line(view.io);
+    let natural = inventory_natural(rows.len(), io_line.is_some());
+    let pitch = inv_pitch(natural, rect.height() - HEADER_RULE_Y, rows.len());
     // The live sysfs inventory leads the column (the r2 sdb story's
     // live half: sysfs stays readable while SMART is down).
-    let inv_bottom = paint_sysfs_inventory(painter, rect, header_rule, view);
+    let inv_bottom = paint_sysfs_inventory(painter, rect, header_rule, view, pitch);
     // The live I/O summary row when the 60 s ring carries samples
     // (per-field degrade: an empty ring drops the row, never a blank).
-    if let Some(line) = io_summary_line(view.io) {
+    if let Some(line) = io_line {
         label_node(ctx, &line);
         painter.text(
             Pos2::new(rect.min.x, inv_bottom + IO_ROW_DY),
@@ -106,14 +145,16 @@ pub(super) fn paint_collapsed(ui: &mut egui::Ui, rect: Rect, view: &DiskDetailVi
 }
 
 /// The `LIVE SYSFS INVENTORY (INTACT)` ledger below the status row:
-/// title + rule + fixed-pitch rows (the r2 inventory grammar, DD6).
-/// Returns the column's bottom edge (the last row rule) for the I/O
-/// summary row that may follow.
+/// title + rule + fixed-pitch rows (the r2 inventory grammar, DD6; the
+/// pitch is the caller-resolved QW8b/N8 stretch). Returns the column's
+/// bottom edge (the last row rule) for the I/O summary row that may
+/// follow.
 fn paint_sysfs_inventory(
     painter: &egui::Painter,
     rect: Rect,
     header_rule: f32,
     view: &DiskDetailView<'_>,
+    pitch: f32,
 ) -> f32 {
     let ctx = painter.ctx();
     let inv_cy = header_rule + INV_TITLE_DY;
@@ -135,7 +176,7 @@ fn paint_sysfs_inventory(
     // [`super::ledger::row_cys`]) — the old accumulation stretched the
     // rows and pushed `REMOVABLE`/`MODEL` off the column.
     let rows = sysfs_inventory_rows(view.disk);
-    let cys = super::ledger::row_cys(rule, INV_ROW_LEAD, INV_PITCH, rows.len());
+    let cys = super::ledger::row_cys(rule, INV_ROW_LEAD, pitch, rows.len());
     for (row, &cy) in rows.iter().zip(&cys) {
         paint_kv_row(painter, rect, cy, row, INV_RULE_DY2);
     }

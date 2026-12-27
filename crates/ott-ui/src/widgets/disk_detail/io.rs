@@ -39,7 +39,12 @@ const READ_LEAD: f32 = 8.0;
 const WRITE_GAP: f32 = 16.0;
 /// Caption baseline below its own chart top (the in-band top row).
 const CAP_INSET: f32 = 7.0;
-const BOTTOM_PAD: f32 = 6.0;
+/// Bottom pad below the last chart/caption row. QW8b/N5: the pad doubles
+/// as the ink moat of the WRITE row — in the compressed branch (charts at
+/// zero) the caption IS the band's last ink, and the band bottom is the
+/// pinned footer rule, so a flush row would collide with any taller
+/// caption. 12px leaves a visible 6px breathing room under the ink.
+const BOTTOM_PAD: f32 = 12.0;
 /// Chart height at the band's natural height, then the stretch clamp:
 /// taller bodies split the slack between the two charts, never exceeding
 /// [`CHART_MAX_H`] (the r2's 46px charts keep their proportions).

@@ -20,6 +20,10 @@
 //! - **Search (NP3 §1.5):** the query matches port / process / address,
 //!   case-insensitive; an empty result is the honest `NO LISTENER` zero,
 //!   visually distinct from the coverage caveat.
+//! - **Framed ledger body (QW8b/M3):** the ledger panel carries `#444` side
+//!   borders and dim filler rules down its remaining height, so a short
+//!   census reads as a finished ruled ledger instead of dead charcoal
+//!   floating above the pinned footnote.
 //! - **Display-only:** zero kill / elevation affordances anywhere (E15
 //!   §4); monochrome discipline — `#c40606` never fires in this lane.
 
@@ -301,15 +305,38 @@ fn paint_search_card(ui: &mut egui::Ui, rect: Rect, state: &mut GlobalNetworkSta
     );
 }
 
+/// QW8b/M3: y positions of the dim filler rules that let the ledger body
+/// take its remaining height — one per row pitch below the last drawn row,
+/// down to the body bottom. Ruled inside the framed panel the empty ledger
+/// body reads as ledger paper (the processes-tray filler grammar, uncapped:
+/// a detail-sheet ledger's ruled slots are rows, not phantom ones).
+pub fn ledger_fill_rule_ys(body: Rect, rows_drawn: usize) -> Vec<f32> {
+    let mut ys = Vec::new();
+    let mut y = body.min.y + COLS_H + rows_drawn as f32 * ROW_PITCH;
+    while y <= body.max.y - 0.5 {
+        ys.push(y);
+        y += ROW_PITCH;
+    }
+    ys
+}
+
 /// The grouped ledger: column headers + one row per `(proto, lport)`
 /// group passing the search; an empty search result is the honest
 /// `NO LISTENER` zero (never confused with the coverage caveat).
+///
+/// QW8b/M3: the body is a framed panel — `#444` side borders plus dim
+/// filler rules for its remaining height — so a short census reads as a
+/// finished ledger instead of ~350px of dead charcoal above the footnote.
 fn paint_ledger(ui: &mut egui::Ui, rect: Rect, view: &PortsView, query: &str) {
     if rect.height() < COLS_H + ROW_PITCH {
         return;
     }
     let ctx = ui.ctx();
     let painter = ui.painter();
+    // The frame: side borders run the whole body, closing the panel.
+    let side = Stroke::new(1.0, theme::SECONDARY);
+    painter.vline(rect.min.x + 0.5, rect.min.y..=rect.max.y, side);
+    painter.vline(rect.max.x - 0.5, rect.min.y..=rect.max.y, side);
     let x0 = rect.min.x + ROW_PAD_X;
     let head_font = theme::exo(theme::CAP_SIZE);
     for (x, head) in [
@@ -350,12 +377,20 @@ fn paint_ledger(ui: &mut egui::Ui, rect: Rect, view: &PortsView, query: &str) {
     }
     let row_font = theme::exo(theme::LABEL_SIZE);
     let mut y = rect.min.y + COLS_H;
+    let mut drawn = 0usize;
     for group in matched {
         if y + ROW_PITCH > rect.max.y {
             break;
         }
         paint_group_row(ui, rect, y, group, &row_font);
         y += ROW_PITCH;
+        drawn += 1;
+    }
+    // QW8b/M3: rule the body's remaining height inside the frame.
+    let filler = Stroke::new(1.0, theme::HAIRLINE);
+    for rule_y in ledger_fill_rule_ys(rect, drawn) {
+        ui.painter()
+            .hline((rect.min.x + 1.0)..=(rect.max.x - 1.0), rule_y, filler);
     }
 }
 

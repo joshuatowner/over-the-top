@@ -345,3 +345,40 @@ fn painted_chrome_interacts() {
     // The drilled state did not survive the copy frame (no drill side effect).
     assert!(state.drill().is_empty());
 }
+
+/// QW8b/N7: the ledger row pitch stretches (capped at [`ledger::ROW_PITCH_SLACK`])
+/// to absorb the column's slack so a short child list fills the framed panel
+/// down to its footnotes; an exact fit or an overflowing list keeps the
+/// natural rhythm.
+#[test]
+fn row_pitch_stretches_within_the_cap() {
+    // 7 rows in 468px: natural 378, slack 90 → +12.86 capped at +12.
+    assert_eq!(
+        crate::widgets::file_usage::ledger::row_pitch(0.0, 468.0, 7),
+        crate::widgets::file_usage::ledger::ROW_PITCH
+            + crate::widgets::file_usage::ledger::ROW_PITCH_SLACK
+    );
+    // A partial slack stretches proportionally.
+    let partial = crate::widgets::file_usage::ledger::row_pitch(0.0, 420.0, 7);
+    assert!(
+        partial > crate::widgets::file_usage::ledger::ROW_PITCH
+            && partial
+                < crate::widgets::file_usage::ledger::ROW_PITCH
+                    + crate::widgets::file_usage::ledger::ROW_PITCH_SLACK,
+        "partial slack stretches under the cap"
+    );
+    // Exact fit and overflow keep the natural rhythm.
+    assert_eq!(
+        crate::widgets::file_usage::ledger::row_pitch(0.0, 378.0, 7),
+        crate::widgets::file_usage::ledger::ROW_PITCH
+    );
+    assert_eq!(
+        crate::widgets::file_usage::ledger::row_pitch(0.0, 200.0, 7),
+        crate::widgets::file_usage::ledger::ROW_PITCH
+    );
+    // No rows: nothing to distribute.
+    assert_eq!(
+        crate::widgets::file_usage::ledger::row_pitch(0.0, 468.0, 0),
+        crate::widgets::file_usage::ledger::ROW_PITCH
+    );
+}

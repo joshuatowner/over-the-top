@@ -48,8 +48,10 @@ pub fn render_settings(
         return;
     }
     let geo = super::layout::layout(rect);
-    section(ui, Pos2::new(rect.min.x, rect.min.y), geo.col_w, "POLLING");
-    section(ui, Pos2::new(geo.rx, rect.min.y), geo.col_w, "NETWORK");
+    // QW8b/M2: the banner band owns the content's top row; the four section
+    // titles start below it (DISPLAY rides the left column, FILE the right).
+    section(ui, Pos2::new(rect.min.x, geo.top), geo.col_w, "POLLING");
+    section(ui, Pos2::new(geo.rx, geo.top), geo.col_w, "NETWORK");
     section(ui, geo.display_title, geo.col_w, "DISPLAY");
     section(ui, geo.file_title, geo.col_w, "FILE");
     paint_steppers(ui, state, &geo);
@@ -314,11 +316,13 @@ fn paint_band(ui: &mut egui::Ui, state: &mut SettingsState, geo: &FieldRects) {
     }
     let ctx = ui.ctx().clone();
     let painter = ui.painter();
+    // QW8b/M2: the banner reads as the form's top status row — left-aligned
+    // on the content edge, directly above the sections it validates.
     if let Some((text, is_error)) = state.banner() {
         label_node(&ctx, &text);
         painter.text(
-            Pos2::new(geo.banner.center().x, geo.banner.center().y),
-            Align2::CENTER_CENTER,
+            Pos2::new(geo.banner.min.x, geo.banner.center().y),
+            Align2::LEFT_CENTER,
             &text,
             theme::exo(theme::LABEL_SIZE),
             if is_error { ERROR } else { theme::INK_SUB },

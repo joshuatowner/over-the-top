@@ -306,6 +306,14 @@ fn full_rest_state_spans_the_window_with_a_plain_caption() {
         (layout.left..=layout.right).contains(&rest.label_anchor.x),
         "the caption clamps inside the band"
     );
+    // QW8b/M1: 100% SoC pins the flat charge trace to the band top.
+    let soc_y = rest
+        .soc_y
+        .expect("retained coverage carries a charge trace");
+    assert!(
+        (soc_y - layout.data_top).abs() < 1.0,
+        "100% SoC ⇒ the trace rides the band top"
+    );
     assert!(layout.marker.is_none(), "rest is off-discharge");
 }
 
@@ -333,6 +341,14 @@ fn short_rest_history_labels_its_coverage() {
         "a 1-minute coverage hugs the NOW edge"
     );
     assert!(rest.label_anchor.x >= layout.left);
+    // QW8b/M1: the charge trace stays inside the chart at any SoC.
+    let soc_y = rest
+        .soc_y
+        .expect("retained coverage carries a charge trace");
+    assert!(
+        soc_y >= layout.data_top && soc_y <= layout.baseline,
+        "the SoC trace rides inside the chart"
+    );
 }
 
 /// QW2b: before the first sample lands there is nothing to trace — the band
@@ -353,6 +369,10 @@ fn empty_ring_marks_the_unmeasured_window() {
     let rest = layout.rest.expect("the rest grammar");
     assert!(rest.dashed, "an empty ring is unmeasured, not at rest");
     assert_eq!(rest.label, "AWAITING SAMPLES");
+    assert!(
+        rest.soc_y.is_none(),
+        "the unmeasured ring carries no charge trace"
+    );
     assert!(
         (rest.x0 - layout.left).abs() < 1e-3,
         "rule spans the window"

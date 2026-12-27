@@ -116,18 +116,20 @@ fn sunburst_polar_hit_maps_points_to_cells() {
     }
 }
 
-/// The treemap flatten replaces the branch at depth 1, re-ranks globally
-/// size-descending and conserves the total size.
+/// QW8b/M5: the treemap tiles the child-level taxonomy — the same nodes the
+/// ledger lists and the sunburst's ring 0 tiles — re-ranked globally
+/// size-descending with the total size conserved; the subdivision branch is
+/// never flattened in (one breadcrumb, one taxonomy).
 #[test]
-fn treemap_flatten_replaces_the_branch_and_reranks() {
+fn treemap_tiles_the_child_level_taxonomy() {
     let state = FileUsageState::mock_completed();
     let d = viz::data(&state);
     let (flat, ranks) = viz::treemap::draw_cells(&d);
-    assert_eq!(flat.len(), 9); // 7 kids - Projects + 3 branch kids
-    assert!(!flat.iter().any(|c| c.idx == IDX_PROJECTS));
-    assert!(flat.iter().any(|c| c.idx == IDX_MODELS));
+    assert_eq!(flat.len(), d.kids.len());
+    assert!(flat.iter().any(|c| c.idx == IDX_PROJECTS));
+    assert!(!flat.iter().any(|c| c.idx == IDX_MODELS));
     let pos0 = ranks.iter().position(|&r| r == 0).unwrap();
-    assert_eq!(flat[pos0].idx, IDX_MODELS); // models is the largest leaf
+    assert_eq!(flat[pos0].idx, IDX_PROJECTS); // the largest child leads
     let sum: u64 = flat.iter().map(|c| c.bytes).sum();
     let kids_sum: u64 = d.kids.iter().map(|c| c.bytes).sum();
     assert_eq!(sum, kids_sum);
@@ -157,7 +159,9 @@ fn treemap_cell_click_drills_in_parity() {
     click_at(body, Pos2::new(40.0, 200.0), |ui| {
         viz::paint(ui, body, &mut state)
     });
-    assert_eq!(state.current(), IDX_MODELS);
+    // QW8b/M5: the top-left strip is now the largest *child* (Projects),
+    // the taxonomy the ledger and sunburst ring 0 share.
+    assert_eq!(state.current(), IDX_PROJECTS);
     let cursor = cursor_icon_at(body, Pos2::new(40.0, 200.0), |ui| {
         let mut st = FileUsageState::mock_completed();
         st.select_mode(Some(VizMode::Treemap.index()));

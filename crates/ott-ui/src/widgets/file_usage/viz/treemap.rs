@@ -1,10 +1,12 @@
 //! FU5 treemap painter: the squarified area = GB treemap (FU3 Bruls solver,
-//! R05 `2 PX GAPS`) over the shared [`VizData`] cells — the subdivision
-//! branch replaces its parent at depth 1 (the r2 `DEPTH 2` caption story),
-//! fills from the [`super::rank_color`] ladder with contrast-safe labels,
-//! the `1 SKIPPED` chip on skipped cells and the mount-boundary footnote.
-//! Hover outlines the cell + tooltip; clicks drill via
-//! [`FileUsageState::drill_into_deep`]. `#c40606` never fires here.
+//! R05 `2 PX GAPS`) over the shared [`VizData`] cells — QW8b/M5: the
+//! child-level taxonomy, the same nodes the ledger lists and the sunburst's
+//! ring 0 tiles (the mode toggle never swaps taxonomies under one
+//! breadcrumb); the subdivision branch stays a drill target, never a flat
+//! replacement. Fills from the [`super::rank_color`] ladder with
+//! contrast-safe labels, the `1 SKIPPED` chip on skipped cells and the
+//! mount-boundary footnote. Hover outlines the cell + tooltip; clicks drill
+//! via [`FileUsageState::drill_into_deep`]. `#c40606` never fires here.
 
 use eframe::egui::{self, Align2, Color32, Pos2, Rect, Sense, Stroke, StrokeKind, Vec2};
 
@@ -39,27 +41,23 @@ pub const LABEL_MIN_W: f32 = 64.0;
 pub const LABEL_MIN_H: f32 = 40.0;
 /// The `1 SKIPPED` chip needs this much cell height.
 pub const CHIP_MIN_H: f32 = 78.0;
-/// Chip top offset inside a cell.
-pub const CHIP_TOP: f32 = 50.0;
+/// Chip top offset inside a cell (QW8b/N6: clears the `N F · N D` count
+/// line — the meta run centers at dy 46 and spans ~41–51, so the chip's top
+/// border starts at 58 for a visible breathing gap).
+pub const CHIP_TOP: f32 = 58.0;
 /// Fill brightness above which labels invert to the dark ink.
 pub const BRIGHT_FLOOR: u8 = 140;
 /// The boundary footnote tail (r2 verbatim shape).
 pub const FOOT_TAIL: &str = ": MOUNT-BOUNDARY — NOT DESCENDED · NO SIZE = NO AREA)";
 
-/// The flattened draw list: the subdivision branch replaces its parent at
-/// depth 1, globally re-ranked size-descending (stable ties by arena
-/// index). Returns the cells and their index-aligned ranks.
+/// The draw list: the child-level taxonomy (QW8b/M5) — exactly the nodes
+/// the ledger lists and the sunburst's ring 0 tiles — globally re-ranked
+/// size-descending (stable ties by arena index). Returns the cells and
+/// their index-aligned ranks. The subdivision branch is *not* flattened in:
+/// it stays a drill target (click the child to open it) so one breadcrumb
+/// never shows two competing taxonomies at once.
 pub fn draw_cells(data: &viz::VizData) -> (Vec<viz::Cell>, Vec<usize>) {
-    let mut flat: Vec<viz::Cell> = Vec::with_capacity(data.kids.len() + 4);
-    for c in &data.kids {
-        if data.sub.as_ref().is_some_and(|s| s.idx == c.idx) {
-            if let Some(s) = &data.sub {
-                flat.extend(s.kids.iter().cloned());
-            }
-            continue;
-        }
-        flat.push(c.clone());
-    }
+    let flat: Vec<viz::Cell> = data.kids.clone();
     let mut order: Vec<usize> = (0..flat.len()).collect();
     order.sort_by(|&a, &b| {
         flat[b]

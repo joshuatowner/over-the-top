@@ -10,6 +10,11 @@
 //!   ramp as every rate step (`#4D4D4D` fill + `#9A9A9A` top edge) across the
 //!   retained coverage, hugging the right edge while history is short — the
 //!   honest "at rest, as far back as we know" line.
+//! - **SoC charge trace (QW8b/M1):** the floor rule alone left the ~55px chart
+//!   body a blank void, so a rate-less pack with retained coverage also paints
+//!   its flat charge trace at the current SoC level (100% ⇒ band top) — a
+//!   `#2B2B2B` fill down to the baseline under a crisp `#9A9A9A` level line.
+//!   The empty ring stays trace-less (nothing is measured yet).
 //! - **Dashed unmeasured rule (empty ring):** before the first sample there
 //!   is nothing to trace, so a dashed `#5C5C5C`-tier rule spans the window
 //!   instead: "unknown", never a stretched guess.
@@ -48,6 +53,10 @@ pub struct RestMark {
     /// `true` = dashed unmeasured rule (no samples yet), `false` = solid
     /// rest step over the retained coverage.
     pub dashed: bool,
+    /// QW8b/M1: y of the flat SoC charge trace over the retained coverage
+    /// (100% ⇒ band top, 0% ⇒ baseline), rounded for a crisp hairline;
+    /// `None` on the dashed empty ring (nothing measured yet).
+    pub soc_y: Option<f32>,
     /// Honest caption: `AWAITING SAMPLES` / `AT REST` / `AT REST · <hm>`.
     pub label: String,
     /// `LEFT_CENTER` anchor of the caption, above the rule's left end and
@@ -57,12 +66,14 @@ pub struct RestMark {
 
 /// Resolves the rest annotation for the band: `None` only when the caption
 /// cannot fit the rect (the narrow-rect drop guard, the marker grammar).
+#[allow(clippy::too_many_arguments)]
 pub(super) fn rest_mark(
     ctx: &egui::Context,
     input: &BatteryHeader<'_>,
     left: f32,
     right: f32,
     baseline: f32,
+    data_top: f32,
 ) -> Option<RestMark> {
     let y = baseline - REST_FLOOR_H;
     // The retained coverage: first → last sample ts (window-pruned, so both
@@ -90,18 +101,29 @@ pub(super) fn rest_mark(
     if label_w > right - left {
         return None;
     }
+    // QW8b/M1: the flat charge trace rides the current SoC over the chart
+    // height (100% ⇒ band top); the empty ring carries no trace.
+    let chart_h = baseline - data_top;
+    let soc_y = if dashed || chart_h <= 0.0 {
+        None
+    } else {
+        let frac = (input.snapshot.soc_pct.min(100) as f32 / 100.0).clamp(0.0, 1.0);
+        Some((baseline - frac * chart_h).round())
+    };
     Some(RestMark {
         x0,
         x1: right,
         y,
         dashed,
+        soc_y,
         label,
         label_anchor: Pos2::new(x0.min(right - label_w), y - REST_LABEL_RISE),
     })
 }
 
-/// Paints the rest grammar: the floor rule (solid step or dashed placeholder)
-/// plus the honest caption. A `None` [`HorizonLayout::rest`] paints nothing.
+/// Paints the rest grammar: the floor rule (solid step or dashed placeholder),
+/// the SoC charge trace over retained coverage, plus the honest caption.
+/// A `None` [`HorizonLayout::rest`] paints nothing.
 pub(super) fn paint_rest(ctx: &egui::Context, painter: &egui::Painter, layout: &HorizonLayout) {
     let Some(rest) = &layout.rest else {
         return;
@@ -111,6 +133,18 @@ pub(super) fn paint_rest(ctx: &egui::Context, painter: &egui::Painter, layout: &
             painter.hline(a..=b, rest.y + 0.5, Stroke::new(1.0, theme::INK_DIM));
         }
     } else {
+        // QW8b/M1: the light charge fill under the SoC level line — the band
+        // body between the header and the floor rule stays readable at rest.
+        if let Some(soc_y) = rest.soc_y {
+            painter.rect_filled(
+                Rect::from_min_max(
+                    Pos2::new(rest.x0, soc_y),
+                    Pos2::new(rest.x1, layout.baseline),
+                ),
+                0.0,
+                theme::GUIDE_TERTIARY,
+            );
+        }
         // The shared ink ramp: one filled floor step under a bright top edge.
         painter.rect_filled(
             Rect::from_min_max(
@@ -125,6 +159,14 @@ pub(super) fn paint_rest(ctx: &egui::Context, painter: &egui::Painter, layout: &
             rest.y + 0.5,
             Stroke::new(1.0, theme::INK_SUB),
         );
+        // The flat charge trace at the current SoC level (100% ⇒ band top).
+        if let Some(soc_y) = rest.soc_y {
+            painter.hline(
+                rest.x0..=rest.x1,
+                soc_y + 0.5,
+                Stroke::new(1.0, theme::INK_SUB),
+            );
+        }
     }
     label_node(ctx, &rest.label);
     painter.text(

@@ -1890,7 +1890,10 @@ fn settings_modal_validate_reset_close_and_export() {
     let shell = ott_ui::widgets::detail_shell::shell_geometry(
         ott_ui::widgets::detail_shell::ResolvedMode::InlineModal,
         screen,
-        egui::Vec2::new(1160.0, 700.0),
+        egui::Vec2::new(
+            ott_ui::widgets::settings::MODAL_PANEL.0,
+            ott_ui::widgets::settings::MODAL_PANEL.1,
+        ),
     );
     let fields = ott_ui::widgets::settings::layout(shell.content);
     click_at(&mut harness, fields.poll.minus.center());

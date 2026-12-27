@@ -29,6 +29,8 @@ pub mod ledger;
 pub mod viz;
 
 mod fmt;
+mod ledger_foot;
+mod pitch;
 pub use fmt::{comma, elapsed_s, gb1, rank_color};
 
 use eframe::egui::{self, Rect};

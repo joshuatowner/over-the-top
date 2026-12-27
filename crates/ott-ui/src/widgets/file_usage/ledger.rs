@@ -13,10 +13,14 @@ use crate::{
     },
 };
 
-use super::{
-    chrome::copy_note_line, comma, gb1, label_node, rank_color, FileUsageState, RevealOpener,
-    ScanState,
-};
+use super::{comma, gb1, label_node, rank_color, FileUsageState, RevealOpener, ScanState};
+// QW8b/N7 line-budget split: the slack-absorbing pitch seam lives in
+// `pitch` (re-exported here so the widget's public surface stays put).
+pub use super::pitch::{row_pitch, ROW_PITCH_SLACK};
+// QW8b line-budget split: the footnote stack + pinned footer live in
+// `ledger_foot` (the resolvers re-exported for the widget's surface).
+pub use super::ledger_foot::{linked_note, sum_line};
+use super::ledger_foot::{paint_footer, paint_footnotes};
 
 /// Row pitch (the r2 54px ledger rhythm).
 pub const ROW_PITCH: f32 = 54.0;
@@ -137,10 +141,13 @@ fn paint_rows(
     let floor = rect.max.y - FOOTER_H - 2.0 * FOOTNOTE_PITCH - FOOTNOTE_LEAD;
     // PA5 FU-1: in-flight row totals are the arena snapshot — GB figures `~`.
     let scanning = matches!(state.state(), ScanState::Scanning);
+    // QW8b/N7: the pitch absorbs the column's slack (capped) so a short list
+    // fills the framed panel down to its footnotes.
+    let pitch = row_pitch(top, floor, kids.len());
     let mut y = top;
     let mut drawn = 0;
     for (rank, &idx) in kids.iter().enumerate() {
-        if y + ROW_PITCH > floor {
+        if y + pitch > floor {
             return (y, kids.len() - drawn);
         }
         // Cloned so the row painter never holds an arena borrow across the
@@ -148,7 +155,7 @@ fn paint_rows(
         let Some(node) = state.node(idx).cloned() else {
             continue;
         };
-        let row = Rect::from_min_size(Pos2::new(rect.min.x, y), Vec2::new(rect.width(), ROW_PITCH));
+        let row = Rect::from_min_size(Pos2::new(rect.min.x, y), Vec2::new(rect.width(), pitch));
         paint_row(
             ui,
             row,
@@ -162,7 +169,7 @@ fn paint_rows(
             state,
             opener,
         );
-        y += ROW_PITCH;
+        y += pitch;
         drawn += 1;
     }
     (y, 0)
@@ -380,121 +387,4 @@ fn paint_action_icons(
             }
         }
     }
-}
-
-/// Footnotes: the copy feedback (while fresh) or the hardlink story, then
-/// the sum-check line (r2 grammar), plus the drop-guard note.
-fn paint_footnotes(
-    ui: &mut egui::Ui,
-    rect: Rect,
-    rows: (f32, usize),
-    state: &FileUsageState,
-    now: f64,
-) {
-    let ctx = ui.ctx();
-    let painter = ui.painter();
-    let (rows_bottom, dropped) = rows;
-    let mut y = rows_bottom + FOOTNOTE_LEAD;
-    let first = match copy_note_line(state, now) {
-        Some(fresh) => Some(fresh),
-        None => linked_note(state),
-    };
-    let lines: Vec<String> = first
-        .into_iter()
-        .chain((dropped > 0).then(|| format!("+{dropped} {ROWS_DROPPED}")))
-        .chain(std::iter::once(sum_line(state)))
-        .collect();
-    let font = theme::exo(theme::MICRO_SIZE);
-    let max_w = rect.width() - 2.0 * ROW_PAD_X;
-    for line in lines {
-        let line = processes::truncate(ctx, &font, &line, max_w);
-        label_node(ctx, &line);
-        painter.text(
-            Pos2::new(rect.min.x + ROW_PAD_X, y),
-            Align2::LEFT_CENTER,
-            &line,
-            font.clone(),
-            theme::INK_DIM,
-        );
-        y += FOOTNOTE_PITCH;
-    }
-}
-
-/// The hardlink footnote (PA5 FU-4: tightened off the r2 copy, which
-/// ellipsized mid-token — the per-path story stands in the stats-band note);
-/// `None` when the ledger holds no twin pair.
-pub fn linked_note(state: &FileUsageState) -> Option<String> {
-    let files = state.top_files();
-    for (i, f) in files.iter().enumerate() {
-        let stem = file_stem(&f.path);
-        let twins: Vec<&ott_core::TopFile> = files[i + 1..]
-            .iter()
-            .filter(|o| file_stem(&o.path) == stem)
-            .collect();
-        if twins.is_empty() {
-            continue;
-        }
-        let dirs: Vec<String> = std::iter::once(parent_dir(&f.path))
-            .chain(twins.iter().map(|o| parent_dir(&o.path)))
-            .collect();
-        return Some(format!(
-            "LINKED · {} {} GB IN {} · DEDUP OFF",
-            stem,
-            gb1(f.size_bytes),
-            dirs.join(" + ")
-        ));
-    }
-    None
-}
-
-/// The path's final component, upper-cased (the r2 `UBUNTU.ISO` grammar).
-fn file_stem(path: &str) -> String {
-    path.rsplit('/').next().unwrap_or(path).to_uppercase()
-}
-
-/// The path's parent component, upper-cased (`ROOT` at the top level).
-fn parent_dir(path: &str) -> String {
-    path.rsplit_once('/')
-        .map(|(parent, _)| parent.rsplit('/').next().unwrap_or(parent).to_uppercase())
-        .unwrap_or_else(|| "ROOT".to_owned())
-}
-
-/// The sum-check footnote: `SUM · 52.3+31.0+… = 128.0 GB` over the current
-/// directory's non-boundary children (r2 grammar).
-pub fn sum_line(state: &FileUsageState) -> String {
-    let scanning = matches!(state.state(), ScanState::Scanning);
-    let tilde = if scanning { "~" } else { "" };
-    let terms: Vec<String> = state
-        .children()
-        .iter()
-        .filter_map(|&i| state.node(i))
-        .filter(|n| !n.flags.contains(ott_core::NodeFlags::MOUNT_BOUNDARY))
-        .map(|n| format!("{tilde}{}", gb1(n.size_bytes)))
-        .collect();
-    let total = state
-        .node(state.current())
-        .map(|n| n.size_bytes)
-        .unwrap_or(0);
-    // PA5 FU-1: the running total carries `~` while the walk is in flight.
-    format!("SUM · {} = {tilde}{} GB", terms.join("+"), gb1(total))
-}
-
-/// The pinned read-only footer band (rule + dim micro line).
-fn paint_footer(ui: &mut egui::Ui, rect: Rect) {
-    let ctx = ui.ctx();
-    let painter = ui.painter();
-    let top = rect.max.y - FOOTER_H;
-    painter.hline(
-        (rect.min.x)..=(rect.max.x),
-        top,
-        Stroke::new(1.0, theme::HAIRLINE),
-    );
-    label_node(ctx, FOOTER);
-    painter.text(
-        Pos2::new(rect.min.x + ROW_PAD_X, top + FOOTER_H / 2.0),
-        Align2::LEFT_CENTER,
-        FOOTER,
-        theme::exo(theme::MICRO_SIZE),
-        theme::INK_DIM,
-    );
 }

@@ -46,6 +46,8 @@ pub use arcs::{
 };
 
 #[cfg(test)]
+mod tally_tests;
+#[cfg(test)]
 mod tests;
 
 use eframe::egui::{self, Pos2, Rect, Vec2};

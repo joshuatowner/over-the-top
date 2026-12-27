@@ -75,23 +75,30 @@ fn standard_battery_on_splits_the_bottom_band() {
     }
 }
 
-/// Portrait 900×1400: the full-width 2c battery band stacks above the disk
-/// band, which keeps its 3c Voronoi floor below it.
+/// Portrait battery stacking: 900×1500 (17×29) seats the full-width 2c band
+/// above the disk band's 3c floor. T3: on the exactly-full 27-row 900×1400
+/// tail the comfortable 5c dotflow strip leaves the battery two rows short,
+/// so it honestly drops and the disk keeps its 4c band — on and off are
+/// byte-identical there.
 #[test]
 fn portrait_battery_on_stacks_above_the_disk_band() {
-    let rects = layout(900.0, 1400.0, true, true);
+    let rects = layout(900.0, 1500.0, true, true);
     assert_eq!(
         rect_of(&rects, Panel::Battery),
-        cells(900.0, 1400.0, (0, 21, 17, 23))
+        cells(900.0, 1500.0, (0, 23, 17, 25))
     );
     assert_eq!(
         rect_of(&rects, Panel::Disk),
-        cells(900.0, 1400.0, (0, 24, 17, 27))
+        cells(900.0, 1500.0, (0, 26, 17, 29))
     );
-    let off = layout(900.0, 1400.0, true, false);
+    let starved = layout(900.0, 1400.0, true, true);
+    assert!(
+        !has(&starved, Panel::Battery),
+        "the comfortable dotflow strip starves the battery band out"
+    );
     assert_eq!(
-        rect_of(&off, Panel::Disk),
-        cells(900.0, 1400.0, (0, 21, 17, 27))
+        rect_of(&starved, Panel::Disk),
+        cells(900.0, 1400.0, (0, 23, 17, 27))
     );
 }
 
@@ -201,8 +208,11 @@ fn battery_on_sweep_clears_floors_and_invariants() {
             }
         }
     }
-    // The three task regimes all seat the band when enabled.
+    // The three task regimes all seat the band when enabled (the portrait
+    // regime at 900×1500 — T3's comfortable 5c dotflow strip starves the
+    // battery out of the exactly-full 27-row 900×1400 tail, see
+    // `portrait_battery_on_stacks_above_the_disk_band`).
     assert!(has(&layout(1440.0, 900.0, false, true), Panel::Battery));
-    assert!(has(&layout(900.0, 1400.0, false, true), Panel::Battery));
+    assert!(has(&layout(900.0, 1500.0, false, true), Panel::Battery));
     assert!(has(&layout(2560.0, 733.0, false, true), Panel::Battery));
 }

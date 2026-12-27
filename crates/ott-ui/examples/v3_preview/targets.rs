@@ -6,7 +6,7 @@
 use egui_kittest::Harness;
 
 use super::{
-    al4, bat, build_production, cpu, dd, fi1, fu, gpu_strip, hub, icons, net, si3, PreviewApp,
+    al4, bat, build_production, cpu, dd, fi1, fu, gpu_strip, hub, icons, net, si3, t3, PreviewApp,
 };
 
 /// One exportable preview target.
@@ -276,5 +276,31 @@ pub(crate) const TARGETS: &[TargetSpec] = &[
         size: [520.0, 120.0],
         run: gpu_strip::run_gpu_strip,
         build: gpu_strip::build_gpu_strip_degraded,
+    },
+    // T3: the four dotflow review aspect ratios — the production dashboard
+    // over the pre-seeded mock provider (the lane-height before/after shots).
+    TargetSpec {
+        name: "net_dotflow_standard_1440x900",
+        size: [1440.0, 900.0],
+        run: t3::run_t3_dashboard,
+        build: build_production,
+    },
+    TargetSpec {
+        name: "net_dotflow_ultrawide_2560x733",
+        size: [2560.0, 733.0],
+        run: t3::run_t3_dashboard,
+        build: build_production,
+    },
+    TargetSpec {
+        name: "net_dotflow_compact_1280x720",
+        size: [1280.0, 720.0],
+        run: t3::run_t3_dashboard,
+        build: build_production,
+    },
+    TargetSpec {
+        name: "net_dotflow_portrait_900x1440",
+        size: [900.0, 1440.0],
+        run: t3::run_t3_dashboard,
+        build: build_production,
     },
 ];

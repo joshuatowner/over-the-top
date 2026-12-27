@@ -54,6 +54,8 @@ mod battery_tests;
 #[cfg(test)]
 mod global_net_tests;
 #[cfg(test)]
+mod net_dotflow_tests;
+#[cfg(test)]
 mod tests;
 
 /// Left column width / CPU dial side in lattice cells (v1 `min(6, …)` rule).
@@ -75,6 +77,13 @@ const PING_MIN_HEIGHT_PX: f32 = 180.0;
 /// ≥3c before the widget degrades to a legend-only strip.
 const NET_MAX_ROWS: usize = 8;
 const NET_MIN_ROWS: usize = 3;
+/// T3: the comfortable dotflow floor in rows. The 15 lane rows ride a
+/// `(band − 10)` guide span at a `span/16` pitch, so the 4px dots need a
+/// ≥5px pitch to stay clear of their neighbours: 2·(10 + 16·5) + 24 (content
+/// inset) + 40 (legend) = 244px, i.e. 5 lattice rows — 250px funds 93px
+/// lane bands at a ~5.2px pitch. The 1440×900 anchor seats 6c (118px bands);
+/// the old 3c/150px strips only reached 43px bands (~2.1px — colliding dots).
+const NET_COMFORT_ROWS: usize = 5;
 /// Disk band floor (150px ≥ the 140px Voronoi chart gate) and cap (400px,
 /// the chart's 360px cap plus margins). B2: the band takes the vertical
 /// slack the instrument band does not want, clamped to this range.
@@ -89,8 +98,11 @@ const BAND_TARGET_ROWS: usize = 6;
 const GPU_ROWS: usize = 2;
 /// Portrait band heights: Memory and Network strips, the ledger with the GPU
 /// strip present, and the Disk band target on the 27-row portrait canvas.
+/// T3: the Network strip runs the comfortable [`NET_COMFORT_ROWS`] floor — on
+/// the exactly-full 27-row tail the 2c battery band honestly starves out
+/// (the disk keeps its floor); the dotflow wins the contested rows.
 const PORTRAIT_MEM_ROWS: usize = 3;
-const PORTRAIT_NET_ROWS: usize = 3;
+const PORTRAIT_NET_ROWS: usize = NET_COMFORT_ROWS;
 const PORTRAIT_PROC_ROWS: usize = 4;
 const PORTRAIT_DISK_MIN_ROWS: usize = DISK_MIN_ROWS;
 /// M2 ultra-wide 2-tier stacking lanes. The dial cap keeps the remaining
@@ -359,10 +371,23 @@ fn standard_panels(
     // anchors that funds the Network's v1-minimum 6c/300px (the old growth
     // rule left the band at 4c, smushing the dual dotflow lanes to ~3px
     // pitch); the 3c floor keeps the chart over its 140px gate.
+    //
+    // T3: the disk band is slack — when its 3c floor would starve the band
+    // below the comfortable [`NET_COMFORT_ROWS`] dotflow floor *and* yielding
+    // restores it, the disk yields its rows entirely (the v1 precedent: no
+    // disk band on short windows) and the dotflow lands at 5c+; windows too
+    // short for either honestly keep the chart floor.
     let overhead = LEFT_CELLS + 2 * GUTTER_CELLS + BAND_TARGET_ROWS;
-    let disk_rows = ny
-        .saturating_sub(overhead)
-        .clamp(DISK_MIN_ROWS, DISK_MAX_ROWS);
+    let slack = ny.saturating_sub(overhead);
+    let floor_starves_band = ny < DISK_MIN_ROWS + LEFT_CELLS + 2 * GUTTER_CELLS + NET_COMFORT_ROWS;
+    let yielding_restores_band = ny >= LEFT_CELLS + 2 * GUTTER_CELLS + NET_COMFORT_ROWS;
+    let disk_rows = if slack >= DISK_MIN_ROWS {
+        slack.min(DISK_MAX_ROWS)
+    } else if floor_starves_band && yielding_restores_band {
+        0
+    } else {
+        DISK_MIN_ROWS
+    };
     let rows_top = ny.saturating_sub(disk_rows + GUTTER_CELLS);
     // The dial shrinks with the column band on short windows (v1 `min(6, …)`
     // rule) so it can never grow into the gutter row above the disk band.

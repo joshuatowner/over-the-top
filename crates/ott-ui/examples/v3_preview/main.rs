@@ -86,6 +86,7 @@ mod io;
 mod net;
 mod showcase;
 mod si3;
+mod t3;
 mod targets;
 
 use std::sync::{Arc, Mutex};

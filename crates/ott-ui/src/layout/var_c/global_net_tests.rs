@@ -114,21 +114,22 @@ fn standard_wide_seats_disk_lens_and_battery() {
 }
 
 /// Portrait 900×1800 (17×35, GPU on): the full-width 3c lens band stacks
-/// above the battery band above the disk band — every floor keeps.
+/// above the battery band above the disk band — every floor keeps (T3: the
+/// comfortable 5c dotflow strip shifts the whole tail down two rows).
 #[test]
 fn portrait_seats_the_lens_band_above_the_stack() {
     let rects = layout(900.0, 1800.0, true, true, true);
     assert_eq!(
         rect_of(&rects, Panel::GlobalNet),
-        cells(900.0, 1800.0, (0, 21, 17, 24))
+        cells(900.0, 1800.0, (0, 23, 17, 26))
     );
     assert_eq!(
         rect_of(&rects, Panel::Battery),
-        cells(900.0, 1800.0, (0, 25, 17, 27))
+        cells(900.0, 1800.0, (0, 27, 17, 29))
     );
     assert_eq!(
         rect_of(&rects, Panel::Disk),
-        cells(900.0, 1800.0, (0, 28, 17, 35))
+        cells(900.0, 1800.0, (0, 30, 17, 35))
     );
 }
 

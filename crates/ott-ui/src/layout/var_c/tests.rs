@@ -47,7 +47,8 @@ fn cells(w: f32, h: f32, span: Span) -> egui::Rect {
 }
 
 /// The accepted 900×1400 portrait table (17×27): CPU + probes top band, the
-/// Memory/Network strips, the 2c GPU strip, the 4c ledger, and the 6c disk.
+/// Memory/Network strips (T3: the Network runs the comfortable 5c dotflow
+/// floor), the 2c GPU strip, the 4c ledger, and the 4c disk remainder.
 #[test]
 fn var_c_portrait_900x1400_exact_layout() {
     let rects = panels(900.0, 1400.0, true);
@@ -66,19 +67,19 @@ fn var_c_portrait_900x1400_exact_layout() {
     );
     assert_eq!(
         rect_of(&rects, Panel::Network),
-        cells(900.0, 1400.0, (0, 10, 17, 13))
+        cells(900.0, 1400.0, (0, 10, 17, 15))
     );
     assert_eq!(
         rect_of(&rects, Panel::Gpu),
-        cells(900.0, 1400.0, (0, 13, 17, 15))
+        cells(900.0, 1400.0, (0, 15, 17, 17))
     );
     assert_eq!(
         rect_of(&rects, Panel::Processes),
-        cells(900.0, 1400.0, (0, 16, 17, 20))
+        cells(900.0, 1400.0, (0, 18, 17, 22))
     );
     assert_eq!(
         rect_of(&rects, Panel::Disk),
-        cells(900.0, 1400.0, (0, 21, 17, 27))
+        cells(900.0, 1400.0, (0, 23, 17, 27))
     );
 }
 
@@ -205,7 +206,7 @@ fn var_c_gpu_off_portrait_ledger_reclaims_strip() {
     assert_eq!(rect_of(&off, Panel::Disk), rect_of(&on, Panel::Disk));
     assert_eq!(
         rect_of(&off, Panel::Processes),
-        cells(900.0, 1400.0, (0, 14, 17, 20)),
+        cells(900.0, 1400.0, (0, 16, 17, 22)),
         "portrait ledger should reclaim the GPU strip rows"
     );
     assert_eq!(
@@ -372,31 +373,31 @@ fn var_c_process_cap_and_network_bound() {
     );
 }
 
-/// B2: the Ping/Web readable-height gate — a starved instrument band
-/// (3c/150px < the 180px floor) omits the probe pair instead of rendering
-/// smushed hexagon badges, while the band one row taller (4c/200px) keeps
-/// it; the Network keeps its 3c minimum in both. The anchors then run the
-/// full 6c/300px band: the dotflow lanes read at ~6px pitch and the hexagon
-/// pair breathes.
+/// B2/T3: the Ping/Web readable-height gate under the dotflow funding rule —
+/// a window too short for even the 3c Network minimum omits the probe pair
+/// (the disk keeps its chart floor). Once the band can reach the 5c comfort
+/// floor the disk band yields its rows instead (the compact anchor), so the
+/// probes return together with a comfortable dotflow. The anchors then run
+/// the full 6c/300px band: the dotflow lanes read at ~6px pitch and the
+/// hexagon pair breathes.
 #[test]
 fn var_c_pingweb_hides_when_starved_vertically() {
-    // 1440×750 (27×14): the 3c disk floor leaves a 3c band — probes hide.
-    let starved = panels(1440.0, 750.0, false);
+    // 1440×650 (27×12): the band reaches only 1c — probes and dotflow omit,
+    // the disk keeps its 3c Voronoi floor.
+    let starved = panels(1440.0, 650.0, false);
     assert!(
         !has(&starved, Panel::PingWeb),
-        "a 150px probe band must hide Ping/Web (< the 180px floor)"
+        "a starved band must hide Ping/Web (< the 180px floor)"
     );
-    assert!(has(&starved, Panel::Network));
-    assert_eq!(
-        rect_of(&starved, Panel::Network).height(),
-        150.0,
-        "the Network keeps its 3c minimum"
-    );
+    assert!(!has(&starved, Panel::Network));
+    assert!(has(&starved, Panel::Disk));
 
-    // 1440×800 (27×15): the band grows to 4c/200px — the probes return.
-    let readable = panels(1440.0, 800.0, false);
-    assert!(has(&readable, Panel::PingWeb));
-    assert_eq!(rect_of(&readable, Panel::PingWeb).height(), 200.0);
+    // 1440×750 (27×14): the disk floor would starve the band to 3c, so it
+    // yields — the dotflow lands at 6c and the probes return with it.
+    let compact = panels(1440.0, 750.0, false);
+    assert!(!has(&compact, Panel::Disk));
+    assert_eq!(rect_of(&compact, Panel::Network).height(), 300.0);
+    assert_eq!(rect_of(&compact, Panel::PingWeb).height(), 300.0);
 
     // The B2 anchors: both the probe pair and the dotflow band run 6c/300px.
     for (w, h) in [(1440.0f32, 900.0f32), (1920.0, 1080.0)] {

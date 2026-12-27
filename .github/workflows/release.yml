@@ -25,6 +25,11 @@
 #                   → floor glibc 2.35 + libssl.so.3, i.e. Ubuntu 22.04+/
 #                   Debian 12+; a native 26.04 build would need glibc 2.44)
 #   all            : SHA256SUMS.txt (global, computed in the release job)
+#   geoip-db (T6c) : staging artifact only — dbip-city-lite.mmdb fetched +
+#                   MMDB-header-validated by packaging/fetch_geoip_db.sh
+#                   (current month, previous-month fallback) and bundled
+#                   into every platform target below; the redistributed
+#                   dataset is never committed to git.
 #
 # The release is created as a DRAFT so the first tagged run can be inspected
 # before anyone downloads it; flip `draft: false` once the pipeline is trusted.
@@ -42,14 +47,44 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
+  # T6c: one fetch + validate pass for the bundled DB-IP Lite City MMDB.
+  # packaging/fetch_geoip_db.sh downloads the current month's
+  # dbip-city-lite-YYYY-MM.mmdb.gz (previous-month fallback when the new
+  # monthly release is not out yet), gunzips it to dbip-city-lite.mmdb, and
+  # checks the size floor + MMDB magic header. Every platform job below
+  # downloads it as an artifact and stages it into its package at the path
+  # ott-core's bundled_candidates expects (T6a).
+  geoip-db:
+    name: geoip-db (DB-IP Lite City)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Fetch + validate DB-IP Lite City
+        run: ./packaging/fetch_geoip_db.sh geoip-stage/dbip-city-lite.mmdb
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: dbip-city-lite
+          path: geoip-stage/dbip-city-lite.mmdb
+          retention-days: 1
+
   windows:
     name: windows-x86_64
     runs-on: windows-latest
+    needs: geoip-db
     defaults:
       run:
         working-directory: .
     steps:
       - uses: actions/checkout@v5
+
+      - name: Download bundled GeoIP DB (T6c)
+        uses: actions/download-artifact@v4
+        with:
+          name: dbip-city-lite
+          path: geoip-stage
 
       - name: Install Rust (stable)
         uses: dtolnay/rust-toolchain@stable
@@ -77,49 +112,30 @@ jobs:
             -DestinationPath "pkg/over-the-top-$env:VERSION-windows-x86_64.zip"
 
       # WiX 4 MSI — Alacritty-proven pin (02 §1/§2.3); raw `wix build`, no
-      # cargo-wix wrapper. Scope defaults to per-machine; switch Package
-      # Scope="perUser" if the UAC prompt is unwanted. Unsigned (phase 1):
-      # SmartScreen will warn — that is the documented plan (02 §4.1).
+      # cargo-wix wrapper. The definition is version-controlled + xmllint-
+      # validatable at packaging/windows/over-the-top.wxs (T6c); Version is
+      # a wixpp preprocessor variable. Scope defaults to per-machine; switch
+      # Package Scope="perUser" if the UAC prompt is unwanted. Unsigned
+      # (phase 1): SmartScreen will warn — that is the documented plan
+      # (02 §4.1).
       - name: WiX 4 .msi installer
         shell: pwsh
         run: |
           dotnet tool install --global wix --version 4.0.5
           New-Item -ItemType Directory -Force msi-stage | Out-Null
+          New-Item -ItemType Directory -Force msi-stage/geoip | Out-Null
           Copy-Item target/release/ott-ui.exe msi-stage/
           Copy-Item packaging/over-the-top.ico msi-stage/
-          $Wxs = @"
-          <?xml version="1.0" encoding="utf-8"?>
-          <Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
-            <Package Name="Over-the-Top" Manufacturer="Over-the-Top contributors"
-                     Version="$env:VERSION" UpgradeCode="df4db6e4-5ae3-4a90-8261-c3b842fa7376">
-              <MajorUpgrade DowngradeErrorMessage="A newer version of Over-the-Top is already installed." />
-              <MediaTemplate EmbedCab="yes" />
-              <Icon Id="AppIcon" SourceFile="over-the-top.ico" />
-              <Property Id="ARPPRODUCTICON" Value="AppIcon" />
-              <StandardDirectory Id="ProgramFiles64Folder">
-                <Directory Id="INSTALLFOLDER" Name="Over-the-Top" />
-              </StandardDirectory>
-              <ComponentGroup Id="ProductComponents" Directory="INSTALLFOLDER">
-                <Component Id="MainExecutable" Guid="*">
-                  <File Id="AppExe" Source="ott-ui.exe" KeyPath="yes" />
-                  <Shortcut Id="StartMenuShortcut" Directory="ProgramMenuFolder"
-                            Name="Over-the-Top" WorkingDirectory="INSTALLFOLDER"
-                            Target="[INSTALLFOLDER]ott-ui.exe"
-                            Icon="AppIcon" IconIndex="0" />
-                </Component>
-              </ComponentGroup>
-              <Feature Id="Product" Title="Over-the-Top" Level="1">
-                <ComponentGroupRef Id="ProductComponents" />
-              </Feature>
-            </Package>
-          </Wix>
-          "@
-          Set-Content -Path msi-stage/over-the-top.wxs -Value $Wxs -Encoding utf8
+          # T6c: bundle DB-IP Lite City beside the exe — ott-core's bundled
+          # fallback scans `geoip\` next to it (bundled_candidates).
+          Copy-Item geoip-stage/dbip-city-lite.mmdb msi-stage/geoip/
           # WiX resolves the .wxs's relative SourceFile paths against the
           # CWD, not the .wxs location (run 52060282724: WIX0103 for
           # over-the-top.ico / ott-ui.exe) — build from inside msi-stage/.
           Push-Location msi-stage
-          wix build over-the-top.wxs -o "../pkg/over-the-top-$env:VERSION-windows-x86_64.msi"
+          wix build ../packaging/windows/over-the-top.wxs `
+            -d Version="$env:VERSION" `
+            -o "../pkg/over-the-top-$env:VERSION-windows-x86_64.msi"
           Pop-Location
 
       - name: Upload artifacts
@@ -131,6 +147,7 @@ jobs:
   macos:
     name: macos-${{ matrix.target }}
     runs-on: macos-latest # macOS 26 ARM64 (macos-14 retired Nov 2026 — 03a §1)
+    needs: geoip-db
     strategy:
       fail-fast: false
       matrix:
@@ -140,6 +157,12 @@ jobs:
         working-directory: .
     steps:
       - uses: actions/checkout@v5
+
+      - name: Download bundled GeoIP DB (T6c)
+        uses: actions/download-artifact@v4
+        with:
+          name: dbip-city-lite
+          path: geoip-stage
 
       - name: Install Rust (stable + target)
         uses: dtolnay/rust-toolchain@stable
@@ -171,6 +194,10 @@ jobs:
           mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
           cp "target/${{ matrix.target }}/release/ott-ui" "$APP/Contents/MacOS/ott-ui"
           cp packaging/over-the-top.icns "$APP/Contents/Resources/"
+          # T6c: bundled DB-IP Lite City — ott-core's macOS bundled fallback
+          # scans Contents/Resources/geoip relative to the exe (T6a).
+          mkdir -p "$APP/Contents/Resources/geoip"
+          cp geoip-stage/dbip-city-lite.mmdb "$APP/Contents/Resources/geoip/"
           cat > "$APP/Contents/Info.plist" <<PLIST
           <?xml version="1.0" encoding="UTF-8"?>
           <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -213,6 +240,7 @@ jobs:
   linux:
     name: linux-x86_64
     runs-on: ubuntu-latest
+    needs: geoip-db
     # Old-base container (03b §4.3 option A — the recommended default):
     # a native ubuntu-26.04 build links glibc 2.44 + libssl.so.4 and only
     # runs on rolling distros (PK3b/PK5 measured). Building on 22.04 gives
@@ -234,6 +262,12 @@ jobs:
           DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends git ca-certificates
 
       - uses: actions/checkout@v5
+
+      - name: Download bundled GeoIP DB (T6c)
+        uses: actions/download-artifact@v4
+        with:
+          name: dbip-city-lite
+          path: geoip-stage
 
       - name: Install build + packaging deps
         run: |
@@ -265,7 +299,12 @@ jobs:
       # dist/over-the-top-<ver>-linux-x86_64.tar.gz + over-the-top_<ver>_amd64.deb.
       # (Its per-job SHA256SUMS.txt is not uploaded — the release job writes
       # the global one; the upload pattern below skips it.)
+      # T6c: OTT_GEOIP_DB points the staging at the geoip-db artifact — it
+      # lands in usr/share/over-the-top/geoip/ (the .deb, .tar.gz and the
+      # AppImage below all ride the same staged tree).
       - name: Package .tar.gz + .deb (package_linux.sh)
+        env:
+          OTT_GEOIP_DB: geoip-stage/dbip-city-lite.mmdb
         run: ./packaging/package_linux.sh
 
       # AppImage per 04_LINUX_POC.md §4. Job containers have no /dev/fuse,
@@ -336,6 +375,11 @@ jobs:
           | Linux x86_64 | \`over-the-top-$VERSION-linux-x86_64.AppImage\` · \`over-the-top_${VERSION}_amd64.deb\` · \`over-the-top-$VERSION-linux-x86_64.tar.gz\` |
 
           Verify downloads: \`sha256sum -c SHA256SUMS.txt\`
+
+          Bundled GeoIP database: **DB-IP Lite City** — IP Geolocation by
+          DB-IP (https://db-ip.com) · CC BY 4.0. Shipped inside every
+          artifact (.deb / .AppImage / .msi / .dmg), so no first-run
+          download is needed.
 
           ### Trust notes (unsigned build — phase-1 plan)
 

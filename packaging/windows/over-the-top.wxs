@@ -1,0 +1,43 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Over-the-Top WiX 4 MSI definition (T6c: moved out of the release
+     workflow so the XML is version-controlled + validatable with xmllint).
+     Build it from inside msi-stage/ — WiX resolves the SourceFile paths
+     below against the CWD, not this file's location (run 52060282724:
+     WIX0103). Stage beside the build: ott-ui.exe, over-the-top.ico, and
+     geoip/dbip-city-lite.mmdb (the geoip-db CI artifact; the bundled
+     fallback in ott-core scans `geoip\` beside the exe). Version arrives
+     as a preprocessor variable: wix build -d Version=<x.y.z>.
+     Unsigned (phase-1 plan): SmartScreen will warn — documented in
+     02_PACKAGING_SURVEY.md §4.1. Scope defaults to per-machine; switch
+     Package Scope="perUser" if the UAC prompt is unwanted. -->
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+  <Package Name="Over-the-Top" Manufacturer="Over-the-Top contributors"
+           Version="$(var.Version)" UpgradeCode="df4db6e4-5ae3-4a90-8261-c3b842fa7376">
+    <MajorUpgrade DowngradeErrorMessage="A newer version of Over-the-Top is already installed." />
+    <MediaTemplate EmbedCab="yes" />
+    <Icon Id="AppIcon" SourceFile="over-the-top.ico" />
+    <Property Id="ARPPRODUCTICON" Value="AppIcon" />
+    <StandardDirectory Id="ProgramFiles64Folder">
+      <Directory Id="INSTALLFOLDER" Name="Over-the-Top" />
+    </StandardDirectory>
+    <ComponentGroup Id="ProductComponents" Directory="INSTALLFOLDER">
+      <Component Id="MainExecutable" Guid="*">
+        <File Id="AppExe" Source="ott-ui.exe" KeyPath="yes" />
+        <Shortcut Id="StartMenuShortcut" Directory="ProgramMenuFolder"
+                  Name="Over-the-Top" WorkingDirectory="INSTALLFOLDER"
+                  Target="[INSTALLFOLDER]ott-ui.exe"
+                  Icon="AppIcon" IconIndex="0" />
+      </Component>
+      <!-- T6c: bundled DB-IP Lite City (redistributed, never committed to
+           git). WiX preserves the Source's relative directory, so this
+           lands as [INSTALLFOLDER]geoip\dbip-city-lite.mmdb — beside the
+           exe, exactly where ott-core's bundled_candidates looks. -->
+      <Component Id="GeoIpDatabase" Guid="*">
+        <File Id="GeoIpDb" Source="geoip/dbip-city-lite.mmdb" />
+      </Component>
+    </ComponentGroup>
+    <Feature Id="Product" Title="Over-the-Top" Level="1">
+      <ComponentGroupRef Id="ProductComponents" />
+    </Feature>
+  </Package>
+</Wix>

@@ -1,6 +1,10 @@
 /target
 /artifacts
 /packaging/dist
+# T6c: the redistributed DB-IP Lite City MMDB is fetched by CI
+# (geoip-stage/) or local runs (packaging/geoip/) — never committed.
+/geoip-stage/
+/packaging/geoip/
 *.new.png
 *.diff.png
 __pycache__/

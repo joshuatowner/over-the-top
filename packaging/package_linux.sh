@@ -3,7 +3,8 @@
 #
 # Builds the release binary, stages a self-contained FHS-style tree (binary +
 # desktop entry + hicolor icon set rendered from over-the-top.svg + AppStream
-# metainfo + license), then produces in dist/:
+# metainfo + license + bundled DB-IP Lite City GeoIP DB when present), then
+# produces in dist/:
 #
 #   over-the-top-<version>-linux-<arch>.tar.gz   portable tarball (always)
 #   over-the-top_<version>_<debarch>.deb         .deb built with ar/tar
@@ -75,6 +76,33 @@ install -m 644 "$REPO_ROOT/LICENSE" \
   "$STAGE/usr/share/doc/$APP_ID/copyright"
 install -m 644 "$REPO_ROOT/THIRD_PARTY_NOTICES.md" \
   "$STAGE/usr/share/doc/$APP_ID/THIRD_PARTY_NOTICES.md"
+
+# T6c: bundled DB-IP Lite City (redistributed dataset — never committed to
+# git). CI points OTT_GEOIP_DB at the geoip-db job's artifact; local runs
+# may drop packaging/geoip/dbip-city-lite.mmdb (gitignored) or fetch it
+# with packaging/fetch_geoip_db.sh. No DB = honest skip: ott-core falls
+# back to its in-app downloader.
+GEOIP_SRC="${OTT_GEOIP_DB:-$SCRIPT_DIR/geoip/dbip-city-lite.mmdb}"
+if [ -f "$GEOIP_SRC" ]; then
+  echo "==> Staging bundled GeoIP DB from $GEOIP_SRC"
+  geo_size="$(wc -c < "$GEOIP_SRC" | tr -d ' ')"
+  # MMDB metadata marker (AB CD EF + "MaxMind.com") — it sits just before
+  # the metadata map at the file's tail, NOT at byte 0 (the maxminddb crate
+  # rfinds it); a 1 MiB tail window is ample. Fixed-string + LC_ALL=C so the
+  # raw bytes match literally.
+  if [ "$geo_size" -lt $((8 * 1024 * 1024)) ] \
+     || ! tail -c 1048576 "$GEOIP_SRC" | LC_ALL=C grep -Faq $'\xab\xcd\xefMaxMind.com'; then
+    echo "FATAL: $GEOIP_SRC fails MMDB validation (size=$geo_size)" >&2
+    exit 1
+  fi
+  mkdir -p "$STAGE/usr/share/over-the-top/geoip"
+  install -m 644 "$GEOIP_SRC" \
+    "$STAGE/usr/share/over-the-top/geoip/dbip-city-lite.mmdb"
+else
+  echo "NOTE: no bundled GeoIP DB (looked for \$OTT_GEOIP_DB /"
+  echo "      $GEOIP_SRC) — skipping; the app falls back to its in-app"
+  echo "      DB-IP downloader."
+fi
 
 echo "==> Validating metadata"
 if command -v desktop-file-validate >/dev/null 2>&1; then

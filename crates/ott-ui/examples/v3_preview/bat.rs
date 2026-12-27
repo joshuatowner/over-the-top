@@ -22,8 +22,9 @@ pub(super) fn unix_now_s() -> u64 {
 }
 
 /// One fixture segment: `count` samples at 24s ticks with the given SoC,
-/// signed rate (negative = discharging, the r2 convention) and plug state.
-pub(super) type Segment = (u32, u8, f32, bool);
+/// signed rate (negative = discharging, the r2 convention; `None` = the
+/// pack-at-rest convention of the `Full` state) and plug state.
+pub(super) type Segment = (u32, u8, Option<f32>, bool);
 
 /// BA5: dense 24s-tick fixture series over the full 2h window (the
 /// `horizon/testutil` grammar, re-implemented for the example). Stepped rate
@@ -42,7 +43,7 @@ pub(super) fn fixture_history(segments: &[Segment]) -> ott_core::BatteryHistory 
             history.push(ott_core::BatteryHistorySample {
                 ts_s: now.saturating_sub((total - idx) as u64 * 24),
                 soc_pct,
-                power_w: Some(power_w),
+                power_w,
                 plugged,
             });
         }
@@ -53,17 +54,37 @@ pub(super) fn fixture_history(segments: &[Segment]) -> ott_core::BatteryHistory 
 /// The r2 discharging series: two discharge tiers, one plug-in charge episode
 /// (white block + ▲/▼ ticks), then unplug back to discharge.
 pub(super) const DIS_SEGMENTS: &[Segment] = &[
-    (120, 46, -6.0, false),
-    (100, 46, -14.2, false),
-    (40, 46, 30.0, true),
-    (40, 46, -14.2, false),
+    (120, 46, Some(-6.0), false),
+    (100, 46, Some(-14.2), false),
+    (40, 46, Some(30.0), true),
+    (40, 46, Some(-14.2), false),
 ];
 
 /// The charging series: two charge tiers (stepped white blocks).
-const CHG_SEGMENTS: &[Segment] = &[(150, 78, 22.0, true), (150, 78, 34.0, true)];
+const CHG_SEGMENTS: &[Segment] = &[(150, 78, Some(22.0), true), (150, 78, Some(34.0), true)];
 
 /// The low series: every sample below 15% SoC → the red horizon region.
-const LOW_SEGMENTS: &[Segment] = &[(300, 12, -18.5, false)];
+const LOW_SEGMENTS: &[Segment] = &[(300, 12, Some(-18.5), false)];
+
+/// The full-at-rest series (QW2b): 301 samples at 24s ticks spanning exactly
+/// the 2h window, every one `power_w: None` (the r2 `Full` convention) — no
+/// measurable rate, so the horizon paints the rest grammar instead of the
+/// blank void the bug reported.
+const FULL_SEGMENTS: &[Segment] = &[(301, 100, None, true)];
+
+/// The r2 `Full` convention: 100% SoC at rest on AC — no power source, no
+/// ETA; the QW2b blank-void state.
+pub(super) fn full_snapshot() -> ott_core::BatterySnapshot {
+    ott_core::BatterySnapshot {
+        soc_pct: 100,
+        power_w: None,
+        state: ott_core::BatteryState::Full,
+        time_to_empty_s: None,
+        time_to_full_s: None,
+        health_pct: Some(94),
+        cycle_count: Some(212),
+    }
+}
 
 pub(super) fn build_battery_card_charging(cc: &mut eframe::CreationContext<'_>) -> PreviewApp {
     ott_ui::theme::install(cc);
@@ -78,6 +99,20 @@ pub(super) fn build_battery_card_discharging(cc: &mut eframe::CreationContext<'_
 pub(super) fn build_battery_card_low(cc: &mut eframe::CreationContext<'_>) -> PreviewApp {
     ott_ui::theme::install(cc);
     build_battery_card(MockBatteryProvider::low(), LOW_SEGMENTS)
+}
+
+/// QW2b: the `100% FULL` at-rest card — dense `power_w: None` coverage, the
+/// solid rest floor step + bare `AT REST` caption.
+pub(super) fn build_battery_card_full(cc: &mut eframe::CreationContext<'_>) -> PreviewApp {
+    ott_ui::theme::install(cc);
+    build_battery_card(MockBatteryProvider::fixed(full_snapshot()), FULL_SEGMENTS)
+}
+
+/// QW2b: the fresh-launch card — a live `Full` snapshot over an **empty**
+/// ring: the dashed unmeasured rule + `AWAITING SAMPLES`, never blank.
+pub(super) fn build_battery_card_awaiting(cc: &mut eframe::CreationContext<'_>) -> PreviewApp {
+    ott_ui::theme::install(cc);
+    PreviewApp::BatteryCard(Box::new((full_snapshot(), ott_core::BatteryHistory::new())))
 }
 
 fn build_battery_card(kind: MockBatteryProvider, segments: &[Segment]) -> PreviewApp {

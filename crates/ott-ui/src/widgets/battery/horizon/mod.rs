@@ -21,6 +21,12 @@
 //!   active critical indicator (BAT-1: history stays monochrome).
 //! - **Axis:** `-2H` / `NOW` micro-caps one size step up (BAT-4) under a
 //!   `#333333` baseline.
+//! - **Rest grammar (QW2b):** a `Full` pack at rest (or a driver exposing no
+//!   power source) carries no measurable rate, and the empty ring carries
+//!   none yet — the band then paints the solid rest floor step over the
+//!   retained coverage with an honest `AT REST` caption (coverage-suffixed
+//!   while short), or the dashed unmeasured rule + `AWAITING SAMPLES` before
+//!   the first sample lands. Never a blank void (`rest.rs`).
 //!
 //! Contracts:
 //! - **Fixed 2h window:** x maps `[last_ts − HISTORY_WINDOW_S, last_ts]`
@@ -50,6 +56,12 @@ use crate::{
         processes,
     },
 };
+
+/// QW2b: the rest-state grammar (floor rule + honest caption) for the
+/// no-measurable-rate states — split out to keep this module reviewable.
+mod rest;
+
+pub use rest::RestMark;
 
 /// Vertical band the horizon occupies below the header (BA5 panel math):
 /// the r2 card's 120 − 46px header − 16px chip-demo row = 58.
@@ -144,6 +156,10 @@ pub struct HorizonLayout {
     pub ticks: Vec<TickMark>,
     /// Projected-empty marker (`None` off-discharge or no room).
     pub marker: Option<MarkerMark>,
+    /// QW2b rest-state annotation (`None` while a measurable rate trace
+    /// paints or the rect is too narrow): the floor rule + honest caption
+    /// that keep the `FULL` / fresh-launch band readable.
+    pub rest: Option<RestMark>,
 }
 
 /// Window origin: 2h before the newest sample (the fixed-window contract).
@@ -152,13 +168,13 @@ fn window_origin(last_ts: u64) -> u64 {
 }
 
 /// Linear `ts` → band-x over the fixed 2h window, clamped into the band.
-fn ts_to_x(ts: u64, t0: u64, left: f32, width: f32) -> f32 {
+pub(super) fn ts_to_x(ts: u64, t0: u64, left: f32, width: f32) -> f32 {
     let frac = (ts.saturating_sub(t0) as f32) / HISTORY_WINDOW_S as f32;
     left + frac.clamp(0.0, 1.0) * width
 }
 
 /// Dash spans of `on` drawn / `off` skipped inside `from..=to`.
-fn dash_spans(from: f32, to: f32, on: f32, off: f32) -> Vec<(f32, f32)> {
+pub(super) fn dash_spans(from: f32, to: f32, on: f32, off: f32) -> Vec<(f32, f32)> {
     let mut spans = Vec::new();
     let mut pos = from;
     while pos < to {
@@ -297,6 +313,13 @@ pub fn horizon_layout(ctx: &egui::Context, rect: Rect, input: &BatteryHeader<'_>
         })
         .unwrap_or_default();
     let marker = marker_mark(ctx, rect, input, left, right);
+    // QW2b: no measurable rate trace (rest ring or empty ring) ⇒ the rest
+    // grammar keeps the band readable instead of blank dead space.
+    let rest = if bins.is_empty() && chart_h > 0.0 {
+        rest::rest_mark(ctx, input, left, right, baseline)
+    } else {
+        None
+    };
     HorizonLayout {
         left,
         right,
@@ -305,6 +328,7 @@ pub fn horizon_layout(ctx: &egui::Context, rect: Rect, input: &BatteryHeader<'_>
         bins,
         ticks,
         marker,
+        rest,
     }
 }
 
@@ -322,6 +346,8 @@ pub fn paint(
     paint_axis_chrome(ctx, painter, &layout);
     paint_steps(painter, &layout);
     paint_ticks(painter, &layout, rect);
+    // QW2b: the caption rides above any plug-tick drop lines it overlaps.
+    rest::paint_rest(ctx, painter, &layout);
     paint_marker(ctx, painter, &layout);
 }
 

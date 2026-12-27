@@ -6,8 +6,8 @@ use eframe::egui::{self, Pos2, Vec2};
 use ott_core::{BatteryHistory, BatterySnapshot, BatteryState, HISTORY_WINDOW_S};
 
 use super::testutil::{
-    band_rect, charging, charging_history, discharging, discharging_history, low, low_history,
-    mixed_history, sample, test_ctx,
+    band_rect, charging, charging_history, discharging, discharging_history, full, low,
+    low_history, mixed_history, rest_history, sample, test_ctx,
 };
 use super::*;
 
@@ -268,4 +268,100 @@ fn dash_spans_tile_on_and_off() {
     );
     assert_eq!(dash_spans(0.0, 3.0, 2.0, 2.0), vec![(0.0, 2.0)]);
     assert!(dash_spans(5.0, 5.0, 2.0, 2.0).is_empty());
+}
+
+/// QW2b: the `FULL` at-rest state — a dense `power_w: None` history carries
+/// no measurable rate, so the band resolves the solid rest grammar across
+/// the whole window with the bare `AT REST` caption (and no marker: rest is
+/// off-discharge). This is the blank-void fix's layout contract.
+#[test]
+fn full_rest_state_spans_the_window_with_a_plain_caption() {
+    let snap = full();
+    let history = rest_history();
+    let layout = horizon_layout(
+        &test_ctx(),
+        band_rect(420.0),
+        &BatteryHeader {
+            snapshot: &snap,
+            history: Some(&history),
+        },
+    );
+    assert!(
+        layout.bins.is_empty(),
+        "no measurable rate ⇒ no rate steps, only the rest grammar"
+    );
+    let rest = layout.rest.expect("the rest grammar");
+    assert!(!rest.dashed, "retained coverage paints a solid floor step");
+    assert!((rest.x0 - layout.left).abs() < 2.0, "coverage spans -2H");
+    assert!((rest.x1 - layout.right).abs() < 2.0, "coverage ends at NOW");
+    assert_eq!(
+        rest.label, "AT REST",
+        "full-window coverage needs no suffix"
+    );
+    assert!(
+        rest.y < layout.baseline && rest.y >= layout.data_top,
+        "the floor rule stays inside the chart"
+    );
+    assert!(
+        (layout.left..=layout.right).contains(&rest.label_anchor.x),
+        "the caption clamps inside the band"
+    );
+    assert!(layout.marker.is_none(), "rest is off-discharge");
+}
+
+/// QW2b: short rest coverage hugs the right edge and labels itself honestly
+/// (`AT REST · 1m`), never pretending to span the whole window.
+#[test]
+fn short_rest_history_labels_its_coverage() {
+    let snap = full();
+    let mut history = BatteryHistory::new();
+    history.push(sample(0, 100, None, true));
+    history.push(sample(60, 100, None, true));
+    let layout = horizon_layout(
+        &test_ctx(),
+        band_rect(420.0),
+        &BatteryHeader {
+            snapshot: &snap,
+            history: Some(&history),
+        },
+    );
+    let rest = layout.rest.expect("the rest grammar");
+    assert!(!rest.dashed);
+    assert_eq!(rest.label, "AT REST · 1m", "the coverage is the caption");
+    assert!(
+        rest.x0 > layout.left + 300.0,
+        "a 1-minute coverage hugs the NOW edge"
+    );
+    assert!(rest.label_anchor.x >= layout.left);
+}
+
+/// QW2b: before the first sample lands there is nothing to trace — the band
+/// carries the dashed unmeasured rule + `AWAITING SAMPLES` over the whole
+/// window, for both `history: None` and an empty ring.
+#[test]
+fn empty_ring_marks_the_unmeasured_window() {
+    let snap = full();
+    let empty = BatteryHistory::new();
+    let layout = horizon_layout(
+        &test_ctx(),
+        band_rect(420.0),
+        &BatteryHeader {
+            snapshot: &snap,
+            history: Some(&empty),
+        },
+    );
+    let rest = layout.rest.expect("the rest grammar");
+    assert!(rest.dashed, "an empty ring is unmeasured, not at rest");
+    assert_eq!(rest.label, "AWAITING SAMPLES");
+    assert!(
+        (rest.x0 - layout.left).abs() < 1e-3,
+        "rule spans the window"
+    );
+    assert!((rest.x1 - layout.right).abs() < 1e-3);
+    let no_history = BatteryHeader::new(&snap);
+    let layout = horizon_layout(&test_ctx(), band_rect(420.0), &no_history);
+    assert!(
+        layout.rest.expect("the rest grammar").dashed,
+        "a history-less header reads as the empty ring"
+    );
 }

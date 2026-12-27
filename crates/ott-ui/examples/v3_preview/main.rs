@@ -23,6 +23,10 @@
 //! r2 horizon card at the reference's exact 420×120 geometry per the E06 §6
 //! mock states; `dashboard_1440x900_battery_{on,off}` — the production
 //! dashboard with the battery band placed (on) / collapsed (off).
+//! QW2b targets: `battery_horizon_420x120_{full,awaiting}` — the at-rest
+//! (100% FULL) and fresh-launch (empty ring) horizon cards: the rest grammar
+//! (floor step + honest caption / dashed unmeasured rule) that replaced the
+//! blank-void band.
 //! DD4/DD5 targets: `disk_detail_{nvme0n1,sda,sdb}_1120x720` — the Disk
 //! Deep-Dive sheet (hero + stat row + partition map + 60 s I/O band +
 //! SMART ledger) per the E09/E10 §6 three-disk mock stories, through the
@@ -140,6 +144,18 @@ const TARGETS: &[TargetSpec] = &[
         size: [420.0, 120.0],
         run: bat::run_battery_card,
         build: bat::build_battery_card_low,
+    },
+    TargetSpec {
+        name: "battery_horizon_420x120_full",
+        size: [420.0, 120.0],
+        run: bat::run_battery_card,
+        build: bat::build_battery_card_full,
+    },
+    TargetSpec {
+        name: "battery_horizon_420x120_awaiting",
+        size: [420.0, 120.0],
+        run: bat::run_battery_card,
+        build: bat::build_battery_card_awaiting,
     },
     TargetSpec {
         name: "dashboard_1440x900_battery_on",

@@ -4,7 +4,8 @@
 
 use eframe::egui::{self, Pos2, Rect, Vec2};
 use ott_core::{
-    BatteryHistory, BatteryHistorySample, BatteryProvider, BatterySnapshot, MockBatteryProvider,
+    BatteryHistory, BatteryHistorySample, BatteryProvider, BatterySnapshot, BatteryState,
+    MockBatteryProvider,
 };
 
 use super::HORIZON_BAND_H;
@@ -27,6 +28,20 @@ pub fn charging() -> BatterySnapshot {
 }
 pub fn low() -> BatterySnapshot {
     mock(MockBatteryProvider::low())
+}
+
+/// Full-at-rest snapshot (QW2b): 100% SoC on AC with **no power source**
+/// (the r2 `Full` convention — `power_w: None`), the blank-void state.
+pub fn full() -> BatterySnapshot {
+    mock(MockBatteryProvider::fixed(BatterySnapshot {
+        soc_pct: 100,
+        power_w: None,
+        state: BatteryState::Full,
+        time_to_empty_s: None,
+        time_to_full_s: None,
+        health_pct: Some(94),
+        cycle_count: Some(212),
+    }))
 }
 
 /// A context with the HUD fonts installed (the galley-measure contract).
@@ -81,6 +96,18 @@ pub fn low_history() -> BatteryHistory {
     let mut history = BatteryHistory::new();
     for i in 0..300 {
         history.push(sample(i * 24, 12, Some(-18.5), false));
+    }
+    history
+}
+
+/// Dense at-rest series over the full 2h window (QW2b): 301 samples at 24s
+/// ticks, every one `power_w: None` (a `Full` pack at rest) — the coverage
+/// spans exactly [`ott_core::HISTORY_WINDOW_S`], so the rest caption carries
+/// no coverage suffix.
+pub fn rest_history() -> BatteryHistory {
+    let mut history = BatteryHistory::new();
+    for i in 0..301 {
+        history.push(sample(i * 24, 100, None, true));
     }
     history
 }

@@ -5,8 +5,8 @@
 use eframe::egui::{self, Color32};
 
 use super::testutil::{
-    band_rect, charging, charging_history, discharging, discharging_history, low, low_history,
-    test_ctx,
+    band_rect, charging, charging_history, discharging, discharging_history, full, low,
+    low_history, rest_history, test_ctx,
 };
 use super::{paint, BatteryHeader};
 
@@ -83,10 +83,12 @@ fn none_input_paints_a_strict_zero_gap() {
     );
 }
 
-/// Empty history: only the baseline hairline + `-2H`/`NOW` chrome — no step,
-/// no tick, no marker fills (a charging snapshot keeps the marker off too).
+/// Empty history (QW2b): the axis chrome plus the awaiting grammar — the
+/// dashed unmeasured rule and the `AWAITING SAMPLES` caption — but never a
+/// solid step fill (a charging snapshot keeps the marker off too). The band
+/// states its emptiness instead of going blank.
 #[test]
-fn empty_history_paints_only_the_axis_chrome() {
+fn empty_history_paints_the_awaiting_grammar() {
     let snap = charging();
     let history = ott_core::BatteryHistory::new();
     let output = paint_frame(
@@ -100,12 +102,49 @@ fn empty_history_paints_only_the_axis_chrome() {
         !output.shapes.is_empty(),
         "the axis chrome must still paint"
     );
-    assert!(fills(&output).is_empty(), "no step/tick/marker fills");
     assert!(
-        strokes(&output)
+        fills(&output).is_empty(),
+        "no solid step fill before the first sample lands"
+    );
+    let strokes = strokes(&output);
+    assert!(
+        strokes.contains(&crate::theme::INK_DIM),
+        "the dashed unmeasured rule paints"
+    );
+    assert!(
+        strokes
             .iter()
-            .all(|c| *c == crate::theme::HAIRLINE),
-        "only the baseline hairline strokes"
+            .all(|c| *c == crate::theme::HAIRLINE || *c == crate::theme::INK_DIM),
+        "only the baseline hairline + the awaiting rule strokes"
+    );
+}
+
+/// QW2b: the `FULL` at-rest band is never a blank void — the solid floor
+/// step rides the shared ink ramp (`#4D4D4D` fill + `#9A9A9A` top edge) with
+/// the `AT REST` caption, and no red or white blocks join it.
+#[test]
+fn full_rest_paints_a_visible_floor_step() {
+    let snap = full();
+    let history = rest_history();
+    let output = paint_frame(
+        Some(BatteryHeader {
+            snapshot: &snap,
+            history: Some(&history),
+        }),
+        band_rect(420.0),
+    );
+    assert!(
+        fills(&output).contains(&crate::theme::GUIDE_PRIMARY),
+        "the rest floor step fills #4D4D4D"
+    );
+    assert!(
+        strokes(&output).contains(&crate::theme::INK_SUB),
+        "the floor step carries the #9A9A9A top edge"
+    );
+    assert!(!fills(&output).contains(&crate::theme::PRIMARY), "no white");
+    assert!(
+        !fills(&output).contains(&crate::theme::ERROR),
+        "no red at rest"
     );
 }
 

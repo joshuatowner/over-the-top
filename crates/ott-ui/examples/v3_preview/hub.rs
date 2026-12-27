@@ -133,14 +133,34 @@ fn band_fixture(state: &GlobalNetworkState) -> BandData {
     }
 }
 
+/// The screenshot-0 story: a busy host with 66 socket rows, so the ledger
+/// drop guard (QW4b) gets a full `+N MORE ROWS` note + pinned footnotes to
+/// prove the rows stop strictly above them. Synthetic rows clone the mock's
+/// shape with fresh ports; the geo labels re-resolve through the mock DB
+/// (unknown IPs degrade to `—`, the honest miss).
+fn sixty_six_rows(base: &GlobalNetworkState) -> GlobalNetworkState {
+    let seed: Vec<ott_core::SocketRow> = base.rows().iter().map(|r| r.row.clone()).collect();
+    let mut rows = seed.clone();
+    while rows.len() < 66 {
+        let mut row = seed[rows.len() % seed.len()].clone();
+        row.lport = row.lport.wrapping_add(rows.len() as u16 * 3 + 1);
+        row.rport = row.rport.map(|p| p.wrapping_add(rows.len() as u16 * 7 + 1));
+        rows.push(row);
+    }
+    let mut resolver =
+        ott_core::GeoResolver::with_backend(Box::new(ott_core::MockGeoDb::standard()));
+    let geo = resolver.status().clone();
+    let cc = ott_ui::widgets::global_network::resolve_cc_labels(&rows, &mut resolver);
+    GlobalNetworkState::build("ott-hud", "josh", rows, geo, cc)
+}
+
 /// UN5 target: the hub on the GLOBAL tab — the shipped GN body through the
 /// UN4 shell (header + summary band + 3-tab bar; `WI-FI` auto-hidden on the
-/// host-truth `Absent` sweep).
+/// host-truth `Absent` sweep) over the 66-row busy-host sheet.
 pub(super) fn build_net_hub_global(cc: &mut eframe::CreationContext<'_>) -> PreviewApp {
     ott_ui::theme::install(cc);
-    PreviewApp::NetHub(Box::new(
-        ott_ui::widgets::global_network::GlobalNetworkState::mock(),
-    ))
+    let mock = ott_ui::widgets::global_network::GlobalNetworkState::mock();
+    PreviewApp::NetHub(Box::new(sixty_six_rows(&mock)))
 }
 
 /// UN5 target: the PORTS tab — the E15 §6 mock's listener/UDP lens (census

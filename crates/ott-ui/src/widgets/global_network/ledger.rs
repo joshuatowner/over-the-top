@@ -142,36 +142,94 @@ pub fn paint_ledger(ui: &egui::Ui, rect: Rect, state: &GlobalNetworkState) {
         rect.min.y + CAP_H + COLS_H,
         Stroke::new(1.0, theme::HAIRLINE),
     );
-    let rows_top = rect.min.y + CAP_H + COLS_H + 2.0;
-    let foot_h = FOOT_LEAD + 3.0 * FOOT_PITCH;
-    let rows_bottom = rect.max.y - foot_h;
-    let max_rows = ((rows_bottom - rows_top) / ROW_PITCH).floor().max(0.0) as usize;
     let order: Vec<usize> = state.groups().into_iter().flat_map(|g| g.rows).collect();
-    let mut drawn = 0usize;
-    for idx in &order {
-        if drawn >= max_rows {
-            break;
-        }
-        let cy = rows_top + drawn as f32 * ROW_PITCH + ROW_PITCH / 2.0;
+    let plan = ledger_plan(rect, order.len());
+    for (drawn, idx) in order.iter().enumerate().take(plan.drawn) {
+        let cy = plan.rows_top + drawn as f32 * ROW_PITCH + ROW_PITCH / 2.0;
         paint_row(ui, rect, state, *idx, cy);
-        drawn += 1;
     }
-    // PA5 GN-5: the footnote block trails the last drawn row (capped at the
-    // pinned bottom) — a sparse sample no longer leaves a dead band between
-    // the row list and the OWNERSHIP/GEO/CHURN footnotes.
-    let rows_bottom = rows_bottom.min(rows_top + drawn as f32 * ROW_PITCH);
-    if drawn < order.len() {
-        let note = format!("+{} {ROWS_DROPPED}", order.len() - drawn);
+    // QW4b: the drop-guard note owns its own whole row slot below the rows
+    // (the row loop stops at `plan.drawn`), so the last row never rides into
+    // the note and the note never rides into the footnote block.
+    if plan.note {
+        let note = format!("+{} {ROWS_DROPPED}", order.len() - plan.drawn);
         label_node(ctx, &note);
         painter.text(
-            Pos2::new(rect.min.x + ROW_PAD_X + BAR_W + 8.0, rows_bottom - 4.0),
+            Pos2::new(
+                rect.min.x + ROW_PAD_X + BAR_W + 8.0,
+                plan.content_bottom + ROW_PITCH / 2.0,
+            ),
             Align2::LEFT_CENTER,
             &note,
             theme::exo(theme::MICRO_SIZE),
             theme::INK_DIM,
         );
     }
-    paint_footnotes(ui, rect, rows_bottom, state);
+    paint_footnotes(ui, rect, plan.footnotes_top, state);
+}
+
+/// QW4b: the pure row-budget split (the `disk_detail::body_split` precedent):
+/// how many rows fit above the pinned footnotes, whether the drop-guard note
+/// owns a row slot of its own, and where the footnote block anchors — so the
+/// last row, the `+N MORE ROWS` note and the OWNERSHIP/GEO/CHURN footnotes
+/// never collide at any panel height (the screenshot-0 note rode straight
+/// into the last drawn row).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct LedgerPlan {
+    /// Top of the first row slot (`rect.min.y + CAP_H + COLS_H + 2`).
+    pub rows_top: f32,
+    /// Row slots drawn (the drop guard).
+    pub drawn: usize,
+    /// `true` when the `+N MORE ROWS` note owns the slot below the rows.
+    pub note: bool,
+    /// Top of the note slot — the bottom of the drawn row stack (equals
+    /// [`LedgerPlan::footnotes_top`] when there is no note).
+    pub content_bottom: f32,
+    /// Anchor the footnote block trails from (first line centre =
+    /// `footnotes_top + FOOT_LEAD`).
+    pub footnotes_top: f32,
+}
+
+/// Pure ledger row budget for `rect` over `row_count` rows: rows stack down
+/// from [`LedgerPlan::rows_top`]; when the rows overflow the band the note
+/// claims the last whole slot (rows stop strictly above it), and the
+/// footnote block anchors at or above the pinned bottom minus its own
+/// height. Degenerate rects clamp instead of inverting.
+pub fn ledger_plan(rect: Rect, row_count: usize) -> LedgerPlan {
+    let rows_top = rect.min.y + CAP_H + COLS_H + 2.0;
+    let pinned = rect.max.y - (FOOT_LEAD + 3.0 * FOOT_PITCH);
+    let band = (pinned - rows_top).max(0.0);
+    let fit = (band / ROW_PITCH).floor().max(0.0) as usize;
+    if row_count <= fit {
+        // Everything fits: no note; the footnote block trails the stack
+        // (the PA5 GN-5 sparse-sample grammar).
+        LedgerPlan {
+            rows_top,
+            drawn: row_count,
+            note: false,
+            content_bottom: rows_top + row_count as f32 * ROW_PITCH,
+            footnotes_top: rows_top + row_count as f32 * ROW_PITCH,
+        }
+    } else if fit >= 1 {
+        // Overflow: the note claims the last whole slot; rows stop above it.
+        LedgerPlan {
+            rows_top,
+            drawn: fit - 1,
+            note: true,
+            content_bottom: rows_top + (fit as f32 - 1.0) * ROW_PITCH,
+            footnotes_top: rows_top + fit as f32 * ROW_PITCH,
+        }
+    } else {
+        // No slot fits at all: no rows, no note; the footnotes trail the
+        // (empty) stack head.
+        LedgerPlan {
+            rows_top,
+            drawn: 0,
+            note: false,
+            content_bottom: rows_top,
+            footnotes_top: rows_top,
+        }
+    }
 }
 
 /// Caption strip: `ENDPOINT LEDGER · process-grouped [· filter: …]` left,

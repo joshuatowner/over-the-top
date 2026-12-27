@@ -50,6 +50,9 @@
 //! QW5b target: `global_net_embedded_640x260` — the standalone compact mini
 //! lens over the 66-row busy host: the fan-out containment stress shot
 //! (arcs + endpoint rings strictly inside the frame).
+//! QW5d target: `global_net_2d_map_hover_1280x760` — the 2D map with the
+//! pointer locked on a JP endpoint dot: the hover highlight + crisp tooltip
+//! shot.
 //! AL4 target: `alerts_bar_on_1440x900` — the production dashboard with
 //! the refined global alerts bar ON, seeded with the E19 §12 mock story
 //! (crit-firing disk + cooldown ping + dormant global rule). AL5 target:

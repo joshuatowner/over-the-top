@@ -2,11 +2,15 @@
 //! mask contract, the EST-only country tally, the arc plan (fan-out jitter,
 //! dim-not-hide crispness) and the bezier bow/tessellation seams.
 
-use eframe::egui::{pos2, vec2, Rect};
+use eframe::egui::{pos2, vec2, Pos2, Rect};
 
+use ott_core::SocketState;
+
+use super::hover::{self, hit_test, tooltip_lines, Hit, ARC_HIT_R, DOT_HIT_R};
 use super::{
     arc_plan, bezier_points, bow_controls, bow_controls_fit, centroid, contained, est_tally,
-    jitter, mask, Projection, ARC_PAD, HOME_LAT, HOME_LON, HOME_PAD, LAT_BOT, LAT_TOP, MARKER_PAD,
+    jitter, mask, ArcPlan, Projection, ARC_PAD, HOME_LAT, HOME_LON, HOME_PAD, LAT_BOT, LAT_TOP,
+    MARKER_PAD,
 };
 use crate::widgets::global_network::{GlobalNetworkState, LOCAL, UNRESOLVED};
 
@@ -264,4 +268,135 @@ fn centroid_table_degrades_honestly() {
     assert!(centroid("ZZ").is_none());
     assert!(centroid(UNRESOLVED).is_none());
     assert!(centroid(LOCAL).is_none());
+}
+
+// ── QW5d: hover hit-testing + the tooltip grammar ─────────────────────────
+
+/// The QW5d fixture: a synthetic four-row plan over the 720×400 body with
+/// known markers (AA/CC beside home, BB/DD in the Pacific corner) — the
+/// hit contract pinned without the mock sheet's fan-out noise.
+fn hover_fixture() -> (Vec<ArcPlan>, Pos2, Rect) {
+    let body = Rect::from_min_size(pos2(0.0, 0.0), vec2(720.0, 400.0));
+    let home = pos2(100.0, 200.0);
+    let arc = |cc: &str, at: Pos2| ArcPlan {
+        cc: cc.to_owned(),
+        at,
+        crisp: true,
+        proc: format!("{cc}-proc"),
+        remote: "10.0.0.1:443".to_owned(),
+    };
+    (
+        vec![
+            arc("AA", pos2(300.0, 200.0)),
+            arc("BB", pos2(500.0, 100.0)),
+            arc("CC", pos2(300.0, 210.0)),
+            arc("DD", pos2(510.0, 100.0)),
+        ],
+        home,
+        body,
+    )
+}
+
+/// QW5d: a pointer over an endpoint dot locks that dot's plan entry — the
+/// dot outranks an arc sweep passing through the same point (AA's own arc
+/// ends exactly there, a 0px tie), the nearest of two dots inside the 6px
+/// radius wins over plan order, and a pointer outside the lens never hits.
+#[test]
+fn hit_test_locks_the_nearest_endpoint_dot() {
+    let (plan, home, body) = hover_fixture();
+    // On AA's marker: the dot beats its own arc's endpoint.
+    assert_eq!(
+        hit_test(pos2(300.0, 200.0), &plan, home, body),
+        Some(Hit::Dot(0))
+    );
+    // Between BB (6px) and DD (4px): the nearer dot wins over plan order.
+    assert_eq!(
+        hit_test(pos2(506.0, 100.0), &plan, home, body),
+        Some(Hit::Dot(3))
+    );
+    // Outside the lens body: nothing locks.
+    assert_eq!(
+        hit_test(pos2(800.0, 200.0), &plan, home, body),
+        None,
+        "a pointer off the lens never hits"
+    );
+}
+
+/// QW5d: a pointer riding an arc sweep locks the nearest polyline — the
+/// probe sits on CC's tessellated vertex ~2px from AA's sweep, so CC
+/// (index 2) wins over the earlier AA entry; a graze past the dot radius
+/// (+1px, beyond the arc tolerance too) hits nothing.
+#[test]
+fn hit_test_locks_the_nearest_arc_sweep() {
+    let (plan, home, body) = hover_fixture();
+    let (c0, c1) = bow_controls_fit(home, plan[2].at, body);
+    let probe = bezier_points(home, c0, c1, plan[2].at)[5];
+    assert_eq!(
+        hit_test(probe, &plan, home, body),
+        Some(Hit::Arc(2)),
+        "the nearest sweep wins over plan order"
+    );
+    let graze = pos2(plan[0].at.x + DOT_HIT_R + 1.0, plan[0].at.y);
+    // The graze clears the arc tolerance by construction (4px < 7px).
+    const {
+        assert!(ARC_HIT_R < DOT_HIT_R + 1.0);
+    }
+    assert_eq!(
+        hit_test(graze, &plan, home, body),
+        None,
+        "empty map beside the tolerances hits nothing"
+    );
+}
+
+/// QW5d: the tooltip readout grammar — the bright `CC` over the dim
+/// `{n} ROW[S] · {PROC} · {IP:port}` meta line: the count is the country's
+/// plotted rows, the meta names the hovered row's process + remote.
+#[test]
+fn tooltip_lines_follow_the_grammar() {
+    let (plan, _, _) = hover_fixture();
+    assert_eq!(
+        tooltip_lines(&plan, 0),
+        vec!["AA".to_owned(), "1 ROW · AA-proc · 10.0.0.1:443".to_owned()]
+    );
+    // The count is per-country: a second AA row reads `2 ROWS`.
+    let mut two = plan.clone();
+    two.push(ArcPlan {
+        cc: "AA".to_owned(),
+        at: pos2(300.0, 200.0),
+        crisp: true,
+        proc: "AA-proc".to_owned(),
+        remote: "10.0.0.9:443".to_owned(),
+    });
+    assert_eq!(
+        tooltip_lines(&two, 0),
+        vec![
+            "AA".to_owned(),
+            "2 ROWS · AA-proc · 10.0.0.1:443".to_owned()
+        ]
+    );
+}
+
+/// QW5d: the arc plan carries the tooltip payload — every entry names its
+/// row's process group and the ledger's remote-endpoint grammar (never a
+/// fabricated address), so the tooltip never re-derives row data.
+#[test]
+fn arc_plan_carries_the_tooltip_payload() {
+    let state = mock();
+    let plan = arc_plan(&state, proj());
+    let rows: Vec<_> = state
+        .rows()
+        .iter()
+        .filter(|r| {
+            r.row.state == SocketState::Established
+                && r.cc != LOCAL
+                && r.cc != UNRESOLVED
+                && centroid(&r.cc).is_some()
+        })
+        .collect();
+    assert_eq!(plan.len(), rows.len());
+    for (a, r) in plan.iter().zip(&rows) {
+        assert_eq!(a.proc, r.proc_group());
+        assert_eq!(a.remote, hover::remote_summary(&r.row));
+        assert!(a.remote.contains(':'), "the remote carries a port");
+    }
 }

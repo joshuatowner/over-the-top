@@ -254,3 +254,23 @@ fn embedded_click(rect: Rect, pos: Pos2, state: &GlobalNetworkState) -> bool {
     run(&ctx);
     clicked
 }
+
+/// QW5d: the embedded lens's hover frame — the pointer parked on a plotted
+/// marker runs the highlight + tooltip path end-to-end (the hit contract
+/// itself is pinned by the pure seams in `map_2d::tests`); no widget claims
+/// the pointer, so the cursor stays Default.
+#[test]
+fn embedded_hover_frame_runs_the_highlight_path() {
+    let rect = Rect::from_min_size(Pos2::ZERO, egui::vec2(640.0, 260.0));
+    let layout = embedded::embedded_layout(&layout_ctx(), rect, &mock());
+    let proj = map_2d::Projection::new(layout.body);
+    let plan = map_2d::arc_plan(&mock(), proj);
+    assert!(!plan.is_empty(), "the mock sheet plots arcs");
+    // Two-pass frame (the `cursor_icon_at` contract): pass 1 registers the
+    // body's hover rect, pass 2 resolves it — the arc + marker highlight
+    // and the tooltip paint without a panic.
+    let icon = cursor_icon_at(rect, plan[0].at, |ui| {
+        embedded::paint_embedded(ui, rect, &mock());
+    });
+    assert_eq!(icon, egui::CursorIcon::Default);
+}

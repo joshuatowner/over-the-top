@@ -98,6 +98,42 @@ pub(super) fn run_global_net(harness: &mut Harness<'_, PreviewApp>) {
     harness.step();
 }
 
+/// QW5d target: the 2D map with the pointer locked on the first JP endpoint
+/// dot — the highlight + crisp-tooltip shot (the hover grammar's visual
+/// verification). The probe rides the same geometry seam the painters use:
+/// shell content → body split → lens body → arc plan.
+pub(super) fn run_global_net_hover(harness: &mut Harness<'_, PreviewApp>) {
+    harness.step();
+    let state = ott_ui::widgets::global_network::GlobalNetworkState::mock();
+    let screen = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(1280.0, 760.0));
+    let geo = ott_ui::widgets::detail_shell::shell_geometry(
+        ott_ui::widgets::detail_shell::ResolvedMode::InlineFull,
+        screen,
+        egui::Vec2::ZERO,
+    );
+    // The `render_body` split over the shell content (the public chrome
+    // constants — the same math the production painter runs).
+    use ott_ui::widgets::global_network::chrome;
+    let body_top = geo.content.min.y + chrome::TOOLBAR_H + chrome::FILT_H + 6.0;
+    let honest_top = geo.content.max.y - chrome::HONEST_H;
+    let body = egui::Rect::from_min_max(
+        egui::pos2(geo.content.min.x, body_top),
+        egui::pos2(geo.content.max.x, (honest_top - 8.0).max(body_top)),
+    );
+    let split = (body.width() - chrome::COL_GAP) * chrome::LEFT_COL_FRAC;
+    let left = egui::Rect::from_min_size(body.min, egui::vec2(split, body.height()));
+    use ott_ui::widgets::global_network::map_2d;
+    let proj = map_2d::Projection::new(map_2d::lens_body(left));
+    let plan = map_2d::arc_plan(&state, proj);
+    let jp = plan
+        .iter()
+        .find(|a| a.cc == "JP")
+        .expect("the mock plots JP");
+    harness.hover_at(jp.at);
+    harness.step();
+    harness.step();
+}
+
 /// QW5b target: the standalone compact mini lens at the screenshot's
 /// 640×260 geometry over the 66-row busy host — the fan-out stress case the
 /// containment fix pins (endpoint rings + arc sweeps stay inside the frame).

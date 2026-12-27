@@ -17,6 +17,9 @@
 //!   (no graticule / cc labels / home caption — those belong to the full
 //!   lens). Dim-not-hide: non-matching arcs dim under the active filter,
 //!   exactly like the full sheet.
+//! - **Hover lock (QW5d):** the pointer over the lens body locks the nearest
+//!   arc sweep / endpoint dot — the row highlights together and the crisp
+//!   tooltip (the shared sharp-tooltip grammar) rides inside the frame.
 //! - **GEO-OFFLINE (E15 §3.4):** continents + arcs hide behind the short
 //!   drop-path note (the full hint rides the pop-out); `#c40606` never
 //!   fires (no critical net state in this feature).
@@ -30,6 +33,7 @@ use ott_core::GeoStatus;
 use crate::{
     theme,
     widgets::{
+        file_usage::viz,
         global_network::{
             label_node,
             map_2d::{self, mask},
@@ -155,6 +159,9 @@ pub fn paint_embedded(ui: &mut egui::Ui, rect: Rect, state: &GlobalNetworkState)
     let resp = ui
         .allocate_rect(layout.trigger, Sense::click())
         .on_hover_cursor(egui::CursorIcon::PointingHand);
+    // QW5d: the lens body's hover allocation — the pointer position drives
+    // the arc/dot highlight + tooltip inside the `Loaded` branch below.
+    let body_hover = ui.allocate_rect(layout.body, Sense::hover());
     let painter = ui.painter();
 
     // Identity band: the dashboard-tag grammar (bold caps, dim ink) + the
@@ -196,6 +203,19 @@ pub fn paint_embedded(ui: &mut egui::Ui, rect: Rect, state: &GlobalNetworkState)
     match state.geo() {
         GeoStatus::Loaded { .. } => {
             let proj = map_2d::Projection::new(layout.body);
+            let plan = map_2d::arc_plan(state, proj);
+            let home = map_2d::contained(
+                proj.project(map_2d::HOME_LON, map_2d::HOME_LAT)
+                    .unwrap_or_else(|| proj.body.center()),
+                proj.body,
+                map_2d::HOME_PAD,
+            );
+            // QW5d: nearest-target selection — the hovered row's arc +
+            // marker light up together (hover is the explicit intent, it
+            // outranks the filter's dim-not-hide dimming).
+            let hover: Option<(usize, Pos2)> = body_hover.hover_pos().and_then(|p| {
+                map_2d::hover::hit_test(p, &plan, home, proj.body).map(|h| (h.index(), p))
+            });
             // QW5b belt-and-braces: the lens content clips to the frame body
             // (the frame stroke itself stays unclipped so its hairline rides
             // the rect edge centred). Owned clone: the ui reference would not
@@ -203,8 +223,13 @@ pub fn paint_embedded(ui: &mut egui::Ui, rect: Rect, state: &GlobalNetworkState)
             let mut lens = ui.painter().clone();
             lens.set_clip_rect(proj.body);
             paint_dot_matrix(&lens, &proj);
-            paint_arc_preview(&lens, &proj, state);
+            paint_arc_preview(&lens, &proj, &plan, home, hover.map(|(i, _)| i));
             paint_home_dot(&lens, &proj);
+            // QW5d: the crisp tooltip rides last — clamped inside the body
+            // (the shared sharp-tooltip grammar).
+            if let Some((idx, p)) = hover {
+                viz::paint_tooltip(ui, proj.body, p, &map_2d::hover::tooltip_lines(&plan, idx));
+            }
         }
         _ => {
             label_node(&ctx, GEO_NOTE);
@@ -277,32 +302,38 @@ fn paint_dot_matrix(painter: &egui::Painter, proj: &map_2d::Projection) {
 
 /// The arc preview: the GN4 arc plan over the same projection — crisp/dim
 /// per the active filter (dim-not-hide), marker rings without the cc labels
-/// (the compact scale carries no text).
+/// (the compact scale carries no text). QW5d: the hovered row's arc + marker
+/// light up together (the full lens's highlight grammar, scaled to the
+/// compact sheet).
 fn paint_arc_preview(
     painter: &egui::Painter,
     proj: &map_2d::Projection,
-    state: &GlobalNetworkState,
+    plan: &[map_2d::ArcPlan],
+    home: Pos2,
+    hot: Option<usize>,
 ) {
-    let plan = map_2d::arc_plan(state, *proj);
-    let home = map_2d::contained(
-        proj.project(map_2d::HOME_LON, map_2d::HOME_LAT)
-            .unwrap_or_else(|| proj.body.center()),
-        proj.body,
-        map_2d::HOME_PAD,
-    );
-    for arc in &plan {
+    for (i, arc) in plan.iter().enumerate() {
+        let is_hot = hot == Some(i);
         let (c0, c1) = map_2d::bow_controls_fit(home, arc.at, proj.body);
-        let ink = if arc.crisp {
+        let ink = if arc.crisp || is_hot {
             theme::PRIMARY
         } else {
             theme::INK_DIM
         };
         painter.add(egui::epaint::PathShape::line(
             map_2d::bezier_points(home, c0, c1, arc.at),
-            Stroke::new(1.0, ink),
+            Stroke::new(if is_hot { 1.8 } else { 1.0 }, ink),
         ));
-        painter.circle_stroke(arc.at, 3.0, Stroke::new(1.0, ink));
+        painter.circle_stroke(
+            arc.at,
+            3.0,
+            Stroke::new(if is_hot { 1.6 } else { 1.0 }, ink),
+        );
         painter.circle_filled(arc.at, 1.2, ink);
+        if is_hot {
+            // The lock ring: one step outside the marker grammar.
+            painter.circle_stroke(arc.at, 5.5, Stroke::new(1.0, theme::PRIMARY));
+        }
     }
 }
 

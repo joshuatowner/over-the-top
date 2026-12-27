@@ -140,6 +140,12 @@ pub(crate) const TARGETS: &[TargetSpec] = &[
         build: net::build_global_net,
     },
     TargetSpec {
+        name: "global_net_2d_map_hover_1280x760",
+        size: [1280.0, 760.0],
+        run: net::run_global_net_hover,
+        build: net::build_global_net,
+    },
+    TargetSpec {
         name: "global_net_discord_1280x760",
         size: [1280.0, 760.0],
         run: net::run_global_net,

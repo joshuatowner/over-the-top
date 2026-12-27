@@ -1,5 +1,4 @@
-//! Headless real-widget layout preview for the `real-shape-layout-renders`
-//! loop (L2+).
+//! Headless real-widget layout preview for the `real-shape-layout-renders` loop (L2+).
 //!
 //! Renders the **actual** `ott-ui` widget painters (no wireframes) at explicit
 //! preview rects onto offscreen PNGs via `egui_kittest`, fed by the
@@ -258,7 +257,7 @@ struct PreviewApp {
     cpu_anims: widgets::cpu::CpuAnims,
     anim_clock_ms: u64,
     now_ms: u64,
-    memory_perms: widgets::memory::PermutationCache,
+    memory_cell_meshes: widgets::memory::CellMeshCache,
     network: widgets::network::NetworkState,
     net_status: widgets::net_status::NetStatusState,
     ping_probe: MockPingProbe,
@@ -286,7 +285,7 @@ impl PreviewApp {
             cpu_anims: widgets::cpu::CpuAnims::with_capacity(ott_core::DEFAULT_HISTORY_SAMPLES),
             anim_clock_ms: 0,
             now_ms: 0,
-            memory_perms: widgets::memory::PermutationCache::default(),
+            memory_cell_meshes: widgets::memory::CellMeshCache::default(),
             network: widgets::network::NetworkState::new(Duration::from_secs(2)),
             net_status: widgets::net_status::NetStatusState::new(),
             ping_probe: MockPingProbe::new(),
@@ -419,7 +418,7 @@ fn paint_widgets(ui: &mut egui::Ui, rects: &[(Panel, egui::Rect)], app: &mut Pre
                 &painter,
                 *r,
                 &app.snapshot.memory,
-                &mut app.memory_perms,
+                &mut app.memory_cell_meshes,
             ),
             Panel::Network => widgets::network::paint(ui.ctx(), &painter, *r, &mut app.network),
             Panel::PingWeb => {

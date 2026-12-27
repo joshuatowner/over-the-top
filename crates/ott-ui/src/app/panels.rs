@@ -224,7 +224,7 @@ impl OverTheTopApp {
                         &painter,
                         *rect,
                         memory,
-                        &mut self.memory_permutations,
+                        &mut self.memory_cell_meshes,
                     );
                 }
                 layout::Panel::Processes => {

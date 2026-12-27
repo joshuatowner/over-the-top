@@ -75,9 +75,10 @@ pub struct OverTheTopApp {
     /// The memory snapshot last handed to the widget (refreshed only when
     /// [`memory_cadence`](Self::memory_cadence) fires).
     memory_snapshot: Option<ott_core::MemorySnapshot>,
-    /// T19: shuffled fill-order permutation, cached per grid size and
-    /// regenerated only on resize.
-    memory_permutations: widgets::memory::PermutationCache,
+    /// P2: RAM/swap cell-grid meshes, cached per `(grid rect, filled, ppp)`;
+    /// unchanged frames between telemetry ticks submit the cached mesh.
+    /// Also carries the T19 fill-order permutation the rebuilds feed from.
+    memory_cell_meshes: widgets::memory::CellMeshCache,
     /// T25: grouped read-only process list for the processes widget
     /// (providers cache internally at the 3s cadence).
     process_groups: Vec<ott_core::ProcessGroup>,
@@ -317,7 +318,7 @@ impl OverTheTopApp {
             diag_run: diag::DiagRun::new(),
             memory_cadence: UpdateCadence::new(memory_poll_interval(&config)),
             memory_snapshot: None,
-            memory_permutations: widgets::memory::PermutationCache::default(),
+            memory_cell_meshes: widgets::memory::CellMeshCache::default(),
             process_groups: Vec::new(),
             process_sort: ott_core::ProcessSort::default(),
             // S4: fresh form over defaults; the platform config path + any

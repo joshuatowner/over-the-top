@@ -19,6 +19,10 @@ use ott_core::MemorySnapshot;
 
 use crate::{format, theme, widgets::framing};
 
+mod cell_mesh;
+
+pub use cell_mesh::CellMeshCache;
+
 /// Cell edge length in px (v1 `gridSize = 8`).
 pub const CELL_SIZE: f32 = 8.0;
 /// Gap between neighbouring cells in px (v1 `spacing = 4`).
@@ -183,14 +187,23 @@ pub fn shuffled_accessors(cells: usize) -> Vec<usize> {
     perm
 }
 
-/// Per-cell fill states in accessor order: the first `round(cells ·
-/// active/total)` slots take the active white tier, the rest stay free.
+/// Number of lit (active-tier) cells of a `(cells, active, total)` fill —
+/// the complete usage signature of the grid: under the T19 binary tiers and
+/// the deterministic count-based fill (V-10), the cell state vector is a
+/// pure function of `(cells, filled)`, so the P2 mesh cache keys on it
+/// (`cell_mesh_tests` pins that the key and [`cell_states`] agree).
+pub fn filled_cells(cells: usize, active: u64, total: u64) -> usize {
+    if cells == 0 || total == 0 {
+        return 0;
+    }
+    (cells as f32 * (active as f32 / total as f32).clamp(0.0, 1.0)).round() as usize
+}
+
+/// Per-cell fill states in accessor order: the first [`filled_cells`] slots
+/// take the active white tier, the rest stay free.
 pub fn cell_states(cells: usize, active: u64, total: u64) -> Vec<CellState> {
     let mut states = vec![CellState::Free; cells];
-    if cells == 0 || total == 0 {
-        return states;
-    }
-    let n_active = (cells as f32 * (active as f32 / total as f32).clamp(0.0, 1.0)).round() as usize;
+    let n_active = filled_cells(cells, active, total);
     for state in states.iter_mut().take(n_active.min(cells)) {
         *state = CellState::Active;
     }
@@ -230,14 +243,16 @@ pub fn cell_gradient_color(value: f32) -> Color32 {
 
 /// Paint the memory block-matrix into `rect` (read-only: a pure function of
 /// the snapshot). Borderless floater (§3.3); the matrix draws inside the §4.2
-/// content box below the reserved header band. `cache` holds the shuffled
-/// fill order (T19).
+/// content box below the reserved header band. `cell_meshes` holds the P2
+/// cell-grid meshes (and the T19 shuffled fill order they feed from), so
+/// unchanged frames between telemetry ticks submit the cached
+/// `Shape::Mesh` instead of rebuilding the cell quads.
 pub fn paint(
     ctx: &egui::Context,
     painter: &egui::Painter,
     rect: Rect,
     snapshot: &MemorySnapshot,
-    cache: &mut PermutationCache,
+    cell_meshes: &mut CellMeshCache,
 ) {
     let content = Rect::from_min_size(
         rect.min + CONTENT_INSET * 0.5,
@@ -264,33 +279,36 @@ pub fn paint(
     // Body below the header; header-only when no full cell fits (§5.2).
     let metrics = grid_metrics(body.size());
     if metrics.rows > 0 && metrics.columns > 0 {
-        let cells = metrics.rows * metrics.columns;
-        let states = cell_states(cells, snapshot.active, snapshot.total);
-        let accessors = cache.accessors(metrics.rows, metrics.columns);
-        let origin = body.min + metrics.offset;
-        // O2: batch the cells into two `epaint::Mesh`es (free/active)
-        // instead of one `Shape::Rect` per cell — REDRAW_AUDIT §3.2 measured
-        // a 10–18× win. Cells never overlap (8px cells on a 12px pitch; even
-        // the feather skirt stays inside the 4px gap), so splitting the
-        // emission into two meshes is render-identical.
-        let ppp = ctx.pixels_per_point();
-        let mut meshes = CellMeshes::default();
-        push_grid(
-            &mut meshes,
-            &CellGrid {
-                origin,
-                rows: metrics.rows,
-                columns: metrics.columns,
-                states: &states,
-                accessors,
-            },
-            ppp,
+        // P2: the cached grid mesh (the O2 free/active pair merged into one)
+        // rides a single `Shape::Mesh` add; the cell quads rebuild only when
+        // (body, filled, pixels_per_point) changes — unchanged frames
+        // between telemetry ticks pay zero per-frame tessellation.
+        let mesh = cell_meshes.ram_mesh(
+            body,
+            snapshot.active,
+            snapshot.total,
+            ctx.pixels_per_point(),
         );
-        meshes.emit(painter);
+        if !mesh.is_empty() {
+            painter.add(epaint::Shape::Mesh(mesh));
+        }
     }
 
     if let Some(band) = &swap {
-        paint_swap_tier(ctx, painter, content, band, snapshot);
+        // R3: the SWAP sub-header rides the shared framing tag-rule grammar
+        // (QW2a); P2: the cached band mesh (same slot contract as the RAM
+        // grid) rides one `Shape::Mesh` add — the shuffle + cell quads
+        // rebuild only when (band, filled, pixels_per_point) changes.
+        paint_swap_header(ctx, painter, content, band, snapshot);
+        let mesh = cell_meshes.swap_mesh(
+            band.band,
+            snapshot.swap_used,
+            snapshot.swap_total,
+            ctx.pixels_per_point(),
+        );
+        if !mesh.is_empty() {
+            painter.add(epaint::Shape::Mesh(mesh));
+        }
     }
 }
 
@@ -302,14 +320,16 @@ struct CellMeshes {
 }
 
 impl CellMeshes {
-    /// Emit the non-empty meshes as batched shapes (O2).
-    fn emit(self, painter: &egui::Painter) {
-        if !self.free.is_empty() {
-            painter.add(epaint::Shape::Mesh(self.free.into()));
-        }
-        if !self.active.is_empty() {
-            painter.add(epaint::Shape::Mesh(self.active.into()));
-        }
+    /// P2: merge the two tiers into the single mesh the cell-mesh cache
+    /// stores and submits. `append_ref` preserves the free-then-active
+    /// triangle order of the O2 two-add emission (cells never overlap — 8px
+    /// cells on a 12px pitch, the feather skirt stays inside the 4px gap —
+    /// and both tiers share `TextureId::default()`), so the merged mesh
+    /// renders identically; `cell_mesh_tests` pins the concatenation.
+    fn into_mesh(self) -> epaint::Mesh {
+        let mut mesh = self.free;
+        mesh.append_ref(&self.active);
+        mesh
     }
 }
 
@@ -343,13 +363,13 @@ fn push_grid(meshes: &mut CellMeshes, grid: &CellGrid, pixels_per_point: f32) {
     }
 }
 
-/// R3: paint the swap tier — the `SWAP` / `used / total` sub-header riding
-/// the SAME cut-out tag-rule grammar as the `MEMORY` title (QW2a: a 1px
+/// R3: paint the swap tier's `SWAP` / `used / total` sub-header — riding the
+/// SAME cut-out tag-rule grammar as the `MEMORY` title (QW2a: a 1px
 /// `GUIDE_PRIMARY` rule through the text centre with edge stubs and clear
 /// gaps — never a continuous line sitting above the label — and both strings
-/// registered as accesskit labels) plus the 2-row shuffled block band in the
-/// same binary cell language as the RAM matrix.
-fn paint_swap_tier(
+/// registered as accesskit labels). The 2-row block band below it is the P2
+/// cached mesh, submitted by the caller (see `cell_mesh`).
+fn paint_swap_header(
     ctx: &egui::Context,
     painter: &egui::Painter,
     content: Rect,
@@ -368,36 +388,6 @@ fn paint_swap_tier(
         "SWAP",
         &stat,
     );
-
-    // 2-row block band: same shuffled binary tiers as the RAM matrix. The
-    // band is tiny (~160 cells), so a fresh deterministic shuffle per paint
-    // costs nothing and keeps the RAM permutation cache single-slot.
-    let columns = (band.band.width() / CELL_PITCH).floor() as usize;
-    if columns == 0 {
-        return;
-    }
-    // V-10 (QA verify): the tier rides the RAM matrix's exact fill rule —
-    // count-based `cell_states` over the deterministic Fisher-Yates
-    // `shuffled_accessors` order (v1 `UsageGrid.resetGrid`) — so sparse
-    // usage scatters isolated lit cells by design; contiguity is not part
-    // of the swap tier's contract and this is no fill-rule regression.
-    let states = cell_states(SWAP_ROWS * columns, snapshot.swap_used, snapshot.swap_total);
-    let accessors = shuffled_accessors(states.len());
-    let origin = band.band.min + grid_metrics(band.band.size()).offset;
-    let ppp = ctx.pixels_per_point();
-    let mut meshes = CellMeshes::default();
-    push_grid(
-        &mut meshes,
-        &CellGrid {
-            origin,
-            rows: SWAP_ROWS,
-            columns,
-            states: &states,
-            accessors: &accessors,
-        },
-        ppp,
-    );
-    meshes.emit(painter);
 }
 
 /// Append one cell to `mesh` with EXACTLY the geometry egui's tessellator
@@ -424,5 +414,7 @@ fn push_cell(mesh: &mut epaint::Mesh, rect: Rect, color: Color32, pixels_per_poi
     path.fill(1.0 / pixels_per_point, color, mesh);
 }
 
+#[cfg(test)]
+mod cell_mesh_tests;
 #[cfg(test)]
 mod tests;

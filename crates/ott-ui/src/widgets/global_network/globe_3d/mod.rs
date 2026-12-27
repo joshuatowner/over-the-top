@@ -9,15 +9,19 @@
 //! - **Orthographic, computed:** a true orthographic projection centered on
 //!   the design home (40.7°N 74°W) with a `30°` graticule; drag on the body
 //!   rotates yaw/pitch (the view lives on [`super::GlobalNetworkState`]).
-//! - **Radial-bow arcs:** ESTABLISHED rows with a resolvable country draw
-//!   quadratic radial-bow arcs from the home marker; endpoints hidden by the
-//!   sphere are counted in the `FAR SIDE (hidden by curvature)` readout and
-//!   stay ledger-only.
+//! - **Great-circle arcs (QW6b):** ESTABLISHED rows with a resolvable country
+//!   draw true great-circle (slerp) arcs from the home marker, projected
+//!   through the orthographic seam and split at the limb — segments hidden by
+//!   the sphere vanish cleanly behind the horizon (never a chord cutting
+//!   across the disc, never a bow bulging past the rim). Endpoint landings
+//!   hidden by the curvature are counted in the `FAR SIDE (hidden by
+//!   curvature)` readout and stay ledger-only.
 //! - **Dim, not hide (r2 discord render):** while a filter is active,
 //!   non-matching arcs / markers dim to `#5C5C5C` — never hidden.
 //! - **Sharp grammar (P0.1):** 0px corners, monochrome inks; `#c40606` never
 //!   fires (no critical net state in this feature).
 
+mod arcs;
 mod bands;
 mod land;
 
@@ -43,10 +47,6 @@ pub const GRATICULE_SAMPLE: f32 = 3.0;
 pub const RIM_PAD: f32 = 14.0;
 /// Yaw degrees per pixel of horizontal drag.
 pub const YAW_PER_PX: f32 = 0.3;
-/// Radial-bow fraction of the chord length, clamped to the band (px).
-pub const BOW_FRAC: f32 = 0.25;
-pub const BOW_MIN: f32 = 8.0;
-pub const BOW_MAX: f32 = 48.0;
 /// Far-side readout caption (r2 verbatim).
 pub const FAR_SIDE_CAP: &str = "FAR SIDE (hidden by curvature):";
 /// Far-side readout anchor: fraction of the lens body height above its
@@ -216,12 +216,16 @@ fn flush(out: &mut Vec<GraticuleLine>, run: &mut Vec<Pos2>, equator: bool) {
     }
 }
 
-/// One drawable near-side arc: the row's country + marker point + crispness.
+/// One drawable near-side arc: the row's country + its on-sphere landing
+/// point + the projected marker + crispness.
 #[derive(Debug, Clone, PartialEq)]
 pub struct GlobeArc {
     /// Country label of the arc's remote endpoint.
     pub cc: String,
-    /// Marker point (centroid + same-country fan-out).
+    /// The row's fan-out landing point on the sphere (`(lat, lon)` degrees) —
+    /// the great-circle arc's far endpoint (QW6b).
+    pub to: (f32, f32),
+    /// Marker point (the projected landing point).
     pub at: Pos2,
     /// Crisp (`true`) vs dimmed (`false`) ink under the active filter.
     pub crisp: bool,
@@ -230,15 +234,16 @@ pub struct GlobeArc {
 /// The globe arc plan: near-side arcs + the far-side hidden tally.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct GlobeArcPlan {
-    /// Near-side arcs (home → endpoint, radial bow).
+    /// Near-side arcs (home → endpoint, great-circle slerp, limb-split).
     pub near: Vec<GlobeArc>,
     /// Far-side EST rows per country, count-desc (the `FAR SIDE` readout).
     pub far: Vec<(String, usize)>,
 }
 
 /// Split the EST rows with a resolvable country into near-side arcs and the
-/// far-side hidden tally (the r2 `FAR SIDE` readout source; same fan-out and
-/// dim-not-hide grammar as the 2D map).
+/// far-side hidden tally (the r2 `FAR SIDE` readout source; the fan-out rides
+/// the sphere — [`arcs::fan_latlon`] — and the dim-not-hide grammar matches
+/// the 2D map).
 pub fn arc_plan(state: &GlobalNetworkState, ortho: &Ortho) -> GlobeArcPlan {
     let mut plan = GlobeArcPlan::default();
     let mut seen: Vec<(&str, usize)> = Vec::new();
@@ -253,12 +258,17 @@ pub fn arc_plan(state: &GlobalNetworkState, ortho: &Ortho) -> GlobeArcPlan {
             continue;
         };
         let crisp = !state.filters().is_active() || state.filters().matches(row);
-        match ortho.project(lon, lat) {
-            Some(base) => {
-                let ordinal = bump(&mut seen, row.cc.as_str());
+        // The ordinal the row would take; committed only once the fanned
+        // landing point proves near-side — a far-side row never consumes one
+        // (the r2 first-appearance grammar).
+        let landing = arcs::fan_latlon((lat, lon), peek(&seen, &row.cc) + 1);
+        match ortho.project(landing.1, landing.0) {
+            Some(at) => {
+                bump(&mut seen, &row.cc);
                 plan.near.push(GlobeArc {
                     cc: row.cc.clone(),
-                    at: fan(base, ordinal),
+                    to: landing,
+                    at,
                     crisp,
                 });
             }
@@ -267,6 +277,12 @@ pub fn arc_plan(state: &GlobalNetworkState, ortho: &Ortho) -> GlobeArcPlan {
     }
     plan.far.sort_by_key(|c| std::cmp::Reverse(c.1));
     plan
+}
+
+/// The same-country ordinal the next row would take (the commit happens via
+/// [`bump`] only once the landing point proves near-side).
+fn peek(seen: &[(&str, usize)], cc: &str) -> usize {
+    seen.iter().find(|(c, _)| *c == cc).map_or(0, |(_, n)| *n)
 }
 
 /// Same-country fan-out ordinal (first-appearance tiebreak, map_2d grammar).
@@ -283,53 +299,12 @@ fn bump<'a>(seen: &mut Vec<(&'a str, usize)>, cc: &'a str) -> usize {
     }
 }
 
-/// Same-country fan-out for the globe: a wider deterministic spiral than the
-/// 2D map's (the disc compresses same-country endpoints together — the tight
-/// 2D ring would park the cc label on a sibling ring).
-fn fan(base: Pos2, ordinal: usize) -> Pos2 {
-    if ordinal <= 1 {
-        return base;
-    }
-    let k = ordinal as f32;
-    let angle = k * 2.4;
-    base + Vec2::new(angle.cos(), angle.sin()) * (6.0 + 5.0 * k)
-}
-
 /// Count one far-side row per country.
 fn bump_tally(counts: &mut Vec<(String, usize)>, cc: String) {
     match counts.iter_mut().find(|(c, _)| *c == cc) {
         Some((_, n)) => *n += 1,
         None => counts.push((cc, 1)),
     }
-}
-
-/// The radial-bow control point: the chord midpoint pushed **perpendicular**
-/// to the chord, on the upward side by default and on the side farther from
-/// the disc center on a tie (the outward "radial" flavor). PA5 GN-3: the old
-/// outward-radial push put the control point collinear with the chord
-/// whenever home sat at the disc center — every arc drew as a straight straw
-/// the `radial-bow arc` legend then promised a curve against.
-pub fn radial_bow(center: Pos2, p0: Pos2, p1: Pos2) -> Pos2 {
-    let mid = (p0.to_vec2() + p1.to_vec2()) / 2.0;
-    let d = p1.to_vec2() - p0.to_vec2();
-    let mut perp = Vec2::new(-d.y, d.x) / d.length().max(1.0);
-    if perp.y > 0.0 {
-        perp = -perp;
-    }
-    // Tie (home at the disc center): keep the upward sweep.
-    let away = center.to_vec2();
-    let outward = (mid + perp - away).length() >= (mid - perp - away).length();
-    let perp = if outward { perp } else { -perp };
-    let bow = (d.length() * BOW_FRAC).clamp(BOW_MIN, BOW_MAX);
-    let off = mid + perp * bow;
-    Pos2::new(off.x, off.y)
-}
-
-/// Tessellate one home→target arc (quadratic via the shared cubic bezier
-/// seam with coincident controls).
-pub fn arc_points(ortho: &Ortho, home: Pos2, target: Pos2) -> Vec<Pos2> {
-    let c = radial_bow(ortho.at, home, target);
-    map_2d::bezier_points(home, c, c, target)
 }
 
 /// The lens-frame meta (r2 grammar): the live view center.
@@ -399,7 +374,7 @@ fn apply_drag(ui: &mut egui::Ui, state: &mut GlobalNetworkState, body: Rect) {
     }
 }
 
-/// The globe body: rim + graticule → country dot surface → radial-bow arcs
+/// The globe body: rim + graticule → country dot surface → great-circle arcs
 /// → ringed markers → the home marker on top.
 fn paint_globe(ui: &mut egui::Ui, ortho: &Ortho, plan: &GlobeArcPlan, host: &str, geo: &GeoStatus) {
     let painter = ui.painter();
@@ -422,6 +397,10 @@ fn paint_globe(ui: &mut egui::Ui, ortho: &Ortho, plan: &GlobeArcPlan, host: &str
         ));
     }
     land::paint_surface(painter, ortho, geo);
+    // QW6b: each arc is a great-circle slerp from the home *geography* —
+    // every sample projects inside the disc, and a far-side stretch (hidden
+    // home included) splits at the limb instead of warping across the disc.
+    let home_geo = (map_2d::HOME_LAT, map_2d::HOME_LON);
     let home = ortho
         .project(map_2d::HOME_LON, map_2d::HOME_LAT)
         .unwrap_or(ortho.at);
@@ -431,10 +410,9 @@ fn paint_globe(ui: &mut egui::Ui, ortho: &Ortho, plan: &GlobeArcPlan, host: &str
         } else {
             theme::INK_DIM
         };
-        painter.add(egui::epaint::PathShape::line(
-            arc_points(ortho, home, arc.at),
-            Stroke::new(1.0, ink),
-        ));
+        for run in arcs::great_circle_runs(ortho, home_geo, arc.to) {
+            painter.add(egui::epaint::PathShape::line(run, Stroke::new(1.0, ink)));
+        }
     }
     // PA5 GN-1: markers + the home caption seed the placement set, then each
     // cc label takes the first slot that clears it (cluster spread).

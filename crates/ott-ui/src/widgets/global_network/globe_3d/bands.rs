@@ -72,7 +72,7 @@ pub(super) fn paint_legend(ui: &mut egui::Ui, band: Rect) {
         Stroke::new(1.5, theme::INK_SUB),
     ));
     x += 16.0;
-    x += run(ctx, painter, &mut x, cy, "radial-bow arc") + 8.0;
+    x += run(ctx, painter, &mut x, cy, "great-circle arc") + 8.0;
     run(ctx, painter, &mut x, cy, LEGEND_TAIL);
 }
 

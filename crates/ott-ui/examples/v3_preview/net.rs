@@ -27,6 +27,19 @@ pub(super) fn build_global_net_3d(cc: &mut eframe::CreationContext<'_>) -> Previ
     PreviewApp::GlobalNet(Box::new(state))
 }
 
+/// QW6b target: the globe rotated 180° — home sits exactly on the far side,
+/// so every near arc crosses the limb once: the hidden stretch stays hidden
+/// behind the horizon and the visible run emerges at the rim (the occlusion
+/// shot for the "lines into space" fix — the default view never hides an
+/// arc, so the limb grammar is invisible there).
+pub(super) fn build_global_net_3d_rotated(cc: &mut eframe::CreationContext<'_>) -> PreviewApp {
+    ott_ui::theme::install(cc);
+    let mut state = ott_ui::widgets::global_network::GlobalNetworkState::mock();
+    state.set_lens_mode(ott_ui::widgets::global_network::LensMode::Globe3D);
+    state.globe_mut().yaw = 180.0;
+    PreviewApp::GlobalNet(Box::new(state))
+}
+
 /// GN3 sanity target: the `discord` process filter active — the four
 /// discord rows stay crisp while every other row dims (r2 filter render).
 pub(super) fn build_global_net_discord(cc: &mut eframe::CreationContext<'_>) -> PreviewApp {

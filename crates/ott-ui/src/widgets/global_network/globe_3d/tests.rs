@@ -1,12 +1,14 @@
 //! GN5 unit tests: the orthographic projection (home-centered, far-side
 //! honesty), the `30°` graticule limb breaks, the drag-rotate view, the
-//! near/far arc plan (dim-not-hide) and the radial-bow / meta seams.
+//! near/far arc plan (dim-not-hide), the QW6b great-circle / sphere-fan
+//! seams and the meta grammar.
 
-use eframe::egui::{self, pos2, vec2, Pos2, Rect};
+use eframe::egui::{self, pos2, vec2, Rect};
 use ott_core::GeoStatus;
 
+use super::arcs::{self, FAN_DEG_BASE, FAN_DEG_STEP};
 use super::land::{land_dots, surface_ink, LandDot, DOT_R};
-use super::{arc_plan, globe_meta, graticule, radial_bow, GlobeView, Ortho, YAW_PER_PX};
+use super::{arc_plan, globe_meta, graticule, GlobeView, Ortho, YAW_PER_PX};
 use crate::widgets::global_network::{map_2d, GlobalNetworkState};
 
 /// The deterministic E15 §6 mock sheet.
@@ -118,13 +120,163 @@ fn arc_plan_dims_without_hiding() {
     assert_eq!(plan.near.iter().filter(|a| !a.crisp).count(), 5);
 }
 
-/// The radial bow pushes the control point outward from the disc center.
+/// Unit vector of a `(lat, lon)` point (degrees) — an independent check for
+/// the fan seam (the module's own conversion is not trusted here).
+fn unit_vec(ll: (f32, f32)) -> [f64; 3] {
+    let p = ll.0.to_radians() as f64;
+    let l = ll.1.to_radians() as f64;
+    [p.cos() * l.cos(), p.cos() * l.sin(), p.sin()]
+}
+
+/// QW6b: every arc pixel of every near-side arc stays inside the disc across
+/// the whole drag-rotate sweep — the "lines going into space" contract (the
+/// old screen-space bezier bow bulged past the rim on limb-hugging chords).
 #[test]
-fn radial_bow_pushes_outward() {
-    let ctrl = radial_bow(Pos2::ZERO, pos2(100.0, -50.0), pos2(100.0, 50.0));
-    assert!(ctrl.x > 100.0, "right-side chord bows right: {ctrl}");
-    let ctrl = radial_bow(Pos2::ZERO, pos2(-100.0, -50.0), pos2(-100.0, 50.0));
-    assert!(ctrl.x < -100.0, "left-side chord bows left: {ctrl}");
+fn great_circle_arcs_never_leave_the_disc() {
+    let body = Rect::from_min_size(pos2(0.0, 0.0), vec2(740.0, 500.0));
+    let home_geo = (map_2d::HOME_LAT, map_2d::HOME_LON);
+    let mut drawn = 0;
+    for yaw in (0..360).step_by(45) {
+        for pitch in [-40.0, 0.0, 40.0] {
+            let o = Ortho::new(
+                body,
+                GlobeView {
+                    yaw: yaw as f32,
+                    pitch,
+                },
+            );
+            let plan = arc_plan(&mock(), &o);
+            for arc in &plan.near {
+                for run in arcs::great_circle_runs(&o, home_geo, arc.to) {
+                    assert!(run.len() >= 2, "runs only carry real polylines");
+                    for p in &run {
+                        assert!(
+                            (*p - o.at).length() <= o.radius + 0.5,
+                            "arc pixel {p} escapes the disc (yaw {yaw}, pitch {pitch}, {})",
+                            arc.cc
+                        );
+                    }
+                    drawn += run.len();
+                }
+            }
+        }
+    }
+    assert!(drawn > 0, "the sweep actually draws arcs");
+}
+
+/// The home-centered view: every near arc is one clean run that starts on the
+/// home marker and ends exactly on its endpoint ring (the arc connects the
+/// two markers — no phantom center start, no detached landing).
+#[test]
+fn arcs_run_from_home_to_their_marker() {
+    let o = ortho();
+    let home_geo = (map_2d::HOME_LAT, map_2d::HOME_LON);
+    let home_at = o
+        .project(map_2d::HOME_LON, map_2d::HOME_LAT)
+        .expect("home is near");
+    let plan = arc_plan(&mock(), &o);
+    assert_eq!(plan.near.len(), 7);
+    for arc in &plan.near {
+        let runs = arcs::great_circle_runs(&o, home_geo, arc.to);
+        // The landing sits < 90° from the center (= home) and the angular
+        // distance from home grows monotonically along the minor arc — the
+        // whole sweep stays near-side: exactly one run.
+        assert_eq!(runs.len(), 1, "{} draws one run", arc.cc);
+        let pts = &runs[0];
+        assert!(
+            (pts[0] - home_at).length() < 0.01,
+            "{} starts on home",
+            arc.cc
+        );
+        let last = pts.last().expect("runs carry points");
+        assert!(
+            (*last - arc.at).length() < 0.01,
+            "{} lands on its marker ({last} vs {})",
+            arc.cc,
+            arc.at
+        );
+    }
+}
+
+/// QW6b occlusion grammar: a 180° yaw puts home exactly at the antipode, so
+/// every near arc crosses the limb exactly once — the hidden stretch vanishes
+/// and the visible run emerges at the rim (never a phantom line radiating
+/// from the disc center) and lands on its marker.
+#[test]
+fn occluded_arcs_emerge_from_the_limb() {
+    let body = Rect::from_min_size(pos2(0.0, 0.0), vec2(740.0, 500.0));
+    let o = Ortho::new(
+        body,
+        GlobeView {
+            yaw: 180.0,
+            pitch: 0.0,
+        },
+    );
+    let home_geo = (map_2d::HOME_LAT, map_2d::HOME_LON);
+    let plan = arc_plan(&mock(), &o);
+    // GB/DE/FR + JP ×2 + SG sit within 90° of the rotated center; US ×3 and
+    // BR stay on the far side.
+    assert_eq!(plan.near.len(), 6, "the near-side set follows the rotation");
+    let far: Vec<(&str, usize)> = plan.far.iter().map(|(c, n)| (c.as_str(), *n)).collect();
+    assert_eq!(
+        far,
+        vec![("US", 3), ("BR", 1)],
+        "the far-side tally follows the rotation"
+    );
+    for arc in &plan.near {
+        let runs = arcs::great_circle_runs(&o, home_geo, arc.to);
+        // Home is exactly antipodal to the view center: the angular distance
+        // from the center falls monotonically 180° → < 90°, so the run splits
+        // the limb exactly once.
+        assert_eq!(runs.len(), 1, "{} crosses the limb once", arc.cc);
+        let pts = &runs[0];
+        let first_d = (pts[0] - o.at).length();
+        assert!(
+            first_d >= 0.9 * o.radius,
+            "{} emerges at the rim ({first_d:.1} vs r {:.1})",
+            arc.cc,
+            o.radius
+        );
+        for p in pts {
+            assert!(
+                (*p - o.at).length() <= o.radius + 0.5,
+                "occluded arc pixel {p} escapes the disc"
+            );
+        }
+        let last = pts.last().expect("runs carry points");
+        assert!(
+            (*last - arc.at).length() < 0.01,
+            "{} lands on its marker",
+            arc.cc
+        );
+    }
+}
+
+/// The QW6b fan rides the sphere: ordinal 1 sits on the centroid; later rows
+/// rotate it by exactly the fan radius in degrees of arc (deterministic,
+/// distinct) — the landing point can never leave the surface.
+#[test]
+fn fan_rotates_the_landing_point_on_the_sphere() {
+    let centroid = (39.8, -98.6); // US
+    assert_eq!(
+        arcs::fan_latlon(centroid, 1),
+        centroid,
+        "ordinal 1 sits on the centroid"
+    );
+    let base = unit_vec(centroid);
+    for ordinal in [2usize, 3, 4] {
+        let fan = arcs::fan_latlon(centroid, ordinal);
+        assert_ne!(fan, centroid, "ordinal {ordinal} leaves the centroid");
+        assert_eq!(arcs::fan_latlon(centroid, ordinal), fan, "deterministic");
+        let v = unit_vec(fan);
+        let dot = (base[0] * v[0] + base[1] * v[1] + base[2] * v[2]).clamp(-1.0, 1.0);
+        let deg = dot.acos().to_degrees();
+        let want = (FAN_DEG_BASE + FAN_DEG_STEP * ordinal as f32) as f64;
+        assert!(
+            (deg - want).abs() < 0.01,
+            "ordinal {ordinal}: {deg:.3}° vs {want:.3}°"
+        );
+    }
 }
 
 /// A press-and-drag across the body rotates the shared view (a right drag

@@ -3,7 +3,9 @@
 //! near/far arc plan (dim-not-hide) and the radial-bow / meta seams.
 
 use eframe::egui::{self, pos2, vec2, Pos2, Rect};
+use ott_core::GeoStatus;
 
+use super::land::{land_dots, surface_ink, LandDot, DOT_R};
 use super::{arc_plan, globe_meta, graticule, radial_bow, GlobeView, Ortho, YAW_PER_PX};
 use crate::widgets::global_network::{map_2d, GlobalNetworkState};
 
@@ -181,4 +183,156 @@ fn globe_meta_formats_the_center() {
         ..Default::default()
     };
     assert_eq!(globe_meta(&v), "centered on 40.7°N 126.0°E");
+}
+
+/// The 2° mask cell containing `(lon, lat)` + its centre — the cell-centre
+/// grammar `land_dots` resamples (row 0 = 90..88°N, col 0 = 180..178°W).
+fn cell_of(lon: f32, lat: f32) -> (usize, usize, f32, f32) {
+    let col = ((lon + 180.0) / map_2d::mask::STEP) as usize;
+    let row = ((90.0 - lat) / map_2d::mask::STEP) as usize;
+    (
+        col,
+        row,
+        -180.0 + (col as f32 + 0.5) * map_2d::mask::STEP,
+        90.0 - (row as f32 + 0.5) * map_2d::mask::STEP,
+    )
+}
+
+/// QW6a: the surface paints every near-side land cell inside the disc, culls
+/// the far side (strictly fewer dots than the whole mask), and shades toward
+/// the limb — screen distance grows as depth falls.
+#[test]
+fn land_dots_cover_the_near_side_only() {
+    let o = ortho();
+    let dots = land_dots(&o);
+    assert!(!dots.is_empty(), "the near hemisphere has land");
+    assert!(
+        dots.len() < map_2d::mask::land_dots(),
+        "the far side is culled"
+    );
+    for d in &dots {
+        assert!(
+            (d.at - o.at).length() <= o.radius + 0.5,
+            "dot {:?} escapes the disc",
+            d.at
+        );
+        assert!(d.depth > 0.0 && d.depth <= 1.0, "depth = {}", d.depth);
+    }
+    let mut sorted: Vec<&LandDot> = dots.iter().collect();
+    sorted.sort_by(|a, b| {
+        (a.at - o.at)
+            .length()
+            .partial_cmp(&(b.at - o.at).length())
+            .unwrap()
+    });
+    for w in sorted.windows(2) {
+        assert!(
+            w[0].depth >= w[1].depth - 1e-3,
+            "depth rises off-centre: {:?} then {:?}",
+            w[0],
+            w[1]
+        );
+    }
+}
+
+/// The surface tracks the view: the home cell paints at the default centre;
+/// a 180° yaw culls it and paints the opposite hemisphere instead.
+#[test]
+fn land_dots_track_the_view_center() {
+    let (col, row, clon, clat) = cell_of(map_2d::HOME_LON, map_2d::HOME_LAT);
+    assert!(map_2d::mask::is_land(col, row), "the home cell is land");
+    let o = ortho();
+    let home_at = o.project(clon, clat).expect("home side is near");
+    assert!(
+        land_dots(&o)
+            .iter()
+            .any(|d| (d.at - home_at).length() < 0.01),
+        "the home-side cell paints a dot"
+    );
+    // 180° yaw (600px right-drag): the home cell hides, central Asia paints.
+    let mut view = GlobeView::default();
+    view.apply_drag(vec2(-600.0, 0.0));
+    let o2 = Ortho::new(
+        Rect::from_min_size(pos2(0.0, 0.0), vec2(740.0, 500.0)),
+        view,
+    );
+    assert!(o2.project(clon, clat).is_none(), "the home cell is culled");
+    let (col2, row2, clon2, clat2) = cell_of(107.0, 41.0); // Inner Mongolia
+    assert!(map_2d::mask::is_land(col2, row2), "the Asia cell is land");
+    let asia_at = o2.project(clon2, clat2).expect("Asia side is near");
+    assert!(
+        land_dots(&o2)
+            .iter()
+            .any(|d| (d.at - asia_at).length() < 0.01),
+        "the opposite hemisphere paints too"
+    );
+}
+
+/// The fade darkens toward the limb but never goes translucent — a scaled
+/// alpha would blend the rim dots into the disc fill and blank them out.
+#[test]
+fn surface_ink_fades_without_going_translucent() {
+    let rim = surface_ink(0.0);
+    let mid = surface_ink(0.5);
+    let centre = surface_ink(1.0);
+    assert_eq!(
+        centre,
+        crate::theme::INK_DIM,
+        "full ink at the sub-view point"
+    );
+    for c in [rim, mid, centre] {
+        assert_eq!(c.a(), 255, "the ink stays opaque");
+    }
+    assert!(
+        rim.r() < mid.r() && mid.r() < centre.r(),
+        "ink falls off toward the limb"
+    );
+}
+
+/// The GEO-OFFLINE gate (E15 §3.4): `paint_surface` hides the continent
+/// geometry until the geo DB reports `Loaded` — the gate the GN4 world
+/// painter rides. Counted as the exact `DOT_R` circles it emits.
+#[test]
+fn surface_paints_only_when_geo_is_loaded() {
+    let ctx = egui::Context::default();
+    ctx.set_fonts(crate::theme::font_definitions());
+    let rect = Rect::from_min_size(pos2(0.0, 0.0), vec2(800.0, 600.0));
+    let o = ortho();
+    let expected = land_dots(&o).len();
+    let dot_circles = |geo: &GeoStatus| {
+        let input = egui::RawInput {
+            screen_rect: Some(rect),
+            ..Default::default()
+        };
+        let mut output = ctx.run_ui(input, |ui| {
+            let child = egui::Ui::new(
+                ui.ctx().clone(),
+                egui::Id::unique("land_probe"),
+                egui::UiBuilder::new().max_rect(rect),
+            );
+            super::land::paint_surface(child.painter(), &o, geo);
+        });
+        output.textures_delta.clear();
+        output
+            .shapes
+            .iter()
+            .filter(|c| {
+                matches!(
+                    c.shape,
+                    egui::epaint::Shape::Circle(ref s) if (s.radius - DOT_R).abs() < 1e-4
+                )
+            })
+            .count()
+    };
+    assert_eq!(
+        dot_circles(&GeoStatus::Missing),
+        0,
+        "GEO-OFFLINE hides the continent geometry"
+    );
+    let state = mock();
+    assert_eq!(
+        dot_circles(state.geo()),
+        expected,
+        "Loaded paints every near-side land dot"
+    );
 }

@@ -19,12 +19,13 @@
 //!   fires (no critical net state in this feature).
 
 mod bands;
+mod land;
 
 #[cfg(test)]
 mod tests;
 
 use eframe::egui::{self, Align2, Id, Pos2, Rect, Sense, Stroke, Vec2};
-use ott_core::SocketState;
+use ott_core::{GeoStatus, SocketState};
 
 use crate::{
     theme,
@@ -128,9 +129,8 @@ impl Ortho {
         }
     }
 
-    /// `cos` of the great-circle angle between the view center and
-    /// `(lon, lat)` — `> 0` marks the near side.
-    fn cos_c(&self, lon: f32, lat: f32) -> f32 {
+    /// `cos` of the great-circle angle from the view center; `> 0` = near side.
+    pub(super) fn cos_c(&self, lon: f32, lat: f32) -> f32 {
         let (lat0, lon0) = self.view.center();
         let (p0, dl) = (lat0.to_radians(), wrap180(lon - lon0).to_radians());
         let p = lat.to_radians();
@@ -363,7 +363,7 @@ pub fn paint_lens(ui: &mut egui::Ui, rect: Rect, state: &mut GlobalNetworkState)
     if body.width() > 40.0 && body.height() > 40.0 {
         let ortho = Ortho::new(body, *state.globe());
         let plan = arc_plan(state, &ortho);
-        paint_globe(ui, &ortho, &plan, state.host());
+        paint_globe(ui, &ortho, &plan, state.host(), state.geo());
         bands::paint_far_side(ui, &ortho, &plan.far);
     }
     let tally = map_2d::est_tally(state);
@@ -399,9 +399,9 @@ fn apply_drag(ui: &mut egui::Ui, state: &mut GlobalNetworkState, body: Rect) {
     }
 }
 
-/// The globe body: rim + graticule → radial-bow arcs → ringed markers → the
-/// home marker on top (same ink grammar as the 2D map).
-fn paint_globe(ui: &mut egui::Ui, ortho: &Ortho, plan: &GlobeArcPlan, host: &str) {
+/// The globe body: rim + graticule → country dot surface → radial-bow arcs
+/// → ringed markers → the home marker on top.
+fn paint_globe(ui: &mut egui::Ui, ortho: &Ortho, plan: &GlobeArcPlan, host: &str, geo: &GeoStatus) {
     let painter = ui.painter();
     painter.circle_stroke(
         ortho.at,
@@ -410,8 +410,7 @@ fn paint_globe(ui: &mut egui::Ui, ortho: &Ortho, plan: &GlobeArcPlan, host: &str
     );
     for line in graticule(ortho) {
         // PA5 GN-2: one ink tier up — at `#2B2B2B` the wireframe vanished
-        // and the lens read as an empty circle; the disc already fills ~94%
-        // of the lens body height, so the dead-margin read was faintness.
+        // and the lens read as an empty circle.
         let ink = if line.equator {
             theme::GUIDE_PRIMARY
         } else {
@@ -422,6 +421,7 @@ fn paint_globe(ui: &mut egui::Ui, ortho: &Ortho, plan: &GlobeArcPlan, host: &str
             Stroke::new(1.0, ink),
         ));
     }
+    land::paint_surface(painter, ortho, geo);
     let home = ortho
         .project(map_2d::HOME_LON, map_2d::HOME_LAT)
         .unwrap_or(ortho.at);

@@ -84,6 +84,7 @@ mod hub;
 mod icons;
 mod io;
 mod net;
+mod showcase;
 mod si3;
 mod targets;
 
@@ -123,11 +124,12 @@ pub(crate) enum PreviewApp {
     /// FU4: the File Usage frame — the mock-completed (or indeterminate
     /// scanning) state painted through the real `detail_shell`.
     FileUsage(Box<ott_ui::widgets::file_usage::FileUsageState>),
-    /// GN3: the Global Network ledger sheet — the E15 §6 mock over the
-    /// real `detail_shell` at the reference's 1280×760.
+    /// GN3: the Global Network ledger sheet — the QW5e showcase table
+    /// (all 14 centroids) over the real `detail_shell` at the reference's
+    /// 1280×760.
     GlobalNet(Box<ott_ui::widgets::global_network::GlobalNetworkState>),
-    /// QW5b: the standalone compact mini lens at its 640×260 geometry over
-    /// the busy-host fixture (the fan-out containment stress shot).
+    /// QW5e: the standalone compact mini lens at its 640×260 geometry over
+    /// the same showcase table (the glance grammar at compact scale).
     GlobalNetMini(Box<ott_ui::widgets::global_network::GlobalNetworkState>),
     /// UN5: the tabbed network hub — the same mock state through the hub
     /// shell (summary band + tab bar + PORTS/DIAG tab bodies) at the r2

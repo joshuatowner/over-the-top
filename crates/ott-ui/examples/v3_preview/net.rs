@@ -1,21 +1,21 @@
 //! GN3 global-network target group split out of `main` for the workspace
-//! line budget: the 1280×760 Global Network sheet over the E15 §6 mock
-//! socket table (GEO LOADED + PARTIAL-OWNERSHIP), the discord
+//! line budget: the 1280×760 Global Network sheet over the QW5e showcase
+//! table (the §6 seed + the CA/AU/high-latitude/Asia rows), the discord
 //! process-filter sanity shot (dim-not-hide story), and the GN6 embedded
 //! dashboard lens target (the production dashboard with the lens seated).
 use eframe::egui;
 use egui_kittest::Harness;
 use ott_core::mock_provider::PRESEED_SAMPLES;
 
-use super::{hub, PreviewApp};
+use super::{showcase, PreviewApp};
 
-/// GN3/GN4 target: the 2D-map sheet over the §6 mock — one deterministic
-/// frame (the r2 `global_net_2d_map_1280x760.png` geometry).
+/// GN3/GN4 target: the 2D-map sheet over the QW5e showcase table (the
+/// §6 seed + the CA/AU/high-latitude-EU/Asia rows — every marker-lens
+/// centroid) — one deterministic frame (the `global_net_2d_map_1280x760.png`
+/// geometry).
 pub(super) fn build_global_net(cc: &mut eframe::CreationContext<'_>) -> PreviewApp {
     ott_ui::theme::install(cc);
-    PreviewApp::GlobalNet(Box::new(
-        ott_ui::widgets::global_network::GlobalNetworkState::mock(),
-    ))
+    PreviewApp::GlobalNet(Box::new(showcase::showcase_state()))
 }
 
 /// GN5 target: the 3D globe lens active — the wireframe orthographic globe
@@ -104,7 +104,7 @@ pub(super) fn run_global_net(harness: &mut Harness<'_, PreviewApp>) {
 /// shell content → body split → lens body → arc plan.
 pub(super) fn run_global_net_hover(harness: &mut Harness<'_, PreviewApp>) {
     harness.step();
-    let state = ott_ui::widgets::global_network::GlobalNetworkState::mock();
+    let state = showcase::showcase_state();
     let screen = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(1280.0, 760.0));
     let geo = ott_ui::widgets::detail_shell::shell_geometry(
         ott_ui::widgets::detail_shell::ResolvedMode::InlineFull,
@@ -134,13 +134,12 @@ pub(super) fn run_global_net_hover(harness: &mut Harness<'_, PreviewApp>) {
     harness.step();
 }
 
-/// QW5b target: the standalone compact mini lens at the screenshot's
-/// 640×260 geometry over the 66-row busy host — the fan-out stress case the
-/// containment fix pins (endpoint rings + arc sweeps stay inside the frame).
+/// QW5e target: the standalone compact mini lens at the screenshot's
+/// 640×260 geometry over the showcase table — the glance grammar at
+/// compact scale (all 14 centroids fan out inside the frame).
 pub(super) fn build_global_net_embedded(cc: &mut eframe::CreationContext<'_>) -> PreviewApp {
     ott_ui::theme::install(cc);
-    let mock = ott_ui::widgets::global_network::GlobalNetworkState::mock();
-    PreviewApp::GlobalNetMini(Box::new(hub::sixty_six_rows(&mock)))
+    PreviewApp::GlobalNetMini(Box::new(showcase::showcase_state()))
 }
 
 /// The mini over a BG canvas at its own rect (the production dashboard

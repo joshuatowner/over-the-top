@@ -34,9 +34,10 @@
 //!   renders it verbatim; [`DiskClass`] is the derived view.
 //! - **Non-Linux (CG4):** macOS gets the native IOKit `IOMedia` walk
 //!   ([`macos::MacOsDiskInventory`], unprivileged, per-field honest
-//!   degrades); Windows stays on the empty-inventory stub — the
-//!   physical-drive IOCTL path needs elevation verification + GPT/MBR
-//!   layout parsing (CG3 §3 caveat), deferred as not straightforward.
+//!   degrades); Windows gets the query-only physical-drive IOCTL lane
+//!   ([`win32::Win32DiskInventory`], T7a/DE1 — zero UAC, identity/bus/
+//!   capacity unprivileged; the GPT/MBR partition-layout lane stays
+//!   admin-only per DE1 §3 and degrades to empty partitions).
 
 mod macos;
 mod mock;
@@ -45,17 +46,22 @@ pub(crate) mod sysfs;
 // usage sampler behind the blank-partition report (the live provider's
 // trait default handed the DD4 map an empty join).
 pub(crate) mod mounts;
+// T7a: the Windows query-only storage-IOCTL inventory (DE1).
+mod win32;
 
 pub use mock::{mock_partition_usage, MockDiskInventory};
 pub use sysfs::SysfsDiskInventory;
 
-// CG4: the platform's physical-disk inventory source. macOS runs the
-// IOKit `IOMedia` walk; every other platform keeps the sysfs stub's
-// empty inventory (the deep-dive entry simply never opens).
+// CG4/T7a: the platform's physical-disk inventory source. macOS runs
+// the IOKit `IOMedia` walk, Windows the query-only storage-IOCTL lane;
+// every other platform keeps the sysfs stub's empty inventory (the
+// deep-dive entry simply never opens).
 #[cfg(target_os = "macos")]
 pub(crate) use macos::MacOsDiskInventory as SystemDiskInventory;
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
 pub(crate) use sysfs::SysfsDiskInventory as SystemDiskInventory;
+#[cfg(target_os = "windows")]
+pub(crate) use win32::Win32DiskInventory as SystemDiskInventory;
 
 /// Transport bus of a physical disk, as far as unprivileged sysfs can
 /// honestly tell (E09 §3.1(a) sketch, trimmed to detectable variants).
@@ -176,3 +182,5 @@ mod mounts_tests;
 mod sysfs_tests;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod win32_tests;

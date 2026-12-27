@@ -295,8 +295,9 @@ impl TelemetryProvider for SysinfoProvider {
     }
 
     fn sample_disk_inventory(&mut self) -> Vec<PhysicalDisk> {
-        // DD5/CG4: the platform inventory source is a stateless unit
-        // struct (sysfs on Linux, IOKit IOMedia walk on macOS).
+        // DD5/CG4/T7a: the platform inventory source is a stateless
+        // unit struct (sysfs on Linux, the IOKit IOMedia walk on
+        // macOS, the query-only storage-IOCTL lane on Windows).
         disk_deep::SystemDiskInventory.scan_disks()
     }
 

@@ -269,6 +269,22 @@ pub fn paint_tag_rule_at(
 /// footprint a floating chrome keep-out must avoid.
 pub const TAG_TEXT_HALF: f32 = 7.0;
 
+/// T4: the title-bar → content-top rhythm — the distance (px) from the tag
+/// rule's pixel-snapped y down to the top of a panel's first content row.
+/// One constant every tagged panel honors so the title bars breathe with the
+/// same air: the MEMORY grid and SWAP band reserve it (their §4.2 content
+/// inset absorbs the first 12px), the GPU rail, the DISK chart/list composite
+/// and the GLOBAL NET lens frame all start on [`content_top`].
+pub const TITLE_CONTENT_GAP: f32 = 16.0;
+
+/// T4: the content-top y of a panel rect carrying the top tag rule:
+/// [`TITLE_CONTENT_GAP`] below the pixel-snapped rule y (the same snap
+/// [`tag_rule_layout`] uses), so every panel's first content row clears its
+/// title bar by the shared gap.
+pub fn content_top(rect: Rect) -> f32 {
+    rect.min.y.round() + TITLE_CONTENT_GAP
+}
+
 /// QW8a-H1: the right-edge limit of a tag rule that must dodge a floating
 /// chrome keep-out — the OFF-state alerts reopen chip owns the top-right
 /// corner while the bar is OFF and the lattice reflows up to y=0 (the

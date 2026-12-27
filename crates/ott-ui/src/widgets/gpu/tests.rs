@@ -149,6 +149,24 @@ fn strip_layout_reserves_the_rail_band_above_the_bars() {
     assert!(strip_layout(starved).is_none());
 }
 
+/// T4: the strip's content box sits on the shared title-bar rhythm —
+/// [`strip_content`] puts the rail band exactly [`framing::TITLE_CONTENT_GAP`]
+/// below the panel's tag rule (four points below the §4.2 content inset),
+/// and the bar band keeps the rest.
+#[test]
+fn strip_content_starts_on_the_shared_title_gap() {
+    let rect = Rect::from_min_size(Pos2::new(45.0, 25.0), Vec2::new(380.0, 100.0));
+    let strip = strip_content(rect);
+    assert_eq!(strip.min.y, rect.min.y + framing::TITLE_CONTENT_GAP);
+    assert!(strip.min.y > memory::content_rect(rect).min.y);
+    let layout = strip_layout(strip).expect("100px strip keeps the rail");
+    assert_eq!(layout.rail.min.y, rect.min.y + framing::TITLE_CONTENT_GAP);
+    assert_eq!(
+        layout.bars.max.y,
+        memory::content_rect(rect).max.y - VERT_PAD
+    );
+}
+
 /// Headless paint helper: one frame of `paint` into `rect`, shapes back.
 fn paint_shapes(rect: Rect, snapshot: Option<&GpuSnapshot>) -> egui::FullOutput {
     let ctx = egui::Context::default();
@@ -216,7 +234,7 @@ fn paint_renders_the_rail_above_the_v1_bar_strip() {
     let rect = Rect::from_min_size(Pos2::ZERO, Vec2::new(300.0, 100.0));
     let snap = fixture();
     let output = paint_shapes(rect, Some(&snap));
-    let layout = strip_layout(memory::content_rect(rect)).expect("300x100 keeps the rail");
+    let layout = strip_layout(strip_content(rect)).expect("300x100 keeps the rail");
 
     // 5 labels + 5 values, 4 cell dividers, 28 bars (content 280 wide).
     assert_eq!(
@@ -257,7 +275,7 @@ fn paint_dividers_snap_to_the_cell_boundaries() {
     let rect = Rect::from_min_size(Pos2::ZERO, Vec2::new(300.0, 100.0));
     let snap = fixture();
     let output = paint_shapes(rect, Some(&snap));
-    let layout = strip_layout(memory::content_rect(rect)).expect("300x100 keeps the rail");
+    let layout = strip_layout(strip_content(rect)).expect("300x100 keeps the rail");
     let pitch = layout.rail.width() / RAIL_CELLS as f32;
     let dividers = painted_dividers(&output);
     assert_eq!(dividers.len(), RAIL_CELLS - 1);

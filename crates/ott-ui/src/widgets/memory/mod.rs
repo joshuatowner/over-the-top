@@ -29,13 +29,16 @@ pub const CELL_SIZE: f32 = 8.0;
 pub const CELL_SPACING: f32 = 4.0;
 /// Cell pitch: cell edge + gap (v1 `gridSizePadding = 12`).
 pub const CELL_PITCH: f32 = CELL_SIZE + CELL_SPACING;
-/// Header row height in px (SPEC §5.2: a ~15–20px row for the 15px Exo
-/// `.memory-info` header). R2: the band stays reserved while its title and
-/// readout ride the framing tag rule above the widget rect.
-const HEADER_HEIGHT: f32 = 20.0;
 /// §4.2 content inset (v1 `Widget.getContentSize`): the widget draws inside
 /// the pixel rect minus 20px width / 24px height.
 const CONTENT_INSET: Vec2 = Vec2::new(20.0, 24.0);
+/// T4: the reserved band between the §4.2 content top and the RAM grid body —
+/// the remainder of the shared title-bar rhythm
+/// ([`framing::TITLE_CONTENT_GAP`] below the panel's top tag rule, which
+/// rides the gutter ring above the content box) after the content inset. The
+/// grid body therefore starts on the same gap as every other tagged panel
+/// (and as the SWAP tier below), instead of the old 20px R2 header reserve.
+pub const HEADER_HEIGHT: f32 = framing::TITLE_CONTENT_GAP - CONTENT_INSET.y * 0.5;
 /// §4.2 content box of a lattice rect (same inset as the network widget).
 pub fn content_rect(rect: Rect) -> Rect {
     Rect::from_min_size(
@@ -102,8 +105,12 @@ pub fn grid_metrics(body: Vec2) -> GridMetrics {
 pub const SWAP_ROWS: usize = 2;
 /// Height of the `SWAP` / `used / total` sub-header row in px (C3: 16px).
 pub const SWAP_HEADER_HEIGHT: f32 = 16.0;
-/// Air between the sub-header and the swap band in px (C3: 4px).
-pub const SWAP_GAP_BAND: f32 = 4.0;
+/// Air between the sub-header and the swap band in px — T4: the remainder of
+/// the shared title-bar rhythm after the half-band the tag rule rides through
+/// (the rule snaps to the sub-header's centre), so the SWAP band starts on
+/// the same [`framing::TITLE_CONTENT_GAP`] below its title bar as every other
+/// tagged panel.
+pub const SWAP_GAP_BAND: f32 = framing::TITLE_CONTENT_GAP - SWAP_HEADER_HEIGHT / 2.0;
 /// Air below the swap band before the content inset in px (C3: ~7px).
 pub const SWAP_MARGIN_BOTTOM: f32 = 7.0;
 /// Air between the sub-header band top and the RAM matrix in px (C3: ~6px).

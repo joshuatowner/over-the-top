@@ -6,12 +6,15 @@
 //!
 //! Contract (the BA3 compact-card grammar over the GN4 lens):
 //!
-//! - **Identity band:** the `GLOBAL NET` tag (the framing dashboard-tag
-//!   grammar — this widget carries its own identity, so the shared tag rule
-//!   stays off) + the live `EST · LIS · UDP` count readout (+ `TW` while
-//!   the churn-demo state is present) + the filter caption while a filter
-//!   is active (the shared-state tell). Narrow rects drop the count, then
-//!   the caption — never the tag or the trigger.
+//! - **Identity band (T4):** the shared framing tag rule — the `GLOBAL NET`
+//!   title with the live `EST · LIS · UDP` count readout (+ `TW` while the
+//!   churn-demo state is present) as its stat, cut into the 1px hairline
+//!   exactly like the `MEMORY` / `DISK` / `GPU` title bars (this widget
+//!   carries its own identity, so the panel-level shared tag rule stays off).
+//!   The pop-out trigger chip rides the rule's right edge as its keep-out;
+//!   the framing M3 guard drops the count on narrow rects — never the tag or
+//!   the trigger. The filter story reads through the lens body's dim-not-hide
+//!   dimming and the pop-out toolbar.
 //! - **Lens preview:** the GN4 dot-matrix continents + bezier arcs over the
 //!   same [`map_2d`] projection primitives, stripped to the glance grammar
 //!   (no graticule / cc labels / home caption — those belong to the full
@@ -34,27 +37,19 @@ use crate::{
     theme,
     widgets::{
         file_usage::viz,
+        framing,
         global_network::{label_node, map_2d, GlobalNetworkState},
         processes,
     },
 };
 
-/// Identity band height (the compact card's header grammar).
-pub const HEADER_H: f32 = 28.0;
 /// Side inset of the header/body content (the r2 card's 12px inset).
 pub const PAD_X: f32 = 12.0;
-/// Vertical padding between the identity band and the lens frame.
+/// Vertical padding below the lens frame (the frame's bottom inset).
 pub const PAD_Y: f32 = 6.0;
 /// Pop-out trigger chip size (sharp rect, expand-arrow strokes inside).
 pub const TRIGGER_W: f32 = 26.0;
 pub const TRIGGER_H: f32 = 18.0;
-/// Gap between the tag and the count readout.
-pub const TAG_GAP: f32 = 10.0;
-/// Minimum rect width for the live count readout (drops below it).
-pub const COUNTS_MIN_W: f32 = 320.0;
-/// Minimum rect width for the filter caption (drops below it; the pop-out
-/// always carries the full filter story).
-pub const FILTER_MIN_W: f32 = 460.0;
 /// Minimum lens body extent for the dot-matrix content (degenerate rects
 /// keep the frame only — the production floor never comes close).
 pub const BODY_MIN: f32 = 60.0;
@@ -65,21 +60,26 @@ pub const TAG: &str = "GLOBAL NET";
 pub const GEO_NOTE: &str = "GEO DB NOT LOADED";
 
 /// Resolved embedded layout (measure-then-paint, the BA3 grammar): every
-/// anchor the painter consumes, with the narrow-rect drop guards already
-/// applied — the painter stays dumb and the contract stays unit-testable.
+/// anchor the painter consumes, with the framing M3 narrow-rect drop guard
+/// already applied — the painter stays dumb and the contract stays
+/// unit-testable.
 #[derive(Debug, Clone, PartialEq)]
 pub struct EmbeddedLayout {
-    /// `LEFT_CENTER` anchor of the `GLOBAL NET` tag.
-    pub tag: Pos2,
+    /// Pixel-snapped y of the identity tag rule (the framing grammar snap —
+    /// the glyphs straddle it, exactly like the `MEMORY` title bar).
+    pub rule_y: f32,
+    /// The rule's span: the rect's left edge and the right limit clamped left
+    /// of the trigger chip keep-out (framing QW8a-H1).
+    pub rule_x0: f32,
+    pub rule_x1: f32,
     /// `LEFT_CENTER` anchor + text of the live count readout
-    /// (`None` = dropped: no room beside the tag).
-    pub counts: Option<(Pos2, String)>,
-    /// `LEFT_CENTER` anchor + text of the filter caption
-    /// (`None` = no filter active, or dropped: no room).
-    pub filter: Option<(Pos2, String)>,
-    /// The pop-out trigger chip rect (header's right edge).
+    /// (`None` = dropped by the framing M3 guard: no room beside the tag).
+    pub counts: Option<String>,
+    /// The pop-out trigger chip rect (header's right edge, centred on the
+    /// rule — the rule's keep-out).
     pub trigger: Rect,
-    /// The lens body rect (inside the frame padding, below the band).
+    /// The lens body rect (inside the frame padding, below the title bar on
+    /// the shared [`framing::TITLE_CONTENT_GAP`] rhythm).
     pub body: Rect,
 }
 
@@ -95,44 +95,40 @@ pub fn counts_readout(state: &GlobalNetworkState) -> String {
     out
 }
 
-/// Measure-then-layout for [`paint_embedded`]: the identity band anchors,
-/// the drop guards and the lens body rect.
+/// Measure-then-layout for [`paint_embedded`]: the framing tag-rule span
+/// (with the trigger chip as its keep-out), the M3 count drop guard and the
+/// lens body rect on the shared title-bar rhythm.
 pub fn embedded_layout(
     ctx: &egui::Context,
     rect: Rect,
     state: &GlobalNetworkState,
 ) -> EmbeddedLayout {
-    let header_cy = rect.min.y + HEADER_H / 2.0;
+    // T4: the identity band IS the shared framing tag rule — the same snap,
+    // span math and M3 guard as the `MEMORY` / `DISK` / `GPU` title bars.
+    let rule_y = rect.min.y.round() + 0.5;
     let trigger = Rect::from_min_size(
-        Pos2::new(
-            rect.max.x - PAD_X - TRIGGER_W,
-            rect.min.y + (HEADER_H - TRIGGER_H) / 2.0,
-        ),
+        Pos2::new(rect.max.x - PAD_X - TRIGGER_W, rule_y - TRIGGER_H / 2.0),
         Vec2::new(TRIGGER_W, TRIGGER_H),
     );
-    let tag = Pos2::new(rect.min.x + PAD_X, header_cy);
-    let mut cursor_x =
-        tag.x + processes::measure(ctx, theme::exo_bold(theme::TAG_SIZE), TAG) + TAG_GAP;
-    // Drop guards: the count readout goes first, then the filter caption —
-    // the tag and the trigger never drop (they are the identity + the exit).
-    let counts = (rect.width() >= COUNTS_MIN_W).then(|| {
-        let text = counts_readout(state);
-        let anchor = Pos2::new(cursor_x, header_cy);
-        cursor_x += processes::measure(ctx, theme::exo(theme::TAG_SIZE), &text) + TAG_GAP;
-        (anchor, text)
-    });
-    let filter = match state.filters().describe() {
-        Some(text) if rect.width() >= FILTER_MIN_W => Some((Pos2::new(cursor_x, header_cy), text)),
-        _ => None,
-    };
+    let rule_x0 = rect.min.x;
+    let rule_x1 = framing::tag_rule_right_limit(rect, Some(trigger));
+    // The M3 guard decides the count readout: it paints beside the title only
+    // when title + clear gap + stat fit the span; a cramped lane drops it
+    // cleanly (the tag and the trigger never drop).
+    let counts_text = counts_readout(state);
+    let title_w = processes::measure(ctx, theme::exo_bold(theme::TAG_SIZE), TAG);
+    let stat_w = processes::measure(ctx, theme::exo(theme::TAG_SIZE), &counts_text);
+    let geo = framing::tag_rule_layout_at(rule_y, rule_x0, rule_x1, title_w, stat_w);
+    let counts = geo.stat_visible.then_some(counts_text);
     let body = Rect::from_min_max(
-        Pos2::new(rect.min.x + PAD_X, rect.min.y + HEADER_H + PAD_Y),
+        Pos2::new(rect.min.x + PAD_X, framing::content_top(rect)),
         Pos2::new(rect.max.x - PAD_X, rect.max.y - PAD_Y),
     );
     EmbeddedLayout {
-        tag,
+        rule_y,
+        rule_x0,
+        rule_x1,
         counts,
-        filter,
         trigger,
         body,
     }
@@ -160,8 +156,8 @@ pub fn paint_embedded(ui: &mut egui::Ui, rect: Rect, state: &GlobalNetworkState)
     let body_hover = ui.allocate_rect(layout.body, Sense::hover());
     let painter = ui.painter();
 
-    // Identity band: the dashboard-tag grammar (bold caps, dim ink) + the
-    // live count + the filter caption.
+    // Identity band: the shared framing tag rule (title + count stat cut
+    // into the hairline) — the same grammar as every other panel title bar.
     paint_identity_band(&ctx, painter, &layout);
 
     // Pop-out chip: sharp 1px frame, expand-arrow strokes, pointing hand.
@@ -241,39 +237,21 @@ pub fn paint_embedded(ui: &mut egui::Ui, rect: Rect, state: &GlobalNetworkState)
     resp.clicked()
 }
 
-/// The identity band: the `GLOBAL NET` tag (bold caps, dim ink — the
-/// dashboard-tag grammar), the live count readout (primary ink) and the
-/// filter caption (dim micro ink), each at its measured anchor with the
-/// narrow-rect drop guards already applied by [`embedded_layout`].
+/// The identity band: the shared framing tag rule — the `GLOBAL NET` title
+/// with the live count readout as its stat, cut into the 1px hairline with
+/// the edge stubs and clear gaps (T4: the same grammar, snap and M3 drop
+/// guard as the `MEMORY` / `DISK` / `GPU` title bars; the trigger chip owns
+/// the rule's right keep-out).
 fn paint_identity_band(ctx: &egui::Context, painter: &egui::Painter, layout: &EmbeddedLayout) {
-    label_node(ctx, TAG);
-    painter.text(
-        layout.tag,
-        Align2::LEFT_CENTER,
+    framing::paint_tag_rule_at(
+        ctx,
+        painter,
+        layout.rule_y,
+        layout.rule_x0,
+        layout.rule_x1,
         TAG,
-        theme::exo_bold(theme::TAG_SIZE),
-        theme::INK_SUB,
+        layout.counts.as_deref().unwrap_or(""),
     );
-    if let Some((anchor, text)) = &layout.counts {
-        label_node(ctx, text);
-        painter.text(
-            *anchor,
-            Align2::LEFT_CENTER,
-            text,
-            theme::exo(theme::TAG_SIZE),
-            theme::PRIMARY,
-        );
-    }
-    if let Some((anchor, text)) = &layout.filter {
-        label_node(ctx, text);
-        painter.text(
-            *anchor,
-            Align2::LEFT_CENTER,
-            text,
-            theme::exo(theme::MICRO_SIZE),
-            theme::INK_DIM,
-        );
-    }
 }
 
 /// The dot-matrix continents: P1 — the cached land-dot mesh (the embedded

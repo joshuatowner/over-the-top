@@ -33,7 +33,7 @@ use ott_core::GpuSnapshot;
 
 use crate::{
     format, theme,
-    widgets::{memory, processes},
+    widgets::{framing, memory, processes},
 };
 
 /// Bar edge width in px (v1 `barSize = 2`).
@@ -212,6 +212,18 @@ pub struct StripLayout {
     pub bars: Rect,
 }
 
+/// T4: the strip's content box — the §4.2 content rect with its top on the
+/// shared title-bar rhythm: [`framing::content_top`] (the rail band starts
+/// [`framing::TITLE_CONTENT_GAP`] below the panel's tag rule instead of
+/// flush with the content inset).
+pub fn strip_content(rect: Rect) -> Rect {
+    let content = memory::content_rect(rect);
+    Rect::from_min_max(
+        Pos2::new(content.min.x, framing::content_top(rect).max(content.min.y)),
+        content.max,
+    )
+}
+
 /// Layout math of the strip (pure, unit-tested in `tests.rs`).
 pub fn strip_layout(content: Rect) -> Option<StripLayout> {
     let bars_top = content.min.y + RAIL_HEIGHT + RAIL_GAP;
@@ -349,15 +361,20 @@ pub fn paint(
         paint_bars(painter, content, 0.0);
         return;
     };
+    // T4: the telemetry rail starts on the shared title-bar rhythm (the
+    // strip's content box sits [`framing::TITLE_CONTENT_GAP`] below the
+    // panel's tag rule) so the GPU title bar breathes like every other
+    // panel's.
+    let strip = strip_content(rect);
     let usage = (gpu.vram_used_bytes as f32 / gpu.vram_total_bytes.max(1) as f32).clamp(0.0, 1.0);
-    match strip_layout(content) {
+    match strip_layout(strip) {
         Some(layout) => {
             paint_rail(ctx, painter, layout.rail, &rail_cells(gpu));
             paint_bars(painter, layout.bars, usage);
         }
-        // Degenerate short content: the bars keep the whole content box
+        // Degenerate short content: the bars keep the whole shifted box
         // (pre-v1) and the rail drops cleanly rather than overlapping.
-        None => paint_bars(painter, content, usage),
+        None => paint_bars(painter, strip, usage),
     }
 }
 

@@ -18,7 +18,7 @@ use ott_core::voronoi::{
 };
 use ott_core::PartitionInfo;
 
-use crate::theme;
+use crate::{theme, widgets::framing};
 
 /// v1 `internalResolution`: the SVG `viewBox` side length (px).
 pub const VIEWBOX: f32 = 400.0;
@@ -162,26 +162,40 @@ pub fn chart_visible(rect: Rect) -> bool {
     rect.height() >= CHART_MIN_PX
 }
 
-/// Chart div: `[panel.min.x, +min(panel_height, CHART_MAX_PX)]` × full height.
+/// T4: the composite's content top — the chart, divider and list all start on
+/// [`framing::TITLE_CONTENT_GAP`] below the panel's tag rule, so the DISK
+/// title bar keeps the shared breathing room (the circle used to touch the
+/// rule). The V4 chart gate still reads the full panel rect: the title bar is
+/// chrome, the chart draws in what the band leaves under it.
+fn content_top(rect: Rect) -> f32 {
+    framing::content_top(rect)
+}
+
+/// Chart div: `[panel.min.x, +min(panel_height, CHART_MAX_PX)]` wide, from
+/// the title-bar gap down to the band bottom.
 pub fn chart_rect(rect: Rect) -> Rect {
+    let top = content_top(rect);
     Rect::from_min_size(
-        rect.min,
-        Vec2::new(rect.height().min(CHART_MAX_PX), rect.height()),
+        Pos2::new(rect.min.x, top),
+        Vec2::new(rect.height().min(CHART_MAX_PX), (rect.max.y - top).max(0.0)),
     )
 }
 
-/// v1 `vertical-divider`: 1px `#444` after the chart's 20px right margin.
+/// v1 `vertical-divider`: 1px `#444` after the chart's 20px right margin,
+/// spanning the content band below the title bar.
 pub fn divider_rect(rect: Rect) -> Rect {
+    let top = content_top(rect);
     Rect::from_min_size(
-        Pos2::new(chart_rect(rect).max.x + MARGIN, rect.min.y),
-        Vec2::new(1.0, rect.height()),
+        Pos2::new(chart_rect(rect).max.x + MARGIN, top),
+        Vec2::new(1.0, (rect.max.y - top).max(0.0)),
     )
 }
 
-/// v1 list wrapper: the remainder after the divider + 20px left margin.
+/// v1 list wrapper: the remainder after the divider + 20px left margin,
+/// below the title bar.
 pub fn list_rect(rect: Rect) -> Rect {
     Rect::from_min_max(
-        Pos2::new(divider_rect(rect).max.x + MARGIN, rect.min.y),
+        Pos2::new(divider_rect(rect).max.x + MARGIN, content_top(rect)),
         rect.max,
     )
 }

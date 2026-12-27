@@ -202,13 +202,17 @@ pub(super) fn build_global_net_embedded(cc: &mut eframe::CreationContext<'_>) ->
 
 /// The mini over a BG canvas at its own rect (the production dashboard
 /// seats it in the bottom band; the target isolates it for the crop).
+/// T4: the tag rule straddles the rect top (the framing grammar snap), so
+/// the isolated mini keeps a small top margin off the canvas edge — the
+/// production lane always sits under the lattice gutter.
 pub(super) fn paint_global_net_mini(
     ui: &mut egui::Ui,
     state: &ott_ui::widgets::global_network::GlobalNetworkState,
 ) {
     let screen = ui.max_rect();
     ui.painter().rect_filled(screen, 0.0, ott_ui::theme::BG);
-    ott_ui::widgets::global_network::embedded::paint_embedded(ui, screen, state);
+    let rect = egui::Rect::from_min_max(egui::pos2(screen.min.x, screen.min.y + 20.0), screen.max);
+    ott_ui::widgets::global_network::embedded::paint_embedded(ui, rect, state);
 }
 
 /// GN6 target: the production dashboard with the embedded Global Network

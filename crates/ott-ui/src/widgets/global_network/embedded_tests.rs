@@ -57,9 +57,10 @@ fn cc_labels_map_hits_to_the_r2_vocabulary() {
     assert_eq!(cc_labels(&hits), vec![LOCAL, UNRESOLVED, "US"]);
 }
 
-/// GN6: the measure-then-layout drop guards — the wide rect carries the
-/// tag + live count + filter caption; the cramped rect drops the count
-/// (then the caption), never the tag or the trigger; the body stays inside
+/// GN6/T4: the framing tag-rule grammar on the embedded band — the wide
+/// rect carries the title + live count stat (the framing M3 guard keeps it),
+/// the cramped rect drops the count cleanly, never the tag or the trigger;
+/// the rule clamps left of the trigger keep-out and the body stays inside
 /// the frame padding.
 #[test]
 fn embedded_layout_drop_guards() {
@@ -69,21 +70,50 @@ fn embedded_layout_drop_guards() {
     state.set_state(Some("EST"));
     let layout = embedded::embedded_layout(&ctx, wide, &state);
     assert!(layout.counts.is_some(), "the wide rect keeps the count");
-    assert!(layout.filter.is_some(), "the wide rect keeps the caption");
-    assert_eq!(layout.tag.x, wide.min.x + embedded::PAD_X);
+    assert_eq!(layout.rule_x0, wide.min.x);
     assert!(
-        wide.contains_rect(layout.trigger) && wide.contains_rect(layout.body),
-        "the trigger + body stay inside the frame"
+        layout.rule_x1 <= layout.trigger.min.x,
+        "the rule clamps left of the trigger keep-out"
+    );
+    assert_eq!(layout.rule_y, wide.min.y.round() + 0.5);
+    assert!(
+        wide.contains_rect(layout.body),
+        "the body stays inside the frame"
+    );
+    // The chip rides the rule (centred on it, straddling the rect top the
+    // same way the tag glyphs do) but never leaves the frame width.
+    assert_eq!(layout.trigger.center().y, layout.rule_y);
+    assert!(
+        layout.trigger.min.x >= wide.min.x && layout.trigger.max.x <= wide.max.x,
+        "the trigger chip stays inside the frame width"
     );
 
-    let cramped = Rect::from_min_size(Pos2::ZERO, egui::vec2(300.0, 150.0));
+    let cramped = Rect::from_min_size(Pos2::ZERO, egui::vec2(200.0, 150.0));
     let layout = embedded::embedded_layout(&ctx, cramped, &state);
     assert!(layout.counts.is_none(), "the cramped rect drops the count");
     assert!(
-        layout.filter.is_none(),
-        "the cramped rect drops the caption"
+        cramped.min.x <= layout.trigger.min.x && layout.trigger.max.x <= cramped.max.x,
+        "the cramped rect keeps the trigger"
     );
-    assert!(cramped.contains_rect(layout.trigger));
+}
+
+/// T4: the embedded title bar honors the shared rhythm — the tag rule snaps
+/// to the rect top (the framing grammar snap) and the lens body starts
+/// [`framing::TITLE_CONTENT_GAP`] below it, clear of the trigger chip.
+#[test]
+fn embedded_title_bar_honors_the_shared_rhythm() {
+    let ctx = layout_ctx();
+    let rect = Rect::from_min_size(Pos2::new(0.0, 713.0), egui::vec2(400.0, 150.0));
+    let layout = embedded::embedded_layout(&ctx, rect, &mock());
+    assert_eq!(layout.rule_y, rect.min.y.round() + 0.5);
+    assert_eq!(
+        layout.body.min.y - rect.min.y,
+        crate::widgets::framing::TITLE_CONTENT_GAP
+    );
+    assert!(
+        layout.body.min.y > layout.trigger.max.y,
+        "the lens body clears the trigger chip"
+    );
 }
 
 /// GN6: the pop-out trigger click contract — a primary click (hover →

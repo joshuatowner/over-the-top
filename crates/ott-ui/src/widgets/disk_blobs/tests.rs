@@ -29,36 +29,44 @@ fn cell(id: &str, x0: f64, y0: f64, x1: f64, y1: f64) -> ClusteredCell {
 
 /// V4 split: an 850px band caps the chart at 360px (chart left, 20px
 /// margins + 1px divider, list right); the 1440×900 C4 3-cell band
-/// (150px) renders the full-height circular clip; anything under the
-/// 140px floor stays list-only.
+/// (150px) still renders the circular clip under the title bar; anything
+/// under the 140px floor stays list-only. T4: the whole composite (chart,
+/// divider, list) starts on the shared title-bar gap.
 #[test]
 fn chart_gate_and_split_rects() {
     let tall = Rect::from_min_max(Pos2::new(25.0, 725.0), Pos2::new(1075.0, 1575.0));
     assert!(chart_visible(tall));
+    let gap = framing::TITLE_CONTENT_GAP;
+    assert_eq!(chart_rect(tall).min.y, tall.min.y + gap);
+    assert_eq!(divider_rect(tall).min.y, tall.min.y + gap);
+    assert_eq!(list_rect(tall).min.y, tall.min.y + gap);
     assert_eq!(
         chart_rect(tall),
-        Rect::from_min_max(Pos2::new(25.0, 725.0), Pos2::new(385.0, 1575.0))
+        Rect::from_min_max(Pos2::new(25.0, 741.0), Pos2::new(385.0, 1575.0))
     );
     assert_eq!(
         divider_rect(tall),
-        Rect::from_min_max(Pos2::new(405.0, 725.0), Pos2::new(406.0, 1575.0))
+        Rect::from_min_max(Pos2::new(405.0, 741.0), Pos2::new(406.0, 1575.0))
     );
     assert_eq!(
         list_rect(tall),
-        Rect::from_min_max(Pos2::new(426.0, 725.0), Pos2::new(1075.0, 1575.0))
+        Rect::from_min_max(Pos2::new(426.0, 741.0), Pos2::new(1075.0, 1575.0))
     );
     assert_eq!(
         content_rect(chart_rect(tall)),
-        Rect::from_min_max(Pos2::new(25.0, 970.0), Pos2::new(385.0, 1330.0))
+        Rect::from_min_max(Pos2::new(25.0, 978.0), Pos2::new(385.0, 1338.0))
     );
     let band = Rect::from_min_max(Pos2::new(45.0, 725.0), Pos2::new(1395.0, 875.0));
     assert!(chart_visible(band));
     assert_eq!(
         chart_rect(band),
-        Rect::from_min_max(Pos2::new(45.0, 725.0), Pos2::new(195.0, 875.0))
+        Rect::from_min_max(Pos2::new(45.0, 741.0), Pos2::new(195.0, 875.0))
     );
-    let square = Rect::from_min_size(Pos2::new(45.0, 725.0), Vec2::splat(150.0));
-    assert_eq!(content_rect(chart_rect(band)), square);
+    // The 150px C4 band keeps the chart under the title gap (134px square).
+    assert_eq!(
+        content_rect(chart_rect(band)),
+        Rect::from_min_size(Pos2::new(53.0, 741.0), Vec2::splat(134.0))
+    );
     let short = Rect::from_min_max(Pos2::new(45.0, 725.0), Pos2::new(1095.0, 825.0));
     assert!(!chart_visible(short));
 }

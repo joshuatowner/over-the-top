@@ -480,9 +480,10 @@ fn memory_grid_two_tier_and_containment() {
     // lattice rect comes straight from the active layout engine (center
     // column 11c × 6c, x∈[395,945], y∈[25,325]); the GPU-present mock
     // auto-shows the strip, so the gate matches the app's state. Content box
-    // = rect − 20px width / 24px height; the grid body starts below the 20px
-    // header row (the header's antialiased text glyphs may pass through
-    // mid-gray tones, so the no-gray gate only covers the cell body).
+    // = rect − 20px width / 24px height; the grid body starts below the
+    // reserved title-bar band (T4: the shared `TITLE_CONTENT_GAP` rhythm —
+    // the tag glyphs' antialiasing may pass through mid-gray tones, so the
+    // no-gray gate only covers the cell body).
     let memory_rect = active_rect(ott_ui::layout::Panel::Memory, [1440.0, 900.0], true);
     let lattice = (
         memory_rect.min.x,
@@ -497,7 +498,9 @@ fn memory_grid_two_tier_and_containment() {
         content_rect.max.x,
         content_rect.max.y,
     );
-    let body_top = content.1 + 20.0;
+    // T4: the grid body starts on the shared title-bar gap — the content
+    // inset plus the reserved band (the remainder of `TITLE_CONTENT_GAP`).
+    let body_top = content.1 + ott_ui::widgets::memory::HEADER_HEIGHT;
     let near = |p: &image::Rgb<u8>, t: [u8; 3]| (0..3).all(|c| p.0[c].abs_diff(t[c]) <= 3);
 
     // R3: the swap tier's sub-header row rides inside the body; its
@@ -525,7 +528,8 @@ fn memory_grid_two_tier_and_containment() {
         // content box (unified top-tag baseline with the neighbour columns);
         // its INK_SUB glyph antialiasing passes through the mid-gray cache
         // tolerance. That band is chrome-only by construction — the grid body
-        // starts 20px below the content top — so the bleed gate excludes it.
+        // starts below the reserved title-bar band inside the content box —
+        // so the bleed gate excludes it.
         let in_tag_band = px >= content.0 && px < content.2 && py >= lattice.1 && py < content.1;
         let is_free = near(pixel, [50, 50, 50]);
         let is_cache = near(pixel, [150, 150, 150]);
@@ -1012,7 +1016,11 @@ fn disk_legend_rule_pixel_probe() {
     let img = render_frame(None, [1440, 900]);
 
     let rect = active_rect(ott_ui::layout::Panel::Disk, [1440.0, 900.0], true);
-    let rule_y = (rect.min.y + ott_ui::widgets::disk::LEGEND_HEIGHT - 1.0) as u32;
+    // T4: the list composite sits below the shared title-bar gap.
+    let rule_y = (rect.min.y
+        + ott_ui::widgets::framing::TITLE_CONTENT_GAP
+        + ott_ui::widgets::disk::LEGEND_HEIGHT
+        - 1.0) as u32;
     let near =
         |p: &image::Rgb<u8>, t: [u8; 3], tol: u8| (0..3).all(|c| p.0[c].abs_diff(t[c]) <= tol);
     let rule_hits = img
@@ -1248,8 +1256,8 @@ fn list_side_pixels(
 /// The var_c bottom disk band grows to 8 cells (400px) on this grid, so the
 /// composite renders the Voronoi blob chart (360px cap) left of the divider
 /// and the partition list right: the chart content carries the used/free cell
-/// tiers, the `#444` divider a full-height vline, and the list side the `#AAA`
-/// legend rule with white partition-row text.
+/// tiers, the `#444` divider a content-band vline, and the list side the
+/// `#AAA` legend rule with white partition-row text.
 #[test]
 fn disk_blobs_tall_snapshot() {
     let img = render_frame(Some("dashboard_tall.png"), [1800, 1600]);
@@ -1260,7 +1268,12 @@ fn disk_blobs_tall_snapshot() {
     let chart =
         ott_ui::widgets::disk_blobs::content_rect(ott_ui::widgets::disk_blobs::chart_rect(rect));
     let div_x = ott_ui::widgets::disk_blobs::divider_rect(rect).center().x;
-    let rule_y = (rect.min.y + ott_ui::widgets::disk::LEGEND_HEIGHT - 1.0) as u32;
+    // T4: the list composite (legend rule included) sits below the shared
+    // title-bar gap.
+    let rule_y = (rect.min.y
+        + ott_ui::widgets::framing::TITLE_CONTENT_GAP
+        + ott_ui::widgets::disk::LEGEND_HEIGHT
+        - 1.0) as u32;
     let (used, free) = chart_tier_pixels(&img, chart);
     let (divider, white, rule) = list_side_pixels(&img, rect, div_x, rule_y);
     assert!(
@@ -1300,7 +1313,12 @@ fn disk_voronoi_chart_in_standard_band() {
     let chart =
         ott_ui::widgets::disk_blobs::content_rect(ott_ui::widgets::disk_blobs::chart_rect(rect));
     let div_x = ott_ui::widgets::disk_blobs::divider_rect(rect).center().x;
-    let rule_y = (rect.min.y + ott_ui::widgets::disk::LEGEND_HEIGHT - 1.0) as u32;
+    // T4: the list composite (legend rule included) sits below the shared
+    // title-bar gap.
+    let rule_y = (rect.min.y
+        + ott_ui::widgets::framing::TITLE_CONTENT_GAP
+        + ott_ui::widgets::disk::LEGEND_HEIGHT
+        - 1.0) as u32;
     let (used, free) = chart_tier_pixels(&img, chart);
     let (divider, white, rule) = list_side_pixels(&img, rect, div_x, rule_y);
     assert!(

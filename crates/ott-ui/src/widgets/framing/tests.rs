@@ -325,3 +325,20 @@ fn framing_painters_emit_chrome_shapes() {
         "framing must paint chrome shapes"
     );
 }
+
+/// T4: the shared title-bar rhythm — [`content_top`] sits exactly
+/// [`TITLE_CONTENT_GAP`] below the pixel-snapped rect top (the tag rule's
+/// anchor) on lattice-aligned and fractional rects alike, and always clears
+/// the tag glyph band ([`TAG_TEXT_HALF`]).
+#[test]
+fn content_top_honors_the_title_gap() {
+    for y in [0.0, 25.0, 25.4, 713.0] {
+        let rect = Rect::from_min_size(Pos2::new(45.0, y), Vec2::new(550.0, 300.0));
+        assert_eq!(content_top(rect), y.round() + TITLE_CONTENT_GAP);
+        let rule_y = rect.min.y.round() + 0.5;
+        assert!(
+            content_top(rect) - rule_y > TAG_TEXT_HALF,
+            "content must clear the tag glyph band"
+        );
+    }
+}

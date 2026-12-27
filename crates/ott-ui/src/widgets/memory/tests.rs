@@ -216,9 +216,12 @@ fn swap_band_splits_content_with_two_row_band() {
         SWAP_ROWS as f32 * CELL_PITCH - CELL_SPACING
     );
     assert!((content.max.y - band.band.max.y - 7.0).abs() < 1e-3);
-    // Sub-header: 16px, with 4px of air between it and the band.
+    // Sub-header: 16px, with the shared title-bar air between it and the
+    // band (T4: the rule rides the header centre, so rule → band is
+    // `TITLE_CONTENT_GAP`).
     assert_eq!(band.header.height(), 16.0);
-    assert!((band.header.max.y + 4.0 - band.band.min.y).abs() < 1e-3);
+    assert!((band.header.max.y + SWAP_GAP_BAND - band.band.min.y).abs() < 1e-3);
+    assert!((band.band.min.y - band.rule_y - (framing::TITLE_CONTENT_GAP - 0.5)).abs() < 1e-3);
     // QW2a: the sub-header tag rule rides through the header band's
     // vertical centre (the shared framing grammar — text centred on the
     // rule), not along its top edge.
@@ -241,6 +244,24 @@ fn swap_band_splits_content_with_two_row_band() {
         states.iter().filter(|s| **s == CellState::Active).count(),
         41
     );
+}
+
+/// T4: the title-bar rhythm — the RAM grid body starts exactly
+/// [`framing::TITLE_CONTENT_GAP`] below the panel's top tag rule (the §4.2
+/// content inset plus the reserved band sum to the shared gap), replacing
+/// the old 20px R2 reserve that left the MEMORY gap nearly triple the SWAP
+/// one.
+#[test]
+fn ram_grid_starts_on_the_shared_title_gap() {
+    let rect = Rect::from_min_size(Pos2::ZERO, Vec2::new(980.0, 300.0));
+    let content = content_rect(rect);
+    assert_eq!(content.min.y + HEADER_HEIGHT, framing::TITLE_CONTENT_GAP);
+    // The reserved band is a sane positive remainder of the shared gap after
+    // the §4.2 content inset (const-time contract).
+    const {
+        assert!(HEADER_HEIGHT < framing::TITLE_CONTENT_GAP);
+        assert!(HEADER_HEIGHT >= 0.0);
+    };
 }
 
 /// R3: zero swap omits the band gracefully (the RAM matrix keeps the full

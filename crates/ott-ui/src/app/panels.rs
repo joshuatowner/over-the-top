@@ -42,6 +42,34 @@ impl OverTheTopApp {
     ) {
         let zeroed = ott_core::SystemSnapshot::zeroed();
         let memory = self.memory_snapshot.as_ref().unwrap_or(&zeroed.memory);
+        // QW8a-H1: with the bar OFF the lattice reflows to y=0 (the
+        // zero-gap identity keeps the reservation at 0), so the OFF-state
+        // reopen chip floats over the top-right corner — the tag rules
+        // dodge it with the corner keep-out (the stat clamps left of the
+        // chip instead of printing under it). Bar ON: the band is reserved
+        // and the chip is absent, so the keep-out is `None`.
+        let chip_keepout = if self.config.alerts_bar_enabled {
+            None
+        } else {
+            Some(widgets::alerts_bar::reopen_chip_rect(
+                ui.ctx(),
+                ui.max_rect(),
+                self.alert_engine.active_alerts().len(),
+            ))
+        };
+        // The tag-rule arms share one shorthand: the section title + live
+        // stat on the shared top tag rule, dodging the corner keep-out.
+        let tag =
+            |ui: &egui::Ui, painter: &egui::Painter, rect: egui::Rect, title: &str, stat: &str| {
+                widgets::framing::paint_top_tag_rule_with_keepout(
+                    ui.ctx(),
+                    painter,
+                    rect,
+                    title,
+                    stat,
+                    chip_keepout,
+                );
+            };
         for (panel, rect) in rects {
             // Unclipped painter: the bracket strokes straddle the section
             // border and the tag glyphs ride half above the rect top (C2
@@ -72,22 +100,16 @@ impl OverTheTopApp {
                     // glyphs ride the gutter ring above the content box; the
                     // snapshot suite excludes that chrome-only band from the
                     // cell-bleed gate (the grid body can never draw there).
-                    widgets::framing::paint_top_tag_rule(ui.ctx(), painter, *rect, "MEMORY", &stat);
+                    tag(ui, painter, *rect, "MEMORY", &stat);
                 }
                 layout::Panel::Processes => {
                     let stat = format!("{} PROCESSES", self.process_groups.len());
-                    widgets::framing::paint_top_tag_rule(
-                        ui.ctx(),
-                        painter,
-                        *rect,
-                        "PROCESS",
-                        &stat,
-                    );
+                    tag(ui, painter, *rect, "PROCESS", &stat);
                 }
                 layout::Panel::Network => {
                     // T2: the interface moved into the bar's left group
                     // (DATA_SPEC §4), so the tag rule keeps the title alone.
-                    widgets::framing::paint_top_tag_rule(ui.ctx(), painter, *rect, "NETWORK", "");
+                    tag(ui, painter, *rect, "NETWORK", "");
                 }
                 layout::Panel::Disk => {
                     // The tag rule is the SOLE `DISK` title carrier for the
@@ -101,7 +123,7 @@ impl OverTheTopApp {
                     let stat = format::format_disk_bytes(used)
                         + " / "
                         + &format::format_disk_bytes(capacity);
-                    widgets::framing::paint_top_tag_rule(ui.ctx(), painter, *rect, "DISK", &stat);
+                    tag(ui, painter, *rect, "DISK", &stat);
                 }
                 layout::Panel::Battery => {
                     // BA5: the battery card carries its own identity strip
@@ -124,13 +146,7 @@ impl OverTheTopApp {
                         let stat = format::format_binary_bytes(gpu.vram_used_bytes)
                             + " / "
                             + &format::format_binary_bytes(gpu.vram_total_bytes);
-                        widgets::framing::paint_top_tag_rule(
-                            ui.ctx(),
-                            painter,
-                            *rect,
-                            "GPU",
-                            &stat,
-                        );
+                        tag(ui, painter, *rect, "GPU", &stat);
                     }
                 }
             }

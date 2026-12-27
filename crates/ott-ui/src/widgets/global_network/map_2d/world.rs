@@ -16,27 +16,68 @@ use crate::{
 };
 
 use super::{
-    arc_plan, bezier_points, bow_controls_fit, contained,
+    arc_plan, bezier_points, bow_controls_fit, contained, est_tally,
     hover::{hit_test, tooltip_lines},
-    mask, Projection, DOT_R, HOME_LAT, HOME_LON, HOME_PAD, LAT_BOT, LAT_TOP,
+    mask, ArcPlan, Projection, DOT_R, HOME_LAT, HOME_LON, HOME_PAD, LAT_BOT, LAT_TOP,
 };
 
 /// PA5 GN-1 cluster spread: the label anchor slots tried in order from the
-/// marker centre (right, left, above, below). The first slot whose text box
-/// clears every placed box wins — dense clusters (GB/DE/FR/NL/IE) stop
-/// colliding without a merged badge. Deterministic: no random, no flicker.
-fn label_slots() -> [(f32, f32, Align2); 4] {
+/// marker centre (right, left, above, below, then the two top diagonals).
+/// The first slot whose text box clears every placed box wins — dense
+/// clusters (GB/DE/FR/NL/IE) stop colliding without a merged badge.
+/// Deterministic: no random, no flicker. QW8a-H2: every slot clears the
+/// label's own marker box on both axes (the old centred `above` slot
+/// overlapped it by 0.5px and was dead), and the diagonals give a four-
+/// marker EU cluster distinct positions instead of a fused clump.
+fn label_slots() -> [(f32, f32, Align2); 6] {
     [
         (6.0, 1.0, Align2::LEFT_CENTER),
         (-6.0, 1.0, Align2::RIGHT_CENTER),
-        (0.0, -9.0, Align2::CENTER_CENTER),
+        (0.0, -11.0, Align2::CENTER_CENTER),
         (0.0, 11.0, Align2::CENTER_CENTER),
+        (7.0, -9.0, Align2::LEFT_CENTER),
+        (-7.0, -9.0, Align2::RIGHT_CENTER),
     ]
 }
 
+/// QW8a-H2: the moat a placed cc label carries — the next label must clear
+/// it, so adjacent labels keep a readable 2px breath instead of the old
+/// 1.5px hug that fused into a glyph clump at zoom.
+pub const LABEL_CLEAR: f32 = 2.0;
+
+/// Pure label slot geometry: the text box for `cc` of width `w` at slot
+/// `slot` anchored at `at` (the [`label_slots`] grammar, h=10).
+pub fn label_slot_box(at: Pos2, w: f32, slot: usize) -> Rect {
+    let &(dx, dy, align) = &label_slots()[slot];
+    let anchor = Pos2::new(at.x + dx, at.y + dy);
+    let h = 10.0;
+    let min = match align {
+        Align2::LEFT_CENTER => Pos2::new(anchor.x, anchor.y - h / 2.0),
+        Align2::RIGHT_CENTER => Pos2::new(anchor.x - w, anchor.y - h / 2.0),
+        _ => Pos2::new(anchor.x - w / 2.0, anchor.y - h / 2.0),
+    };
+    Rect::from_min_size(min, Vec2::new(w, h))
+}
+
+/// Pure QW8a-H2 declutter: the first slot whose box clears every box in
+/// `placed` (placed labels carry their [`LABEL_CLEAR`] moat) and stays
+/// inside `body` with the label grammar's 2px margin; `None` when the label
+/// skips honestly (ledger-only — the tally band still carries the cc).
+pub fn pick_label_slot(at: Pos2, w: f32, body: Rect, placed: &[Rect]) -> Option<usize> {
+    (0..label_slots().len()).find(|&slot| {
+        let box_r = label_slot_box(at, w, slot);
+        let inside = box_r.min.x >= body.min.x + 2.0
+            && box_r.max.x <= body.max.x - 2.0
+            && box_r.min.y >= body.min.y + 2.0
+            && box_r.max.y <= body.max.y - 2.0;
+        inside && !placed.iter().any(|p| p.intersects(box_r))
+    })
+}
+
 /// Paint one cc label at the first slot that clears every box in `placed`
-/// and stays inside `body`; `true` when the label landed (the caller marks
-/// the cc labelled — a label that clears nothing stays ledger-only).
+/// and stays inside `body` (the pure [`pick_label_slot`] seam); `true` when
+/// the label landed (the caller marks the cc labelled — a label that clears
+/// nothing stays ledger-only).
 #[allow(clippy::too_many_arguments)]
 pub fn place_cc_label(
     ui: &mut egui::Ui,
@@ -50,33 +91,22 @@ pub fn place_cc_label(
     let painter = ui.painter();
     let font = theme::exo(theme::MICRO_SIZE);
     let w = processes::measure(ctx, font.clone(), cc);
-    let h = 10.0;
-    for &(dx, dy, align) in &label_slots() {
-        let anchor = Pos2::new(at.x + dx, at.y + dy);
-        let min = match align {
-            Align2::LEFT_CENTER => Pos2::new(anchor.x, anchor.y - h / 2.0),
-            Align2::RIGHT_CENTER => Pos2::new(anchor.x - w, anchor.y - h / 2.0),
-            _ => Pos2::new(anchor.x - w / 2.0, anchor.y - h / 2.0),
-        };
-        let box_r = Rect::from_min_size(min, Vec2::new(w, h));
-        let inside = box_r.min.x >= body.min.x + 2.0
-            && box_r.max.x <= body.max.x - 2.0
-            && box_r.min.y >= body.min.y + 2.0
-            && box_r.max.y <= body.max.y - 2.0;
-        if !inside || placed.iter().any(|p| p.intersects(box_r)) {
-            continue;
-        }
-        label_node(ctx, cc);
-        painter.text(anchor, align, cc, font, ink);
-        placed.push(box_r);
-        return true;
-    }
-    false
+    let Some(slot) = pick_label_slot(at, w, body, placed) else {
+        return false;
+    };
+    let (dx, dy, align) = label_slots()[slot];
+    let box_r = label_slot_box(at, w, slot);
+    label_node(ctx, cc);
+    painter.text(Pos2::new(at.x + dx, at.y + dy), align, cc, font, ink);
+    placed.push(box_r.expand(LABEL_CLEAR));
+    true
 }
 
 /// The marker exclusion box: ring + fill footprint a cc label must clear.
+/// QW8a-H2: 11px (±5.5) — one px of hug resistance beyond the 9px ring
+/// footprint, so a neighbour's label can never sit 1px off this ring.
 pub fn marker_box(at: Pos2) -> Rect {
-    Rect::from_center_size(at, Vec2::splat(9.0))
+    Rect::from_center_size(at, Vec2::splat(11.0))
 }
 
 /// The QW5d highlight grammar: the hovered row's target goes PRIMARY at a
@@ -148,8 +178,51 @@ pub(super) fn paint_world(ui: &mut egui::Ui, proj: &Projection, state: &GlobalNe
             Stroke::new(w, ink),
         ));
     }
-    // PA5 GN-1: markers + the home caption seed the placement set, then each
-    // cc label takes the first slot that clears it (cluster spread).
+    // Markers in plan order (the hover indices stay plan-locked), then the
+    // cc labels in tally-priority order (QW8a-H2).
+    paint_marker_rings(&painter, &plan, &hot_of);
+    place_cc_labels(ui, proj.body, &plan, home, state, &hot_of);
+    paint_home_marker(&painter, ui.ctx(), home, state.host(), proj.body);
+    // QW5d: the tooltip rides last — the crisp readout on top of every lens
+    // primitive, clamped inside the body (the shared sharp-tooltip grammar).
+    if let Some((idx, p)) = hover {
+        viz::paint_tooltip(ui, proj.body, p, &tooltip_lines(&plan, idx));
+    }
+}
+
+/// The ringed endpoint markers in plan order (the hover indices stay
+/// plan-locked) — the r2 marker grammar (1px sweep + 1.2px core), with the
+/// QW5d lock ring on the hovered entry.
+fn paint_marker_rings(painter: &egui::Painter, plan: &[ArcPlan], hot_of: &dyn Fn(usize) -> bool) {
+    for (i, arc) in plan.iter().enumerate() {
+        let hot = hot_of(i);
+        let (ink, _) = arc_style(arc.crisp, hot);
+        painter.circle_stroke(arc.at, 3.0, Stroke::new(if hot { 1.6 } else { 1.0 }, ink));
+        painter.circle_filled(arc.at, 1.2, ink);
+        if hot {
+            // The lock ring: one step outside the marker grammar (the r2
+            // sheet's hover vocabulary — a brighter ring, never a fill).
+            painter.circle_stroke(arc.at, 5.5, Stroke::new(1.0, theme::PRIMARY));
+        }
+    }
+}
+
+/// The cc label pass: the home caption and the marker boxes seed the
+/// placement set, and each cc label takes the first slot that clears it
+/// (the PA5 GN-1 cluster spread). QW8a-H2: the placement order follows the
+/// tally count descending (stable first-appearance tiebreak) — in a dense
+/// plate-carrée cluster the busiest country claims the first clean slot and
+/// the quiet ones take the secondary slots or skip honestly, never a fused
+/// clump.
+#[allow(clippy::too_many_arguments)]
+fn place_cc_labels(
+    ui: &mut egui::Ui,
+    body: Rect,
+    plan: &[ArcPlan],
+    home: Pos2,
+    state: &GlobalNetworkState,
+    hot_of: &dyn Fn(usize) -> bool,
+) {
     let home_caption = format!("HOME · {}", state.host());
     let cap_w = processes::measure(ui.ctx(), theme::exo(theme::MICRO_SIZE), &home_caption);
     let mut placed: Vec<Rect> = plan
@@ -164,28 +237,25 @@ pub(super) fn paint_world(ui: &mut egui::Ui, proj: &Projection, state: &GlobalNe
             Vec2::new(cap_w, 10.0),
         )))
         .collect();
+    let tally = est_tally(state);
+    let rank = |cc: &str| {
+        tally
+            .iter()
+            .position(|(c, _)| c == cc)
+            .unwrap_or(usize::MAX)
+    };
+    let mut order: Vec<usize> = (0..plan.len()).collect();
+    order.sort_by_key(|&i| rank(plan[i].cc.as_str()));
     let mut labelled: Vec<&str> = Vec::new();
-    for (i, arc) in plan.iter().enumerate() {
-        let hot = hot_of(i);
-        let (ink, _) = arc_style(arc.crisp, hot);
-        painter.circle_stroke(arc.at, 3.0, Stroke::new(if hot { 1.6 } else { 1.0 }, ink));
-        painter.circle_filled(arc.at, 1.2, ink);
-        if hot {
-            // The lock ring: one step outside the marker grammar (the r2
-            // sheet's hover vocabulary — a brighter ring, never a fill).
-            painter.circle_stroke(arc.at, 5.5, Stroke::new(1.0, theme::PRIMARY));
+    for &i in &order {
+        let arc = &plan[i];
+        if labelled.contains(&arc.cc.as_str()) {
+            continue;
         }
-        if !labelled.contains(&arc.cc.as_str())
-            && place_cc_label(ui, proj.body, arc.at, &arc.cc, ink, &mut placed)
-        {
+        let (ink, _) = arc_style(arc.crisp, hot_of(i));
+        if place_cc_label(ui, body, arc.at, &arc.cc, ink, &mut placed) {
             labelled.push(&arc.cc);
         }
-    }
-    paint_home_marker(&painter, ui.ctx(), home, state.host(), proj.body);
-    // QW5d: the tooltip rides last — the crisp readout on top of every lens
-    // primitive, clamped inside the body (the shared sharp-tooltip grammar).
-    if let Some((idx, p)) = hover {
-        viz::paint_tooltip(ui, proj.body, p, &tooltip_lines(&plan, idx));
     }
 }
 

@@ -9,8 +9,8 @@ use ott_core::SocketState;
 use super::hover::{self, hit_test, tooltip_lines, Hit, ARC_HIT_R, DOT_HIT_R};
 use super::{
     arc_plan, bezier_points, bow_controls, bow_controls_fit, centroid, contained, est_tally,
-    jitter, mask, ArcPlan, Projection, ARC_PAD, HOME_LAT, HOME_LON, HOME_PAD, LAT_BOT, LAT_TOP,
-    MARKER_PAD,
+    jitter, label_slot_box, marker_box, mask, pick_label_slot, ArcPlan, Projection, ARC_PAD,
+    HOME_LAT, HOME_LON, HOME_PAD, LABEL_CLEAR, LAT_BOT, LAT_TOP, MARKER_PAD,
 };
 use crate::widgets::global_network::{GlobalNetworkState, LOCAL, UNRESOLVED};
 
@@ -150,6 +150,63 @@ fn fan_out_markers_stay_separated() {
             assert!(d > 8.0, "{} and {} markers only {d:.1}px apart", a.cc, b.cc);
         }
     }
+}
+
+/// QW8a-H2: the dense plate-carrée EU cluster (IE/GB/NL/DE/FR, 46–54°N)
+/// declutters — at the full sheet's geometry every EU cc finds a distinct
+/// slot whose box clears the placed marker boxes and the earlier labels'
+/// [`LABEL_CLEAR`] moat, strictly inside the body. The old four-slot grammar
+/// fused GB/DE into a clump and dropped NL; the six-slot set with the moat
+/// places all five disjointly.
+#[test]
+fn eu_cluster_labels_declutter_over_the_sheet_geometry() {
+    let body = Rect::from_min_size(pos2(0.0, 0.0), vec2(1276.0, 672.0));
+    let p = Projection::new(body);
+    let eu = ["IE", "GB", "NL", "DE", "FR"];
+    let at_of = |cc: &str| {
+        let (lat, lon) = centroid(cc).expect("eu centroid");
+        p.project(lon, lat).expect("eu sits in the crop")
+    };
+    let mut placed: Vec<Rect> = eu.iter().map(|&cc| marker_box(at_of(cc))).collect();
+    let mut labelled: Vec<(&str, Rect)> = Vec::new();
+    for &cc in &eu {
+        let at = at_of(cc);
+        let w = 12.0; // a two-letter micro-caps cc at MICRO_SIZE
+        let slot = pick_label_slot(at, w, body, &placed)
+            .unwrap_or_else(|| panic!("{cc} found no clear slot in the cluster"));
+        let box_r = label_slot_box(at, w, slot);
+        for &(other, prev) in &labelled {
+            assert!(
+                !box_r.intersects(prev),
+                "{cc} label {box_r:?} overlaps the {other} label {prev:?}"
+            );
+        }
+        placed.push(box_r.expand(LABEL_CLEAR));
+        labelled.push((cc, box_r));
+    }
+    assert_eq!(labelled.len(), eu.len(), "all five EU ccs stay labelled");
+}
+
+/// QW8a-H2 regression: the centred above slot no longer self-collides with
+/// the label's own 11px marker box — on an isolated marker the slot order
+/// runs right, left, above, below (the old (0,−9) above box overlapped the
+/// own marker by 0.5px and was dead).
+#[test]
+fn above_slot_clears_the_own_marker_box() {
+    let body = Rect::from_min_size(pos2(0.0, 0.0), vec2(720.0, 400.0));
+    let at = pos2(360.0, 200.0);
+    let w = 12.0;
+    let own = marker_box(at);
+    // Only the own marker placed: the right slot wins first.
+    assert_eq!(pick_label_slot(at, w, body, &[own]), Some(0));
+    // Right/left/below occupied: the centred above slot still clears.
+    let occupied = vec![
+        own,
+        label_slot_box(at, w, 0),
+        label_slot_box(at, w, 1),
+        label_slot_box(at, w, 3),
+    ];
+    assert_eq!(pick_label_slot(at, w, body, &occupied), Some(2));
 }
 
 /// Dim-not-hide on the map: the discord filter keeps 4 crisp arcs and dims

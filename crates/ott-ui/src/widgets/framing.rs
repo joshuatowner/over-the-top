@@ -264,6 +264,34 @@ pub fn paint_tag_rule_at(
     }
 }
 
+/// QW8a-H1: half-height of the tag-rule text band around the rule — the
+/// micro-caps glyphs ride the rule (C2 grammar), so this is the vertical
+/// footprint a floating chrome keep-out must avoid.
+pub const TAG_TEXT_HALF: f32 = 7.0;
+
+/// QW8a-H1: the right-edge limit of a tag rule that must dodge a floating
+/// chrome keep-out — the OFF-state alerts reopen chip owns the top-right
+/// corner while the bar is OFF and the lattice reflows up to y=0 (the
+/// zero-gap identity keeps the reservation at 0), so a top-row panel's
+/// right-aligned stat would print straight under the chip. The limit clamps
+/// the rule's span left of the keep-out with the clear [`TAG_GAP`]; the
+/// identity `rect.max.x` when the keep-out is absent, vertically clear of
+/// the tag band, or left of this rect (the M3 guard then drops the stat
+/// honestly on the starved span).
+pub fn tag_rule_right_limit(rect: Rect, keepout: Option<Rect>) -> f32 {
+    let Some(k) = keepout else {
+        return rect.max.x;
+    };
+    let band = Rect::from_min_max(
+        Pos2::new(rect.min.x, rect.min.y - TAG_TEXT_HALF),
+        Pos2::new(rect.max.x, rect.min.y + TAG_TEXT_HALF),
+    );
+    if !band.intersects(k) || rect.max.x <= k.min.x {
+        return rect.max.x;
+    }
+    (k.min.x - TAG_GAP).max(rect.min.x)
+}
+
 /// Paint the C2 grammar 02 section tag at the top of `rect` — the rect-top
 /// shorthand for [`paint_tag_rule_at`].
 pub fn paint_top_tag_rule(
@@ -273,12 +301,29 @@ pub fn paint_top_tag_rule(
     title: &str,
     stat: &str,
 ) {
+    paint_top_tag_rule_with_keepout(ctx, painter, rect, title, stat, None);
+}
+
+/// [`paint_top_tag_rule`] with a floating-chrome keep-out (QW8a-H1): the
+/// rule's right edge clamps left of `keepout` via [`tag_rule_right_limit`],
+/// so the stat never prints under a corner chip; `None` is the unchanged
+/// shorthand.
+#[allow(clippy::too_many_arguments)]
+pub fn paint_top_tag_rule_with_keepout(
+    ctx: &egui::Context,
+    painter: &egui::Painter,
+    rect: Rect,
+    title: &str,
+    stat: &str,
+    keepout: Option<Rect>,
+) {
+    let x1 = tag_rule_right_limit(rect, keepout);
     paint_tag_rule_at(
         ctx,
         painter,
         rect.min.y.round() + 0.5,
         rect.min.x,
-        rect.max.x,
+        x1,
         title,
         stat,
     );

@@ -226,6 +226,33 @@ fn paint_top_tag_rule_drops_stat_on_narrow_rects() {
     assert_eq!(count_texts(&output), 2, "wide rect must paint title + stat");
 }
 
+/// QW8a-H1: the corner keep-out clamps the tag rule's right edge left of
+/// the floating reopen chip (clear `TAG_GAP`) so the right-aligned stat
+/// never prints under it; a keep-out vertically clear of the tag band, left
+/// of the rect, or absent is the identity. The clamped span keeps the M3
+/// grammar (the stat anchor lands clear of the chip).
+#[test]
+fn tag_rule_right_limit_dodges_the_corner_chip() {
+    // The standard-layout GPU strip at 1440×900 with the bar OFF: its top
+    // row sits at y=25 and the chip floats over the corner at y∈[6,24].
+    let rect = Rect::from_min_size(Pos2::new(1100.0, 25.0), Vec2::new(295.0, 100.0));
+    let chip = Rect::from_min_size(Pos2::new(1310.0, 6.0), Vec2::new(116.0, 18.0));
+    let limit = tag_rule_right_limit(rect, Some(chip));
+    assert_eq!(limit, chip.min.x - TAG_GAP);
+    let geo = tag_rule_layout_at(rect.min.y.round() + 0.5, rect.min.x, limit, 30.0, 100.0);
+    assert!(geo.stat_visible, "the clamped span still fits the stat");
+    assert!(
+        geo.stat.x <= limit,
+        "the stat anchor stays left of the limit"
+    );
+    // Bar ON (band reserved, chip absent) and clear keep-outs: identity.
+    assert_eq!(tag_rule_right_limit(rect, None), rect.max.x);
+    let clear = Rect::from_min_size(Pos2::new(1310.0, 60.0), Vec2::new(116.0, 18.0));
+    assert_eq!(tag_rule_right_limit(rect, Some(clear)), rect.max.x);
+    let left = Rect::from_min_size(Pos2::new(900.0, 6.0), Vec2::new(40.0, 18.0));
+    assert_eq!(tag_rule_right_limit(rect, Some(left)), rect.max.x);
+}
+
 /// V-8: horizontally-adjacent framed siblings suppress only the facing
 /// corner pairs whose edges collide; stacked zones, partial alignments
 /// and lone zones keep their brackets.

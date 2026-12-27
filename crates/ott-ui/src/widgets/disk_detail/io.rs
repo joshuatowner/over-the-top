@@ -45,6 +45,12 @@ const BOTTOM_PAD: f32 = 6.0;
 /// [`CHART_MAX_H`] (the r2's 46px charts keep their proportions).
 const BASE_CHART_H: f32 = 40.0;
 const CHART_MAX_H: f32 = 56.0;
+/// QW3: the band's minimum legible height — header + rule + both in-band
+/// caption rows with the charts compressed to zero. A rect shorter than
+/// this paints nothing at all: a caption spilling past the band bottom
+/// into the pinned footer is worse than no band (the DD5 body split keeps
+/// `>= MIN_BAND_H` for the band whenever the body can afford it).
+pub const MIN_BAND_H: f32 = HEADER_RULE_Y + READ_LEAD + WRITE_GAP + BOTTOM_PAD;
 /// Vertical time-gridline fractions (the r2's ⅓/⅔ ticks).
 const GRID_FRACS: [f32; 2] = [1.0 / 3.0, 2.0 / 3.0];
 /// `NOW` dot radius (the r2 `circle r=2.5`).
@@ -245,9 +251,10 @@ pub fn io_layout(rect: Rect, samples: &[DiskIoSample]) -> IoLayout {
 }
 
 /// Paints the I/O band into `rect`. Pure painter code — the DD5 trigger
-/// owns interactivity; a zero-height rect paints nothing.
+/// owns interactivity; a rect shorter than [`MIN_BAND_H`] paints nothing
+/// (QW3: captions never spill past the band bottom into the footer).
 pub fn paint_io(ui: &mut egui::Ui, rect: Rect, samples: &[DiskIoSample]) {
-    if rect.height() <= 0.0 {
+    if rect.height() < MIN_BAND_H {
         return;
     }
     let layout = io_layout(rect, samples);
@@ -286,7 +293,11 @@ pub fn paint_io(ui: &mut egui::Ui, rect: Rect, samples: &[DiskIoSample]) {
 /// caption never floats between bands (PA5 DD-3).
 fn paint_series(ui: &mut egui::Ui, rect: Rect, series: &IoSeriesLayout, label: &str) {
     let chart = &series.chart;
-    {
+    // QW3: a zero-height chart (band at [`super::io::MIN_BAND_H`]) frames
+    // nothing — gridlines/baselines/`NO ACTIVITY` tag would land on the
+    // caption row, so the row degrades to caption + meta alone.
+    let framed = chart.baseline - chart.top > 0.0;
+    if framed {
         let painter = ui.painter();
         for x in &chart.grid_xs {
             painter.vline(
@@ -304,21 +315,23 @@ fn paint_series(ui: &mut egui::Ui, rect: Rect, series: &IoSeriesLayout, label: &
     if series.flat {
         // PA5 DD-4: the explicit flat-baseline glyph (dim, never a glowing
         // white "live" line) + the dim in-band `NO ACTIVITY` tag.
-        if chart.has_trace() {
+        if framed && chart.has_trace() {
             ui.painter().add(Shape::line(
                 chart.points.clone(),
                 Stroke::new(TRACE_STROKE, theme::INK_DIM),
             ));
         }
-        label_node(ui.ctx(), NO_ACTIVITY_TAG);
-        ui.painter().text(
-            Pos2::new(rect.min.x + 6.0, (chart.top + chart.baseline) / 2.0),
-            Align2::LEFT_CENTER,
-            NO_ACTIVITY_TAG,
-            theme::exo(theme::MICRO_SIZE),
-            theme::INK_DIM,
-        );
-    } else if chart.has_trace() {
+        if framed {
+            label_node(ui.ctx(), NO_ACTIVITY_TAG);
+            ui.painter().text(
+                Pos2::new(rect.min.x + 6.0, (chart.top + chart.baseline) / 2.0),
+                Align2::LEFT_CENTER,
+                NO_ACTIVITY_TAG,
+                theme::exo(theme::MICRO_SIZE),
+                theme::INK_DIM,
+            );
+        }
+    } else if framed && chart.has_trace() {
         // Area fill: one convex trapezoid per trace segment (shared vertical
         // edges, zero overlap) — an exact under-curve fill without relying on
         // convex-polygon tessellation for the non-convex outline.

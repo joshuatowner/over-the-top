@@ -186,17 +186,20 @@ pub fn render(ui: &mut egui::Ui, rect: Rect, view: &DiskDetailView<'_>) -> Optio
         rect.width()
     };
     let rows = partitions::partition_rows(view.disk, view.usage);
-    let part_h = partitions::section_height(rows.len());
+    // QW3: the body split reserves the I/O band's minimum legible height
+    // (the partition section drop-guards inside the remainder), so neither
+    // column's chrome ever spills into the pinned footer below.
+    let (part_h, io_h) = body_split(body.height(), rows.len());
     let analyzed = partitions::paint_partitions(
         ui,
-        Rect::from_min_size(body.min, Vec2::new(left_w, part_h.min(body.height()))),
+        Rect::from_min_size(body.min, Vec2::new(left_w, part_h)),
         view,
     );
     io::paint_io(
         ui,
         Rect::from_min_size(
             Pos2::new(body.min.x, body.min.y + part_h),
-            Vec2::new(left_w, (body.height() - part_h).max(0.0)),
+            Vec2::new(left_w, io_h),
         ),
         view.io,
     );
@@ -218,6 +221,22 @@ pub fn render(ui: &mut egui::Ui, rect: Rect, view: &DiskDetailView<'_>) -> Optio
     }
     paint_footer(ui, rect, view);
     analyzed
+}
+
+/// QW3: the pure body split — the partition-section height and the I/O
+/// band height for a `body_h`-tall body holding `row_count` partition
+/// rows. The I/O band keeps [`io::MIN_BAND_H`] whenever the body can
+/// afford it (the partition section drop-guards inside the remainder via
+/// [`partitions::section_plan`]), and the two never sum past `body_h`, so
+/// the pinned footer below the body stays clear of both.
+pub fn body_split(body_h: f32, row_count: usize) -> (f32, f32) {
+    let part_full = partitions::section_height(row_count);
+    if part_full + io::MIN_BAND_H <= body_h {
+        (part_full, body_h - part_full)
+    } else {
+        let io_h = body_h.min(io::MIN_BAND_H);
+        (body_h - io_h, io_h)
+    }
 }
 
 /// Footer band pinned to the content bottom: per-drive source line +
@@ -277,6 +296,8 @@ pub(crate) fn label_node(ctx: &egui::Context, text: &str) {
 mod analyze_tests;
 #[cfg(test)]
 mod io_tests;
+#[cfg(test)]
+mod layout_tests;
 #[cfg(test)]
 mod ledger_tests;
 #[cfg(test)]

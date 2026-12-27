@@ -149,6 +149,25 @@ fn band_height_is_the_two_chart_natural() {
     assert!(io::min_band_h() > 0.0);
 }
 
+#[test]
+fn min_height_band_keeps_every_caption_inside() {
+    // QW3: at the band minimum the charts compress to zero, yet both
+    // caption rows, the header and the rule all stay inside the rect —
+    // the pinned footer below never collides with the band chrome.
+    for h in [io::MIN_BAND_H, 80.0, 120.0, io::min_band_h(), 240.0] {
+        let rect = egui_rect(0.0, 0.0, 560.0, h);
+        let layout = io::io_layout(rect, &[sample(1.0, 1.0, 1.0)]);
+        assert!(layout.header_cy - 6.0 >= -0.01, "h={h}");
+        assert!(layout.rule_y <= h + 0.01, "h={h}");
+        assert!(layout.read.cap_cy + 6.0 <= h + 0.01, "h={h}");
+        assert!(layout.write.cap_cy + 6.0 <= h + 0.01, "h={h}");
+        assert!(layout.write.chart.baseline <= h + 0.01, "h={h}");
+    }
+    // The minimum is the chrome exactly: two 40px charts at the natural
+    // band, and a legible caption-only band at the minimum.
+    assert!(io::MIN_BAND_H < io::min_band_h());
+}
+
 /// Minimal screen rect for the resolver tests.
 fn egui_rect(x0: f32, y0: f32, x1: f32, y1: f32) -> egui::Rect {
     egui::Rect::from_min_max(egui::pos2(x0, y0), egui::pos2(x1, y1))

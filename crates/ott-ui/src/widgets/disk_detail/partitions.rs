@@ -11,6 +11,12 @@
 //! blank hole). The filter note pins the bottom: `LOOP*/DM*/MD*` are
 //! dropped per the v1 rules (E09 allow-list).
 //!
+//! QW3: under a tight body the section drop-guards through
+//! [`section_plan`] — rows whose rule clears the rect all draw, the
+//! filter note joins only when its slot clears, and a clipped stack
+//! announces itself with the honest `+N MORE PARTITIONS` note. Nothing
+//! ever paints past the section rect into the I/O band or footer.
+//!
 //! FU6 (E14 T1): the section header carries the `ANALYZE USAGE`
 //! trigger — a sharp right-anchored chip scoped to the disk's primary
 //! mount ([`analyze_target`]); its click hands the mount point back to
@@ -50,6 +56,18 @@ const BAR_H: f32 = 8.0;
 const MIN_BARRED_WIDTH: f32 = BAR_X + BAR_W + 40.0;
 /// The r2 filter-disclosure note (E09 allow-list, verbatim).
 const FILTER_NOTE: &str = "NO OTHER PARTITIONS · LOOP*/DM*/MD* FILTERED PER V1 RULES";
+/// QW3: the bottom note slot below the last drawn row rule (footnote
+/// offset + text half-height) — the section's bottom chrome, shared by
+/// the plan resolver and the painter.
+const NOTE_SLOT: f32 = FOOTNOTE_DY + FOOTNOTE_HALF;
+/// Header rule → first row rule lead (the section chrome above the row
+/// stack: rule + lead + row-center inset + row rule offset).
+const ROW_RULE_BASE: f32 = HEADER_RULE_Y + ROWS_LEAD + ROW_CY_LEAD + ROW_RULE_DY;
+/// Degenerate rects below this draw nothing at all (QW3).
+const MIN_SECTION_H: f32 = 40.0;
+/// QW3: the row drop guard's honest note — the ledger `+N MORE ROWS`
+/// grammar scoped to the partition map.
+pub const PARTS_DROPPED: &str = "MORE PARTITIONS — TALLER VIEWPORT";
 /// FU6 trigger chip height (the P0.1 annunciator grammar).
 pub const ANALYZE_CHIP_H: f32 = 18.0;
 /// FU6 trigger chip side padding (the P0.1 grammar).
@@ -130,6 +148,80 @@ pub fn section_height(row_count: usize) -> f32 {
         n => HEADER_RULE_Y + ROWS_LEAD + ROW_CY_LEAD + (n - 1) as f32 * ROW_PITCH + ROW_RULE_DY,
     };
     last_rule + FOOTNOTE_DY + FOOTNOTE_HALF
+}
+
+/// QW3: the partition section's draw plan for one body rect — how many
+/// rows draw, which bottom note draws, and the section's drawn bottom.
+/// Every element the painter draws stays at or above `rect_h`, so the I/O
+/// band below (and the pinned footer) can never collide with the row
+/// stack or its footnotes.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SectionPlan {
+    /// Rows drawn (drop-guarded, `0..=row_count`).
+    pub rows: usize,
+    /// The bottom note: the filter disclosure, the `+N MORE PARTITIONS`
+    /// drop guard, or `None` when its slot does not clear the rect.
+    pub note: Option<String>,
+    /// The lowest painted y (last drawn row rule or note bottom),
+    /// `<= rect_h` for every input the resolver accepts.
+    pub drawn_bottom: f32,
+}
+
+/// QW3: resolves the section's draw plan for a `rect_h`-tall rect holding
+/// `row_count` rows (pure — the painter and the tests share this one math).
+/// Rows whose rule clears the rect all draw; the filter note joins only
+/// when its slot clears too; otherwise the row stack drop-guards with the
+/// honest `+N MORE PARTITIONS` note (the ledger grammar).
+pub fn section_plan(rect_h: f32, row_count: usize) -> SectionPlan {
+    // Degenerate rects draw nothing at all (never spill into the band below).
+    if rect_h < MIN_SECTION_H {
+        return SectionPlan {
+            rows: 0,
+            note: None,
+            drawn_bottom: 0.0,
+        };
+    }
+    if row_count == 0 {
+        let note = (HEADER_RULE_Y + NOTE_SLOT <= rect_h).then(|| FILTER_NOTE.to_owned());
+        return SectionPlan {
+            rows: 0,
+            drawn_bottom: HEADER_RULE_Y + usize::from(note.is_some()) as f32 * NOTE_SLOT,
+            note,
+        };
+    }
+    let last_rule = ROW_RULE_BASE + (row_count as f32 - 1.0) * ROW_PITCH;
+    // Every row's rule clears the rect: draw them all; the filter note
+    // joins iff its slot clears too (space degrades per-field, never
+    // silently clips a row that fits — QW3).
+    if last_rule <= rect_h {
+        let note = (last_rule + NOTE_SLOT <= rect_h).then(|| FILTER_NOTE.to_owned());
+        return SectionPlan {
+            rows: row_count,
+            drawn_bottom: last_rule + usize::from(note.is_some()) as f32 * NOTE_SLOT,
+            note,
+        };
+    }
+    // Drop guard: rows whose rule + note slot clear the rect, then the
+    // honest `+N MORE PARTITIONS` note (the ledger `+N MORE ROWS` grammar).
+    let avail = rect_h - NOTE_SLOT - ROW_RULE_BASE;
+    let vis = if avail < 0.0 {
+        0
+    } else {
+        (avail / ROW_PITCH).floor() as usize + 1
+    };
+    let dropped = row_count - vis;
+    let note = (vis > 0 || rect_h >= HEADER_RULE_Y + NOTE_SLOT)
+        .then(|| format!("+{dropped} {PARTS_DROPPED}"));
+    let rule = if vis > 0 {
+        ROW_RULE_BASE + (vis as f32 - 1.0) * ROW_PITCH
+    } else {
+        HEADER_RULE_Y
+    };
+    SectionPlan {
+        rows: vis,
+        drawn_bottom: rule + usize::from(note.is_some()) as f32 * NOTE_SLOT,
+        note,
+    }
 }
 
 /// Usage-fill width in px for `pct` on a `track_w` track (clamped).
@@ -281,12 +373,14 @@ pub fn paint_partitions(
     }
 
     let painter = ui.painter();
-    // Rows: name · mount, size · fs, usage track + percent.
+    // Rows: name · mount, size · fs, usage track + percent — drop-guarded
+    // by the section plan (QW3: nothing paints past the section rect).
     let rows = partition_rows(view.disk, view.usage);
+    let plan = section_plan(rect.height(), rows.len());
     let rows_top = rect.min.y + HEADER_RULE_Y + ROWS_LEAD;
     let barred = rect.width() >= MIN_BARRED_WIDTH;
     let mut last_rule_y = rect.min.y + HEADER_RULE_Y;
-    for (i, row) in rows.iter().enumerate() {
+    for (i, row) in rows.iter().take(plan.rows).enumerate() {
         let cy = rows_top + ROW_CY_LEAD + i as f32 * ROW_PITCH;
         paint_row(ui, rect, row, cy, barred);
         last_rule_y = cy + ROW_RULE_DY;
@@ -297,15 +391,18 @@ pub fn paint_partitions(
         );
     }
 
-    // Filter-disclosure footnote (the r2's honest allow-list note).
-    label_node(ui.ctx(), FILTER_NOTE);
-    painter.text(
-        Pos2::new(left, last_rule_y + FOOTNOTE_DY),
-        Align2::LEFT_CENTER,
-        FILTER_NOTE,
-        theme::exo(theme::TAG_SIZE),
-        theme::INK_DIM,
-    );
+    // Bottom note slot: the filter disclosure or the `+N MORE PARTITIONS`
+    // drop guard (the plan picks one; `None` = its slot does not clear).
+    if let Some(note) = &plan.note {
+        label_node(ui.ctx(), note);
+        painter.text(
+            Pos2::new(left, last_rule_y + FOOTNOTE_DY),
+            Align2::LEFT_CENTER,
+            note,
+            theme::exo(theme::TAG_SIZE),
+            theme::INK_DIM,
+        );
+    }
     analyzed
 }
 

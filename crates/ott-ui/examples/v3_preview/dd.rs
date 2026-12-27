@@ -28,8 +28,9 @@ pub fn paint_disk_detail(ui: &mut egui::Ui, name: &str) {
 
 /// DF1 target: the **real** host — the first disk of the live sysfs
 /// inventory through the real `SysinfoProvider` (live `/proc/self/mounts`
-/// usage join + the default `NoSmartBackend` degrade). No mocks: this is
-/// the blank-partition regression shot.
+/// usage join + the SA1 UDisks2 SMART backend on Linux + `udisks`, the
+/// honest `NoSmartBackend` degrade elsewhere). No mocks: this is the
+/// blank-partition regression shot.
 pub fn paint_disk_detail_live(ui: &mut egui::Ui) {
     let mut provider = ott_core::SysinfoProvider::new();
     let Some(disk) = provider.sample_disk_inventory().into_iter().next() else {

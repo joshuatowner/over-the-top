@@ -53,6 +53,55 @@ fn land_mask_marks_continents_and_oceans() {
     assert!(dots > 1200 && dots < 1800, "land dots = {dots}");
 }
 
+/// QW5a alignment contract: every named city projects inside the lens body
+/// and its containing 3° mask cell is land — an endpoint ring can never float
+/// in a mask gap (the screenshots' ocean-dot misalignment).
+#[test]
+fn known_cities_land_on_the_mask_inside_the_lens() {
+    let p = proj();
+    let cities = [
+        ("New York", 40.7, -74.0),
+        ("London", 51.5, -0.1),
+        ("Tokyo", 35.7, 139.7),
+        ("Sydney", -33.9, 151.2),
+        ("San Francisco", 37.8, -122.4),
+        ("São Paulo", -23.5, -46.6),
+    ];
+    for (name, lat, lon) in cities {
+        let at = p
+            .project(lon, lat)
+            .unwrap_or_else(|| panic!("{name} sits in the crop"));
+        assert!(
+            p.body.contains(at),
+            "{name} projects inside the lens body, got {at}"
+        );
+        let col = ((lon + 180.0) / 3.0) as usize;
+        let row = ((90.0 - lat) / 3.0) as usize;
+        assert!(
+            mask::is_land(col, row),
+            "{name} ({lat}°, {lon}°) falls on ocean cell ({row}, {col})"
+        );
+    }
+}
+
+/// The marker contract behind the arc plan: every centroid the table can
+/// resolve sits on a land cell, so no resolvable country degrades to an
+/// ocean dot on either lens (pop-out sheet or the embedded mini widget).
+#[test]
+fn centroid_markers_sit_on_land_cells() {
+    for cc in [
+        "US", "CA", "BR", "GB", "FR", "DE", "NL", "IE", "SG", "JP", "KR", "CN", "IN", "AU",
+    ] {
+        let (lat, lon) = centroid(cc).expect("table entry");
+        let col = ((lon + 180.0) / 3.0) as usize;
+        let row = ((90.0 - lat) / 3.0) as usize;
+        assert!(
+            mask::is_land(col, row),
+            "{cc} centroid ({lat}°, {lon}°) is an ocean cell ({row}, {col})"
+        );
+    }
+}
+
 /// The tally counts ESTABLISHED rows only (the r2 `US 3` not `US 4`),
 /// count-desc first-appearance, LOCAL then unresolved last.
 #[test]

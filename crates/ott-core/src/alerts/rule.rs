@@ -15,9 +15,11 @@
 
 use serde::{Deserialize, Serialize};
 
-/// A monitored metric (E19 §4 catalog — v1 + the SA3 Group A additions:
-/// [`Metric::DiskBusyPct`] / [`Metric::NetUtilPct`], both riding
-/// already-collected telemetry).
+/// A monitored metric (E19 §4 catalog — v1 + the SA3 Group A additions
+/// ([`Metric::DiskBusyPct`] / [`Metric::NetUtilPct`], riding
+/// already-collected telemetry) + the SA4 Group B additions (the cheap
+/// zero-shell procfs/sysinfo collectors: iowait, load per core, PSI,
+/// inodes, net errors+drops, Z/D process counts)).
 ///
 /// Every metric already has a collector in ott-core / the v2 snapshot;
 /// adding one is a single enum variant + one collector mapping. Boolean
@@ -55,6 +57,45 @@ pub enum Metric {
     PingLatencyMs,
     /// Battery state of charge, 0–100 %. Dormant on desktops (E06 parity).
     BatterySocPct,
+    /// CPU iowait, 0–100 % — the `/proc/stat` aggregate line's delta
+    /// ticks (SA4 Group B). Dormant off-Linux.
+    CpuIowaitPct,
+    /// 1-minute load average per logical core (SA4 Group B — the
+    /// normalized `load_per_core`, so one threshold works on every
+    /// machine). Dimensionless; `None`-prone where the platform reports
+    /// no load average (Windows).
+    LoadPerCore,
+    /// CPU pressure stall, 0–100 % — the kernel PSI `some avg10` of
+    /// `/proc/pressure/cpu` (SA4 Group B). Dormant without PSI
+    /// (kernel < 4.20 / no `CONFIG_PSI`) or off-Linux.
+    CpuPressurePct,
+    /// Memory pressure stall, 0–100 % — PSI `some avg10` of
+    /// `/proc/pressure/memory` (SA4 Group B). Same dormancy as
+    /// [`Metric::CpuPressurePct`].
+    MemPressurePct,
+    /// I/O pressure stall, 0–100 % — PSI `some avg10` of
+    /// `/proc/pressure/io` (SA4 Group B). Same dormancy as
+    /// [`Metric::CpuPressurePct`].
+    IoPressurePct,
+    /// Mounted-filesystem inode usage, 0–100 % (`scope = "disk"`, per
+    /// mount — SA4 Group B, from the same statvfs as
+    /// [`Metric::DiskUsedPct`]). Dormant when the filesystem reports no
+    /// inodes or the sample fails.
+    DiskInodesPct,
+    /// Network errors + drops per second, summed across interfaces
+    /// (SA4 Group B — the `/proc/net/dev` rate; Glances alerts on
+    /// errors only, OTT adds drops). Dormant off-Linux / before the
+    /// first valid window.
+    NetErrRate,
+    /// Zombie (`Z`) process count (SA4 Group B — Glances'
+    /// `status_critical=Z,D` prior art). Dormant before the first
+    /// process walk or off-Linux.
+    ZombieProcCount,
+    /// Uninterruptible-sleep (`D`) process count (SA4 Group B — the
+    /// IO-stall prior art; sysinfo maps Linux `D` to
+    /// `ProcessStatus::UninterruptibleDiskSleep`). Same dormancy as
+    /// [`Metric::ZombieProcCount`].
+    DStateProcCount,
 }
 
 impl Metric {
@@ -80,6 +121,15 @@ impl Metric {
             Metric::PingUp => "Ping connectivity",
             Metric::PingLatencyMs => "Ping latency",
             Metric::BatterySocPct => "Battery charge",
+            Metric::CpuIowaitPct => "CPU iowait",
+            Metric::LoadPerCore => "Load per core",
+            Metric::CpuPressurePct => "CPU pressure",
+            Metric::MemPressurePct => "Memory pressure",
+            Metric::IoPressurePct => "I/O pressure",
+            Metric::DiskInodesPct => "Disk inodes",
+            Metric::NetErrRate => "Network errors",
+            Metric::ZombieProcCount => "Zombie processes",
+            Metric::DStateProcCount => "D-state processes",
         }
     }
 
@@ -95,9 +145,18 @@ impl Metric {
             | Metric::DiskUsedPct
             | Metric::DiskBusyPct
             | Metric::NetUtilPct
-            | Metric::BatterySocPct => "%",
+            | Metric::BatterySocPct
+            | Metric::CpuIowaitPct
+            | Metric::CpuPressurePct
+            | Metric::MemPressurePct
+            | Metric::IoPressurePct
+            | Metric::DiskInodesPct => "%",
             Metric::PingLatencyMs => "ms",
-            Metric::PingUp => "",
+            Metric::NetErrRate => "/s",
+            Metric::PingUp
+            | Metric::LoadPerCore
+            | Metric::ZombieProcCount
+            | Metric::DStateProcCount => "",
         }
     }
 }

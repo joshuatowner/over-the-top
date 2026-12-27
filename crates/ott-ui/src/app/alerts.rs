@@ -10,8 +10,9 @@ use std::time::{Duration, Instant, SystemTime};
 
 use eframe::egui;
 
+use super::alerts_pills::{fmt_pill_value, pill_subject, ping_latency_value};
 use super::OverTheTopApp;
-use crate::widgets::net_status::{BadgeOutcome, BadgeState};
+use crate::widgets::net_status::BadgeOutcome;
 use crate::{layout, widgets::alerts_bar};
 use ott_core::alerts::{
     ActiveAlert, AlertEngine, AlertEvent, Metric, MetricSnapshot, MetricValue, Scope, Severity,
@@ -173,6 +174,9 @@ impl OverTheTopApp {
                     MetricValue::F(f64::from(b.soc_pct))
                 }),
         );
+        // SA4 Group B: the cheap global host metrics + the process-state
+        // counts (helper — keeps this builder inside the line lint).
+        self.set_group_b_metrics(&mut out);
         out
     }
 
@@ -430,53 +434,5 @@ impl OverTheTopApp {
                 self.alerts_drawer_open = !self.alerts_drawer_open;
             }
         }
-    }
-}
-
-/// AL4: the pill subject (E19 §12): the scope key uppercased (`sdb2` →
-/// `SDB2`), else the metric's compact short name (`CPU_TEMP`, `PING`).
-pub(super) fn pill_subject(scope: Option<&str>, metric: Metric) -> String {
-    if let Some(scope) = scope {
-        return scope.to_uppercase();
-    }
-    match metric {
-        Metric::CpuUsagePct => "CPU_USAGE",
-        Metric::CpuTempC => "CPU_TEMP",
-        Metric::GpuUsagePct => "GPU_USAGE",
-        Metric::GpuTempC => "GPU_TEMP",
-        Metric::RamUsedPct => "RAM_USED",
-        Metric::SwapUsedPct => "SWAP_USED",
-        Metric::DiskUsedPct => "DISK_USED",
-        Metric::DiskBusyPct => "DISK_BUSY",
-        Metric::NetUtilPct => "NET_UTIL",
-        Metric::PingUp => "PING",
-        Metric::PingLatencyMs => "PING_LATENCY",
-        Metric::BatterySocPct => "BATTERY_SOC",
-    }
-    .to_string()
-}
-
-/// SA3: the ping-latency row — the badge's carried measurement only on a
-/// measured `Ok`; pending, measured error, and capability-unavailable all
-/// read Unavailable (dormant — never a fabricated latency).
-fn ping_latency_value(ping: &BadgeState) -> MetricValue {
-    match ping.outcome() {
-        BadgeOutcome::Ok => ping
-            .latency_ms()
-            .map_or(MetricValue::Unavailable, MetricValue::F),
-        BadgeOutcome::Pending | BadgeOutcome::Err | BadgeOutcome::Unavailable => {
-            MetricValue::Unavailable
-        }
-    }
-}
-
-/// AL4: the pill readout grammar — integer-trimmed (`91.0` → `91`) and
-/// one decimal for fractions (`93.9000015258789` — an f32 widening — →
-/// `93.9`): the 12px pill is a glance surface, not a precision instrument.
-pub(super) fn fmt_pill_value(value: f64) -> String {
-    if value == value.trunc() && value.is_finite() {
-        format!("{}", value as i64)
-    } else {
-        format!("{value:.1}")
     }
 }

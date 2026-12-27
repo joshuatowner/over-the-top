@@ -7,7 +7,7 @@
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use super::alerts::{fmt_pill_value, pill_subject};
+use super::alerts_pills::{fmt_pill_value, pill_subject};
 use super::*;
 use ott_core::alerts::{AlertEngine, Metric, MetricSnapshot, MetricValue};
 
@@ -102,7 +102,8 @@ fn layout_options_consume_the_bar_gate() {
 /// The zeroed snapshot degrades every rule's metric: CPU usage is the
 /// only reading that exists (0.0 → 0 %), everything else is Unavailable
 /// or carries no scoped rows — the SA3 Group A rows included (no network
-/// sample, no I/O samples, no probe result yet).
+/// sample, no I/O samples, no probe result yet) and the SA4 Group B rows
+/// (the host-metrics bundle starts dormant; no process walk yet).
 #[test]
 fn build_metric_snapshot_degrades_the_zeroed_snapshot() {
     let app = app_with(ott_core::Config::default());
@@ -148,11 +149,32 @@ fn build_metric_snapshot_degrades_the_zeroed_snapshot() {
         mapped.get(Metric::PingLatencyMs, Some("8.8.8.8")),
         Some(&MetricValue::Unavailable)
     );
+    // SA4: the Group B rows degrade the same way before any data lands —
+    // the host-metrics bundle is dormant (no tick yet), no process walk
+    // has run, and no partition carries an inode row.
+    for metric in [
+        Metric::CpuIowaitPct,
+        Metric::LoadPerCore,
+        Metric::CpuPressurePct,
+        Metric::MemPressurePct,
+        Metric::IoPressurePct,
+        Metric::NetErrRate,
+        Metric::ZombieProcCount,
+        Metric::DStateProcCount,
+    ] {
+        assert_eq!(
+            mapped.get(metric, None),
+            Some(&MetricValue::Unavailable),
+            "{metric:?} must stay dormant before its first window"
+        );
+    }
+    assert!(mapped.scopes_for(Metric::DiskInodesPct).next().is_none());
 }
 
 /// A live-ish snapshot maps the real values: RAM/swap percents, the temp
-/// sensor, one scoped disk row per partition label, and the ping badge
-/// (empty ⇒ Unavailable, never a false "up") under the configured target.
+/// sensor, one scoped disk row per partition label, the SA4 inode row +
+/// Z/D counts, and the ping badge (empty ⇒ Unavailable, never a false
+/// "up") under the configured target.
 #[test]
 fn build_metric_snapshot_maps_live_telemetry() {
     let mut app = app_with(ott_core::Config::default());
@@ -170,7 +192,13 @@ fn build_metric_snapshot_maps_live_telemetry() {
         capacity: 1000,
         usage: 939,
         usage_percent: 93.9,
+        inodes_pct: Some(75.0),
     }];
+    // SA4: the cached process-walk counts (the provider's Z/D sample).
+    app.proc_status = Some(ott_core::ProcStatusCounts {
+        zombie: 2,
+        d_state: 1,
+    });
     let mapped = app.build_metric_snapshot(&live);
     assert_eq!(
         mapped.get(Metric::RamUsedPct, None),
@@ -195,6 +223,20 @@ fn build_metric_snapshot_maps_live_telemetry() {
     assert_eq!(
         mapped.get(Metric::PingUp, Some("8.8.8.8")),
         Some(&MetricValue::Unavailable)
+    );
+    // SA4: the inode row rides the partition's scope key; the Z/D counts
+    // map as plain numeric rows.
+    assert_eq!(
+        mapped.get(Metric::DiskInodesPct, Some("sdb2")),
+        Some(&MetricValue::F(75.0))
+    );
+    assert_eq!(
+        mapped.get(Metric::ZombieProcCount, None),
+        Some(&MetricValue::F(2.0))
+    );
+    assert_eq!(
+        mapped.get(Metric::DStateProcCount, None),
+        Some(&MetricValue::F(1.0))
     );
 }
 
@@ -432,6 +474,9 @@ fn pill_grammar_helpers() {
     assert_eq!(pill_subject(Some("sdb2"), Metric::DiskUsedPct), "SDB2");
     assert_eq!(pill_subject(None, Metric::CpuTempC), "CPU_TEMP");
     assert_eq!(pill_subject(None, Metric::PingUp), "PING");
+    // SA4 Group B: the host-metrics subjects.
+    assert_eq!(pill_subject(None, Metric::CpuIowaitPct), "CPU_IOWAIT");
+    assert_eq!(pill_subject(None, Metric::DStateProcCount), "D_STATE_PROCS");
     assert_eq!(fmt_pill_value(91.0), "91");
     assert_eq!(fmt_pill_value(93.9), "93.9");
     assert_eq!(fmt_pill_value(0.0), "0");

@@ -13,8 +13,10 @@ pub mod disk_smart;
 pub mod file_usage;
 pub mod geoip;
 pub mod gpu;
+pub mod host_stats;
 pub mod mock_provider;
 pub mod net_diag;
+pub mod net_err;
 pub mod net_ports;
 pub mod net_sockets;
 pub mod net_wifi;
@@ -49,7 +51,7 @@ pub use config::{
     DEFAULT_PING_TARGET, DEFAULT_POLL_INTERVAL_MS, DEFAULT_PROCESS_POLL_INTERVAL_MS,
     DEFAULT_WEB_INTERVAL_MS, DEFAULT_WEB_TARGET, MIN_POLL_INTERVAL_MS,
 };
-pub use disk::{build_partitions, PartitionInfo, RawPartition};
+pub use disk::{build_partitions, InodeCounts, PartitionInfo, RawPartition};
 pub use disk_deep::{
     mock_partition_usage, Bus, DiskClass, DiskInventoryProvider, DiskPartition, MockDiskInventory,
     PartitionUsage, PhysicalDisk, SysfsDiskInventory,
@@ -77,6 +79,9 @@ pub use geoip::{
     MmdbGeoDb, MockGeoDb, DB_FILE_NAME, DB_IP_ATTRIBUTION, GEO_CACHE_CAP,
 };
 pub use gpu::{GpuSnapshot, NvmlGpuProvider};
+// SA4: the cheap global host-metrics bundle (iowait / load / PSI / net
+// errors+drops) behind one 1 Hz feed.
+pub use host_stats::{HostStats, PsiResource, PsiSample};
 pub use mock_provider::{mock_disk_partitions, mock_process_rows, MockTelemetryProvider};
 pub use net_diag::{
     build_dns_query, is_stub_resolver, live_default_route_v4, live_default_route_v6,
@@ -102,7 +107,8 @@ pub use probes::{
     SurgePingProbe, UnavailablePingProbe, WebResult,
 };
 pub use process::{
-    normalize_process_cpu, reduce_by_name, sort_groups, ProcessGroup, ProcessInstance, ProcessSort,
+    normalize_process_cpu, reduce_by_name, sort_groups, ProcStatusCounts, ProcessGroup,
+    ProcessInstance, ProcessSort,
 };
 pub use sysinfo_provider::SysinfoProvider;
 pub use sysinfo_snapshot::{DiskSummary, SystemInfoSnapshot};
@@ -130,6 +136,15 @@ pub trait TelemetryProvider: Send {
     /// refreshes. Default: no process telemetry.
     fn sample_processes(&mut self) -> Vec<ProcessGroup> {
         Vec::new()
+    }
+
+    /// SA4: zombie (Z) + uninterruptible-sleep (D) process counts from
+    /// the provider's last process-table walk (cached between the 3 s
+    /// refreshes; a plain cache read — no walk, no I/O). Default: `None`
+    /// — providers without the walk keep the `ZombieProcCount` /
+    /// `DStateProcCount` rules dormant.
+    fn sample_proc_status(&mut self) -> Option<ProcStatusCounts> {
+        None
     }
 
     /// T26: network throughput sample (up/down bytes-per-second on the
@@ -247,6 +262,10 @@ impl TelemetryProvider for SysinfoProvider {
 
     fn sample_processes(&mut self) -> Vec<ProcessGroup> {
         SysinfoProvider::sample_processes(self)
+    }
+
+    fn sample_proc_status(&mut self) -> Option<ProcStatusCounts> {
+        SysinfoProvider::sample_proc_status(self)
     }
 
     fn sample_network(&mut self) -> Option<NetworkSnapshot> {

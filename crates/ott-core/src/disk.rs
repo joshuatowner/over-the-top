@@ -1,6 +1,17 @@
 //! Disk partition telemetry: the v1 `PartitionInfo` port plus the v1
 //! `diskRows.tsx` filter/sort pipeline over raw mounted-filesystem rows.
 
+/// SA4: filesystem inode counts from one `statvfs` (`f_files` total /
+/// `f_ffree` free) — the same syscall that feeds [`RawPartition::free`],
+/// so inode telemetry costs zero extra syscalls.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct InodeCounts {
+    /// Total inodes the filesystem tracks (`f_files`).
+    pub total: u64,
+    /// Free inodes (`f_ffree`).
+    pub free: u64,
+}
+
 /// A raw mounted-filesystem row before v1 filtering: what a provider
 /// (sysinfo `Disk` or the mock table) hands to [`build_partitions`].
 #[derive(Debug, Clone, PartialEq)]
@@ -17,6 +28,11 @@ pub struct RawPartition {
     /// what `df` subtracts for its `Used` column; `None` when unreadable,
     /// in which case [`build_partitions`] falls back to `available`.
     pub free: Option<u64>,
+    /// SA4: inode counts from the same statvfs sample; `None` when the
+    /// sample failed or the filesystem reports no inodes (`f_files == 0`,
+    /// e.g. pseudo-FS) — [`PartitionInfo::inodes_pct`] then stays `None`
+    /// and its alert rule stays dormant.
+    pub inodes: Option<InodeCounts>,
 }
 
 /// One display-ready partition row (v1 `src/ts/data/disk.ts` `PartitionInfo`).
@@ -33,6 +49,11 @@ pub struct PartitionInfo {
     pub usage: u64,
     /// Used percent 0..=100 (v1 `usagePercent`).
     pub usage_percent: f32,
+    /// SA4: inode usage percent 0..=100 — `100 · (total − free) / total`
+    /// over the statvfs [`InodeCounts`]; `None` when the filesystem
+    /// reports no inodes or the sample failed (the `DiskInodesPct`
+    /// alert row stays dormant).
+    pub inodes_pct: Option<f32>,
 }
 
 /// Port of the v1 `diskRows.tsx` / `diskDisplay.tsx` pipeline: drop rows with
@@ -53,12 +74,24 @@ pub fn build_partitions(raw: Vec<RawPartition>) -> Vec<PartitionInfo> {
             } else {
                 0.0
             };
+            // SA4: inode usage % from the same statvfs sample — a
+            // zero-inode filesystem (f_files == 0) or a missing sample
+            // stays None (the alert row stays dormant, never a false 0).
+            let inodes_pct = r.inodes.and_then(|i| {
+                if i.total > 0 {
+                    let used = i.total.saturating_sub(i.free);
+                    Some((used as f32 / i.total as f32) * 100.0)
+                } else {
+                    None
+                }
+            });
             PartitionInfo {
                 label: r.name.strip_prefix("/dev/").unwrap_or(&r.name).to_owned(),
                 fs_type: r.fs_type,
                 capacity: r.capacity,
                 usage,
                 usage_percent,
+                inodes_pct,
             }
         })
         .filter(|p| !p.fs_type.is_empty() || p.usage > 0)
@@ -80,6 +113,7 @@ mod tests {
             capacity,
             available,
             free: None,
+            inodes: None,
         }
     }
 
@@ -93,6 +127,20 @@ mod tests {
     ) -> RawPartition {
         RawPartition {
             free: Some(free),
+            ..raw(name, fs_type, capacity, available)
+        }
+    }
+
+    /// SA4: same as [`raw`] but with statvfs inode counts.
+    fn raw_with_inodes(
+        name: &str,
+        fs_type: &str,
+        capacity: u64,
+        available: u64,
+        inodes: InodeCounts,
+    ) -> RawPartition {
+        RawPartition {
+            inodes: Some(inodes),
             ..raw(name, fs_type, capacity, available)
         }
     }
@@ -161,5 +209,48 @@ mod tests {
         assert_eq!(rows[0].usage, 500, "capacity - free, reserved excluded");
         // v1: 100 · 500 / (500 + 400) ≈ 55.56, not 500/1000 = 50.
         assert!((rows[0].usage_percent - 55.5556).abs() < 1e-3);
+    }
+
+    /// SA4: inode usage % = 100 · (total − free) / total over the statvfs
+    /// counts; a filesystem reporting zero inodes (or no sample) stays
+    /// `None` — the `DiskInodesPct` alert row stays dormant, never a
+    /// false 0 %.
+    #[test]
+    fn inode_percent_computes_and_degrades() {
+        let rows = build_partitions(vec![
+            raw_with_inodes(
+                "/dev/a",
+                "ext4",
+                1000,
+                500,
+                InodeCounts {
+                    total: 1000,
+                    free: 750,
+                },
+            ),
+            raw_with_inodes(
+                "/dev/b",
+                "ext4",
+                1000,
+                500,
+                InodeCounts { total: 0, free: 0 },
+            ),
+            raw("/dev/c", "ext4", 1000, 500),
+        ]);
+        assert!((rows[0].inodes_pct.unwrap() - 25.0).abs() < 1e-4);
+        assert_eq!(rows[1].inodes_pct, None, "zero-inode fs stays dormant");
+        assert_eq!(rows[2].inodes_pct, None, "missing sample stays dormant");
+        // A fully-exhausted inode table reads 100, not a divide-by-zero.
+        let full = build_partitions(vec![raw_with_inodes(
+            "/dev/full",
+            "ext4",
+            1000,
+            500,
+            InodeCounts {
+                total: 512,
+                free: 0,
+            },
+        )]);
+        assert!((full[0].inodes_pct.unwrap() - 100.0).abs() < 1e-4);
     }
 }

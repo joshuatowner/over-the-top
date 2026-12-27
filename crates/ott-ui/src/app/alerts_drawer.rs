@@ -9,7 +9,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use eframe::egui::{self, Pos2, Rect};
 
-use super::alerts::{fmt_pill_value, pill_subject};
+use super::alerts_pills::{fmt_pill_value, pill_subject};
 use super::OverTheTopApp;
 use crate::{layout, widgets::alerts_drawer};
 use alerts_drawer::{ActiveKind, ActiveRow, DrawerHit, HistoryGlyph, HistoryRow, RuleRow};

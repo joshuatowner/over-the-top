@@ -5,7 +5,8 @@
 use std::time::{Duration, Instant};
 
 use super::testutil::{
-    at, base, engine_with, summarize, DEBOUNCED_RULE, DISK_BUSY_RULE, INSTANT_RULE, NET_UTIL_RULE,
+    at, base, engine_with, summarize, DEBOUNCED_RULE, DISK_BUSY_RULE, INSTANT_RULE, IOWAIT_RULE,
+    NET_UTIL_RULE, ZOMBIE_RULE,
 };
 use super::{AlertEngine, AlertEvent, Metric, MetricSnapshot, MetricValue};
 
@@ -243,6 +244,54 @@ fn disk_busy_instantiates_one_instance_per_device() {
     assert_eq!(
         summarize(&engine.tick(&gone, at(t0, 5))),
         ["resolved:busy:sda"]
+    );
+}
+
+/// SA4 Group B: the procfs iowait metric evaluates like any numeric row
+/// — a hot window fires instantly, and `Unavailable` (off-Linux, or no
+/// valid delta window yet) keeps the rule dormant / resolves a firing one.
+#[test]
+fn iowait_fires_and_degrades_without_a_window() {
+    let mut engine = engine_with(IOWAIT_RULE);
+    let t0 = base();
+    let mut snap = MetricSnapshot::new();
+    snap.set(Metric::CpuIowaitPct, MetricValue::F(45.0));
+    assert_eq!(
+        summarize(&engine.tick(&snap, at(t0, 0))),
+        ["fired:iowait:global"]
+    );
+    snap.set(Metric::CpuIowaitPct, MetricValue::F(2.0));
+    assert_eq!(
+        summarize(&engine.tick(&snap, at(t0, 5))),
+        ["resolved:iowait:global"]
+    );
+    // A dormant reading (no `/proc/stat` window yet) never fires.
+    snap.set(Metric::CpuIowaitPct, MetricValue::Unavailable);
+    assert!(engine.tick(&snap, at(t0, 10)).is_empty());
+}
+
+/// SA4 Group B: the zombie-count metric is a plain numeric row — the
+/// count fires at/above the threshold and stays dormant on `Unavailable`
+/// (no process walk yet, or off-Linux).
+#[test]
+fn zombie_count_fires_at_threshold_and_degrades() {
+    let mut engine = engine_with(ZOMBIE_RULE);
+    let t0 = base();
+    let mut snap = MetricSnapshot::new();
+    snap.set(Metric::ZombieProcCount, MetricValue::F(4.0));
+    assert!(
+        engine.tick(&snap, at(t0, 0)).is_empty(),
+        "below the threshold stays dormant"
+    );
+    snap.set(Metric::ZombieProcCount, MetricValue::F(5.0));
+    assert_eq!(
+        summarize(&engine.tick(&snap, at(t0, 5))),
+        ["fired:zombies:global"]
+    );
+    snap.set(Metric::ZombieProcCount, MetricValue::Unavailable);
+    assert_eq!(
+        summarize(&engine.tick(&snap, at(t0, 10))),
+        ["resolved:zombies:global"]
     );
 }
 

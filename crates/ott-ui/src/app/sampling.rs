@@ -42,11 +42,33 @@ impl OverTheTopApp {
         self.poll_geoip_download();
         self.refresh_memory_if_due(&snapshot);
         self.sample_disk_io();
+        // SA4: the cheap host metrics feed before the engine tick — the
+        // Group B rows read this frame's window.
+        self.sample_host_stats();
         // AL4: one engine tick per frame (after the probes tick, so the
         // ping badge is fresh) — the bar + drawer read the engine's live
         // state.
         self.tick_alerts(&snapshot);
         snapshot
+    }
+
+    /// SA4: feed the cheap global host metrics (iowait %, load/core, PSI,
+    /// net err/drop rate) at ~1 Hz — the same app-owned procfs discipline
+    /// as [`sample_disk_io`] (world-readable reads on the UI thread, no
+    /// provider lock). Live mode only: headless/`--demo` runs keep the
+    /// bundle dormant so the byte-pinned snapshot suite stays
+    /// deterministic (every Group B row reads `Unavailable` there).
+    fn sample_host_stats(&mut self) {
+        if self.poller.is_none() {
+            return;
+        }
+        if !self
+            .host_stats_cadence
+            .due(self.started.elapsed().as_millis() as u64)
+        {
+            return;
+        }
+        self.host_stats.tick(std::time::Instant::now());
     }
 
     /// DD5: feed the 60 s I/O ring at ~1 Hz — the DD2 ring's design
@@ -134,6 +156,10 @@ impl OverTheTopApp {
         {
             if let Ok(mut provider) = self.provider.try_lock() {
                 self.disk_partitions = provider.sample_disks();
+                // SA4: the Z/D counts ride the same calm cadence — a
+                // plain cache read of the provider's last process walk
+                // (no walk, no I/O; never blocks).
+                self.proc_status = provider.sample_proc_status();
             }
         }
         // T34: GPU/VRAM at v1's calm 4s cadence (same never-block contract).
@@ -210,6 +236,9 @@ impl OverTheTopApp {
             let mut provider = self.provider.lock().unwrap_or_else(|e| e.into_inner());
             let snapshot = provider.sample();
             self.process_groups = provider.sample_processes();
+            // SA4: the Z/D counts from the walk that just ran (a plain
+            // cache read; `None` on providers without the walk).
+            self.proc_status = provider.sample_proc_status();
             if let Some(net) = provider.sample_network() {
                 self.network.push(&net, self.anim_now_ms());
             }

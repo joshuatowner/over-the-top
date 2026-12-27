@@ -90,6 +90,31 @@ severity = "warn"
 scope = "disk"
 "#;
 
+/// SA4: an iowait fixture (`cpu_iowait_pct >= 30`, no debounce, global)
+/// — the Group B procfs-stat rule shape (Glances cpu iowait ladder).
+pub const IOWAIT_RULE: &str = r#"[[rule]]
+id = "iowait"
+metric = "cpu_iowait_pct"
+op = ">="
+threshold = 30.0
+for_seconds = 0.0
+cooldown_seconds = 300.0
+severity = "warn"
+"#;
+
+/// SA4: a zombie-count fixture (`zombie_proc_count >= 5`, no debounce,
+/// global) — the Group B process-state rule shape (Glances
+/// `status_critical=Z,D`).
+pub const ZOMBIE_RULE: &str = r#"[[rule]]
+id = "zombies"
+metric = "zombie_proc_count"
+op = ">="
+threshold = 5.0
+for_seconds = 0.0
+cooldown_seconds = 300.0
+severity = "warn"
+"#;
+
 /// The timeline root — stamp every synthetic `now` off this base so the
 /// engine's monotonic math stays deterministic.
 pub fn base() -> Instant {

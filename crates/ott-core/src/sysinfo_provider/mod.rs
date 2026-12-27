@@ -6,8 +6,6 @@
 //! platforms it is reported as [`TempReading::Unavailable`].
 
 use std::ffi::OsStr;
-#[cfg(target_os = "linux")]
-use std::fs;
 use std::time::{Duration, Instant};
 
 use sysinfo::{
@@ -16,8 +14,15 @@ use sysinfo::{
 };
 
 mod hwmon;
+/// SA4 line-budget split: the `/proc/meminfo` detail fill.
+mod meminfo;
 /// GN6: the socket-table sampler (the `sample_socket_table` inherent impl).
 mod socket_table;
+/// T38/SA4: the per-mount statvfs sample (free bytes + inode counts).
+/// Linux-only — the call site in [`sample_disks`](Self::sample_disks)
+/// degrades to `None` elsewhere.
+#[cfg(target_os = "linux")]
+mod statvfs;
 
 use crate::config::Config;
 use crate::disk::{build_partitions, PartitionInfo, RawPartition};
@@ -26,7 +31,9 @@ use crate::gpu::{GpuSnapshot, GpuSource};
 use crate::network::{
     oper_state_label, resolve_default_interface, NetworkRateTracker, NetworkSnapshot,
 };
-use crate::process::{normalize_process_cpu, reduce_by_name, ProcessGroup, ProcessInstance};
+use crate::process::{
+    normalize_process_cpu, reduce_by_name, ProcStatusCounts, ProcessGroup, ProcessInstance,
+};
 use crate::sysinfo_provider::hwmon::read_cpu_temp;
 // S2: the rated-max-freq reader is shared with the `sysinfo_snapshot` module.
 pub(crate) use crate::sysinfo_provider::hwmon::read_rated_max_freq_khz;
@@ -79,6 +86,10 @@ pub struct SysinfoProvider {
     /// [`system_info`](Self::system_info) call). Populated lazily on the
     /// first `system_info()` call.
     pub(crate) sysinfo_statics: Option<SystemInfoSnapshot>,
+    /// SA4: zombie (Z) + uninterruptible-sleep (D) counts from the last
+    /// process-table walk (cached between the 3 s refreshes; written only
+    /// on Linux — off-Linux it stays `None`, the honest degrade).
+    proc_status: Option<ProcStatusCounts>,
     /// GN6: the geo resolver backing [`sample_socket_table`](Self::sample_socket_table)
     /// — built once at construction (drop-dir scan) so the LRU cache and
     /// the loaded MMDB persist across the surface's cadence ticks.
@@ -123,6 +134,7 @@ impl SysinfoProvider {
             disks: Disks::new_with_refreshed_list(),
             gpu: GpuSource::probe(),
             sysinfo_statics: None,
+            proc_status: None,
             // GN6: the geo resolver is built once (drop-dir scan) so its
             // LRU cache + loaded MMDB persist across cadence ticks (the
             // sampler itself lives in the sibling `socket_table` module).
@@ -172,7 +184,7 @@ impl SysinfoProvider {
             // Unconditional: the non-Linux stub is a no-op, and the `&mut`
             // reborrow keeps the binding's mutability honest on every OS
             // (no `unused_mut` allow needed — PK4).
-            fill_meminfo_detail(&mut mem);
+            meminfo::fill_meminfo_detail(&mut mem);
             mem
         };
 
@@ -295,6 +307,23 @@ impl SysinfoProvider {
         );
 
         let cores = logical_core_count(system);
+        // SA4: count Z/D states while the table is hot — zero extra I/O
+        // (sysinfo parses /proc/<pid>/stat for every refreshed process
+        // anyway); Linux-only, off-Linux the cache stays None (the
+        // honest degrade — the alert rules stay dormant).
+        #[cfg(target_os = "linux")]
+        {
+            use sysinfo::ProcessStatus;
+            let mut counts = ProcStatusCounts::default();
+            for p in system.processes().values() {
+                match p.status() {
+                    ProcessStatus::Zombie => counts.zombie += 1,
+                    ProcessStatus::UninterruptibleDiskSleep => counts.d_state += 1,
+                    _ => {}
+                }
+            }
+            self.proc_status = Some(counts);
+        }
         let instances: Vec<ProcessInstance> = system
             .processes()
             .iter()
@@ -313,6 +342,15 @@ impl SysinfoProvider {
             .collect();
         self.process_groups = reduce_by_name(&instances);
         self.process_groups.clone()
+    }
+
+    /// SA4: the zombie (Z) + uninterruptible-sleep (D) counts cached from
+    /// the last [`sample_processes`](Self::sample_processes) walk — a
+    /// plain cache read (no walk, no I/O); `None` before the first walk
+    /// and on non-Linux (the honest degrade — the alert rules stay
+    /// dormant).
+    pub fn sample_proc_status(&self) -> Option<ProcStatusCounts> {
+        self.proc_status
     }
 
     /// T26: fresh throughput sample on the configured interface (v1
@@ -355,16 +393,24 @@ impl SysinfoProvider {
         let raw: Vec<RawPartition> = disks
             .iter()
             .map(|d| {
+                // T38/SA4: one statvfs per mount — free bytes (reserved
+                // included) + inode counts, zero extra syscalls; the
+                // whole sample degrades to None off-Linux (the inode
+                // alert rows stay dormant there).
                 #[cfg(target_os = "linux")]
-                let free = statvfs_free_bytes(d.mount_point());
+                let (free, inodes) = match statvfs::statvfs_reading(d.mount_point()) {
+                    Some(stat) => (Some(stat.free), stat.inodes),
+                    None => (None, None),
+                };
                 #[cfg(not(target_os = "linux"))]
-                let free = None;
+                let (free, inodes) = (None, None);
                 RawPartition {
                     name: d.name().to_string_lossy().into_owned(),
                     fs_type: d.file_system().to_string_lossy().into_owned(),
                     capacity: d.total_space(),
                     available: d.available_space(),
                     free,
+                    inodes,
                 }
             })
             .collect();
@@ -426,68 +472,6 @@ impl Default for SysinfoProvider {
         Self::new()
     }
 }
-
-/// Free space in bytes including reserved blocks (statvfs `f_bfree` ×
-/// `f_frsize`) — what `df` subtracts for its `Used` column. sysinfo's `Disk`
-/// drops `f_bfree`, hence this direct syscall (no subprocess).
-#[cfg(target_os = "linux")]
-fn statvfs_free_bytes(mount: &std::path::Path) -> Option<u64> {
-    use std::mem::MaybeUninit;
-
-    use std::os::unix::ffi::OsStrExt;
-
-    let path = std::ffi::CString::new(mount.as_os_str().as_bytes()).ok()?;
-    let mut stat = MaybeUninit::<libc::statvfs>::uninit();
-    // SAFETY: `path` is NUL-terminated and `stat` a valid out param; libc
-    // fills the struct completely before returning.
-    let rc = unsafe { libc::statvfs(path.as_ptr(), stat.as_mut_ptr()) };
-    if rc != 0 {
-        return None;
-    }
-    // SAFETY: rc == 0 means the out param is fully initialized.
-    let stat = unsafe { stat.assume_init() };
-    // u128 intermediate: the statvfs block fields are `c_ulong` (32 or 64
-    // bit), and the product must not saturate below u64 on either.
-    Some(
-        u128::from(stat.f_frsize)
-            .saturating_mul(u128::from(stat.f_bfree))
-            .try_into()
-            .unwrap_or(u64::MAX),
-    )
-}
-
-/// Fill `active` and `buffcache` from `/proc/meminfo` on Linux.
-///
-/// Parses `Active(anon)` + `Active(file)` for active, and
-/// `Buffers` + `Cached` for buff/cache. No shell commands — direct file I/O.
-#[cfg(target_os = "linux")]
-fn fill_meminfo_detail(mem: &mut MemorySnapshot) {
-    let Ok(text) = fs::read_to_string("/proc/meminfo") else {
-        return;
-    };
-
-    for line in text.lines() {
-        if let Some((key, rest)) = line.split_once(':') {
-            let key = key.trim();
-            let kb = rest
-                .split_whitespace()
-                .next()
-                .and_then(|s| s.parse::<u64>().ok())
-                .unwrap_or(0);
-            match key {
-                "Active(anon)" | "Active(file)" => mem.active += kb * 1024,
-                "Buffers" | "Cached" => mem.buffcache += kb * 1024,
-                _ => {}
-            }
-        }
-    }
-}
-
-/// Non-Linux platforms: no `/proc/meminfo` — `active`/`buffcache` stay 0
-/// (the documented runtime degradation; the `&mut` reborrow at the call
-/// site keeps the binding's mutability honest on every OS — PK4).
-#[cfg(not(target_os = "linux"))]
-fn fill_meminfo_detail(_mem: &mut MemorySnapshot) {}
 
 #[cfg(test)]
 mod tests;

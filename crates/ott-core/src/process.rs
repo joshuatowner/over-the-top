@@ -61,6 +61,22 @@ pub enum ProcessSort {
     Mem,
 }
 
+/// SA4: zombie (`Z`) + uninterruptible-sleep (`D`) process counts from one
+/// process-table walk — Glances' `status_critical=Z,D` prior art re-expressed
+/// as OTT's metric-threshold model (`ZombieProcCount` / `DStateProcCount`
+/// rules). Counted during the existing 3 s walk (zero extra I/O: sysinfo
+/// parses `/proc/<pid>/stat` for every refreshed process anyway) and cached
+/// between refreshes by the provider.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct ProcStatusCounts {
+    /// Processes in `Z` (zombie) state — exited, awaiting reap.
+    pub zombie: usize,
+    /// Processes in `D` (uninterruptible disk sleep) state — the IO-stall
+    /// prior art (sysinfo maps Linux `D` to
+    /// `ProcessStatus::UninterruptibleDiskSleep`).
+    pub d_state: usize,
+}
+
 /// Group instances by name, summing CPU and memory — the v1 `reduceByName`.
 ///
 /// Skips the system idle pseudo-process. Output is sorted by name so results

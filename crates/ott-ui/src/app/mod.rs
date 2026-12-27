@@ -5,6 +5,10 @@
 
 mod alerts;
 mod alerts_drawer;
+/// SA4 split: the Group B metric-snapshot rows (host stats + Z/D + inodes).
+mod alerts_metrics;
+/// SA4 split: the pill-grammar free helpers (subject/readout formatting).
+mod alerts_pills;
 mod cadence;
 /// UN5: the DIAG probe-run driver (bounded real-probe sweep off the UI
 /// thread; drained per frame while the hub's DIAG tab renders).
@@ -13,6 +17,8 @@ mod file_usage;
 /// PA10: the GeoIP one-click download wiring (downloader handle + the
 /// Ready-edge resolver hot-reload).
 mod geo_install;
+/// SA4 line-budget split: the config-derived cadence interval helpers.
+mod intervals;
 mod overlays;
 mod panels;
 mod poller;
@@ -31,6 +37,9 @@ use std::time::{Duration, Instant};
 use eframe::egui;
 
 use crate::{layout, theme, widgets};
+use intervals::{
+    gpu_poll_interval, memory_poll_interval, network_bandwidth_interval, poll_interval,
+};
 
 /// Shared, thread-safe handle to a telemetry source.
 pub type ProviderHandle = Arc<Mutex<Box<dyn ott_core::TelemetryProvider>>>;
@@ -97,6 +106,17 @@ pub struct OverTheTopApp {
     disk_io_provider: ott_core::SystemDiskIo,
     /// DD5: I/O sampling cadence (the DD2 ring's design cadence: 1 s).
     disk_io_cadence: UpdateCadence,
+    /// SA4: the cheap global host-metrics bundle (iowait %, load/core,
+    /// PSI, net err/drop rate) — app-owned procfs state fed at the 1 Hz
+    /// proc-metrics cadence (the `DiskIoTracker` discipline: plain
+    /// world-readable reads on the UI thread, no provider lock).
+    host_stats: ott_core::HostStats,
+    /// SA4: host-metrics sampling cadence (1 s — the iowait/net-delta
+    /// windows need a steady feed; PSI/load are kernel-maintained).
+    host_stats_cadence: UpdateCadence,
+    /// SA4: the last zombie (Z) / D-state counts from the provider's
+    /// cached process walk (`None` before the first walk or off-Linux).
+    proc_status: Option<ott_core::ProcStatusCounts>,
     /// T28: hexagon status-badge state (ping/web probe outcomes).
     net_status: widgets::net_status::NetStatusState,
     /// T28: probe source feeding the badges (mock in direct, thread in live).
@@ -308,6 +328,11 @@ impl OverTheTopApp {
             disk_io: ott_core::DiskIoTracker::new(),
             disk_io_provider: ott_core::SystemDiskIo,
             disk_io_cadence: UpdateCadence::new(Duration::from_secs(1)),
+            // SA4: the host-metrics bundle starts dormant (every reading
+            // `None` until its first valid window lands).
+            host_stats: ott_core::HostStats::new(),
+            host_stats_cadence: UpdateCadence::new(Duration::from_secs(1)),
+            proc_status: None,
             gpu_snapshot: None,
             gpu_cadence: UpdateCadence::new(gpu_poll_interval(&config)),
             // T34: GPU visibility follows the runtime provider probe only
@@ -386,30 +411,6 @@ impl OverTheTopApp {
         self.battery_snapshot = Some(snapshot);
         self.battery_history = history;
     }
-}
-
-/// Poll interval from config: O3/T1 clamps to the
-/// [`ott_core::MIN_POLL_INTERVAL_MS`] floor (a sub-floor value would burn
-/// CPU for no visible gain; 0ms would busy-loop the poll thread).
-fn poll_interval(config: &ott_core::Config) -> Duration {
-    Duration::from_millis(config.effective_poll_interval_ms())
-}
-
-/// O3: network throughput poll interval from config (v1 2s default),
-/// clamped to ≥1ms (a 0ms value would sample network on every CPU poll).
-fn network_bandwidth_interval(config: &ott_core::Config) -> Duration {
-    Duration::from_millis(config.network_bandwidth_interval_ms.max(1))
-}
-
-/// T19: memory refresh interval from config, clamped to ≥1ms (a 0ms value
-/// would refresh memory on every frame — the opposite of the calm cadence).
-fn memory_poll_interval(config: &ott_core::Config) -> Duration {
-    Duration::from_millis(config.memory_poll_interval_ms.max(1))
-}
-
-/// T34: GPU poll interval from config (v1 4s default), clamped to ≥1ms.
-fn gpu_poll_interval(config: &ott_core::Config) -> Duration {
-    Duration::from_millis(config.gpu_poll_interval_ms.max(1))
 }
 
 impl eframe::App for OverTheTopApp {

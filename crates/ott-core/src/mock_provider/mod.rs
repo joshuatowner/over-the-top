@@ -446,6 +446,11 @@ pub fn mock_disk_partitions() -> Vec<crate::PartitionInfo> {
             capacity: 800_581_903_974,
             available: 287_408_903_527,
             free: None,
+            // SA4: deterministic inode table — exactly 20 % used.
+            inodes: Some(crate::disk::InodeCounts {
+                total: 52_428_800,
+                free: 41_943_040,
+            }),
         },
         crate::RawPartition {
             name: "/dev/sdb2".to_string(),
@@ -453,6 +458,11 @@ pub fn mock_disk_partitions() -> Vec<crate::PartitionInfo> {
             capacity: 2_000_000_000_000,
             available: 122_000_000_000,
             free: None,
+            // SA4: deterministic inode table — exactly 75 % used.
+            inodes: Some(crate::disk::InodeCounts {
+                total: 131_072,
+                free: 32_768,
+            }),
         },
         crate::RawPartition {
             name: "/dev/sr0".to_string(),
@@ -460,6 +470,7 @@ pub fn mock_disk_partitions() -> Vec<crate::PartitionInfo> {
             capacity: 0,
             available: 0,
             free: None,
+            inodes: None,
         },
     ])
 }

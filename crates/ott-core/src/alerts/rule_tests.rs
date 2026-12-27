@@ -258,6 +258,71 @@ fn group_a_metrics_serialize_label_and_unit() {
     assert_eq!(rule.label_or_auto(), "Network utilization warning");
 }
 
+/// SA4: the Group B variants serialize snake_case (the spec's proposed
+/// rule ids), carry display names + units, and validate as plain numeric
+/// metrics (no bool restriction).
+#[test]
+fn group_b_metrics_serialize_label_and_unit() {
+    let cases = [
+        ("cpu_iowait_pct", Metric::CpuIowaitPct, "CPU iowait", "%"),
+        ("load_per_core", Metric::LoadPerCore, "Load per core", ""),
+        (
+            "cpu_pressure_pct",
+            Metric::CpuPressurePct,
+            "CPU pressure",
+            "%",
+        ),
+        (
+            "mem_pressure_pct",
+            Metric::MemPressurePct,
+            "Memory pressure",
+            "%",
+        ),
+        (
+            "io_pressure_pct",
+            Metric::IoPressurePct,
+            "I/O pressure",
+            "%",
+        ),
+        ("disk_inodes_pct", Metric::DiskInodesPct, "Disk inodes", "%"),
+        ("net_err_rate", Metric::NetErrRate, "Network errors", "/s"),
+        (
+            "zombie_proc_count",
+            Metric::ZombieProcCount,
+            "Zombie processes",
+            "",
+        ),
+        (
+            "d_state_proc_count",
+            Metric::DStateProcCount,
+            "D-state processes",
+            "",
+        ),
+    ];
+    for (toml_name, metric, display, unit) in cases {
+        assert_eq!(
+            parse_toml::<Metric>(&format!("field = \"{toml_name}\"")),
+            metric,
+            "{toml_name} must deserialize"
+        );
+        assert_eq!(metric.display_name(), display);
+        assert_eq!(metric.unit(), unit);
+        assert!(!metric.is_bool());
+    }
+    // A rule over a Group B metric parses, validates, and auto-labels.
+    let rule = rule_from_toml(
+        r#"
+        id = "iowait_watch"
+        metric = "cpu_iowait_pct"
+        op = ">="
+        threshold = 30.0
+        severity = "warn"
+        "#,
+    );
+    assert!(rule.validate().is_ok());
+    assert_eq!(rule.label_or_auto(), "CPU iowait warning");
+}
+
 #[test]
 fn engine_load_reports_skipped_rule_warnings() {
     // Smoke: the engine surfaces loader warnings for a bad user rule

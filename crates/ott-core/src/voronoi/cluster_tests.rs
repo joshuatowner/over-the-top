@@ -20,6 +20,7 @@ fn part(label: &str, capacity: u64, usage_percent: f32) -> PartitionInfo {
         capacity,
         usage: (capacity as f64 * f64::from(usage_percent) / 100.0) as u64,
         usage_percent,
+        inodes_pct: None,
     }
 }
 

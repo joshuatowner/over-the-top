@@ -1,8 +1,10 @@
-//! BA3 unit tests: the header resolvers (identity / AC / rate / ETA /
-//! health / chip, including the `<LOW_SOC_PCT` red boundary and the
-//! smoothed-history precedence), the measure-then-paint layout drop guards,
-//! the bolt tessellation and the headless paint contracts (E06 §4 strict
-//! zero-gap collapse + the red-only-on-LOW discipline).
+//! BA3/U6 unit tests: the rail-stat resolver (the shared tag rule's live
+//! status readout, including the honest drop grammar), the header resolvers
+//! (rate / ETA / health / chip, including the `<LOW_SOC_PCT` red boundary
+//! and the smoothed-history precedence), the measure-then-paint layout drop
+//! guards + the content-top rhythm, the bolt tessellation and the headless
+//! paint contracts (E06 §4 strict zero-gap collapse + the red-only-on-LOW
+//! discipline + the straddling rail).
 
 use super::*;
 use ott_core::{BatteryHistory, BatteryHistorySample, BatteryProvider, MockBatteryProvider};
@@ -34,22 +36,31 @@ fn band_rect(width: f32) -> Rect {
     Rect::from_min_size(Pos2::ZERO, Vec2::new(width, HEADER_BAND_H))
 }
 
-/// Identity strip + AC indicator: the state word rides the identity label,
-/// the AC indicator hides when the driver reports no usable state.
+/// U6: the rail stat — the live status readout cut into the shared tag
+/// rule: `{soc}% · {AC} · {rate}` with the honest drop grammar (no AC
+/// source hides the indicator, no power source hides the rate, a stat with
+/// nothing but the SoC falls back to the state word).
 #[test]
-fn identity_and_ac_labels_track_the_state() {
+fn rail_stat_grammar_covers_every_state() {
     let d = discharging();
-    assert_eq!(identity_label(&d), "BATTERY / DISCHARGING");
-    assert_eq!(ac_label(&d), Some("AC OFF"));
+    assert_eq!(rail_stat(&d, None), "46% · AC OFF · DIS -14.2 W");
     let c = charging();
-    assert_eq!(identity_label(&c), "BATTERY / CHARGING");
-    assert_eq!(ac_label(&c), Some("AC ON"));
+    assert_eq!(rail_stat(&c, None), "78% · AC ON · CHG +34.0 W");
+    // Full on AC at rest: no measurable rate → the stat stops at AC.
     let full = BatterySnapshot {
+        soc_pct: 100,
+        power_w: None,
         state: BatteryState::Full,
         ..d.clone()
     };
-    assert_eq!(identity_label(&full), "BATTERY / FULL");
-    assert_eq!(ac_label(&full), Some("AC ON"));
+    assert_eq!(rail_stat(&full, None), "100% · AC ON");
+    // A source-less discharging pack: the rate hides, AC still reads.
+    let rest = BatterySnapshot {
+        power_w: None,
+        ..d.clone()
+    };
+    assert_eq!(rail_stat(&rest, None), "46% · AC OFF");
+    // Unknown: no honest AC source and no rate → the state word closes it.
     let unknown = BatterySnapshot {
         state: BatteryState::Unknown,
         power_w: None,
@@ -57,8 +68,7 @@ fn identity_and_ac_labels_track_the_state() {
         time_to_full_s: None,
         ..d.clone()
     };
-    assert_eq!(identity_label(&unknown), "BATTERY / UNKNOWN");
-    assert_eq!(ac_label(&unknown), None, "no honest AC source → hidden");
+    assert_eq!(rail_stat(&unknown, None), "46% · UNKNOWN");
 }
 
 /// Rate readout: the r2 signed grammar (`DIS -14.2 W` / `CHG +34.0 W`);
@@ -234,35 +244,25 @@ fn bolt_triangulation_covers_the_path() {
     assert_eq!(BOLT_TRIS.len(), 5);
 }
 
-/// The reference 420px card paints every element with strict left-to-right
-/// non-overlap (the measure-then-paint contract).
+/// The reference 420px card paints the hero row with strict left-to-right
+/// non-overlap (the measure-then-paint contract), on the shared content-top
+/// rhythm below the tag rule (U6).
 #[test]
 fn layout_at_reference_width_paints_every_element() {
     let ctx = test_ctx();
     let rect = band_rect(420.0);
     let snap = discharging();
     let layout = header_layout(&ctx, rect, &snap, None);
-    assert!(layout.rate.is_some() && layout.ac.is_some() && layout.eta.is_some());
+    assert!(layout.eta.is_some());
     assert!(layout.chip.is_some() && layout.health.is_some());
 
-    let identity_w =
-        processes::measure(&ctx, theme::exo(theme::MICRO_SIZE), &identity_label(&snap));
-    let rate_w = processes::measure(&ctx, theme::exo_medium(theme::TAG_SIZE), "DIS -14.2 W");
-    let ac_w = processes::measure(&ctx, theme::exo(theme::CAP_SIZE), "AC OFF");
     let hero_w = processes::measure(&ctx, theme::exo_bold(theme::HERO_SIZE), "46%");
     let eta_w = processes::measure(&ctx, theme::exo(theme::MICRO_SIZE), "ETA 3h 05m");
     let health_w = processes::measure(&ctx, theme::exo(theme::CAP_SIZE), "HEALTH 94%");
 
-    // Identity row: bolt+label, then AC, then rate — left to right.
-    let ac = layout.ac.expect("AC anchor");
-    assert!(
-        ac.x - ac_w >= layout.identity.x + identity_w,
-        "AC collides with the identity label"
-    );
-    assert!(
-        ac.x <= rect.max.x - PAD_X - rate_w,
-        "AC collides with the rate readout"
-    );
+    // The bolt hugs the left inset; the SoC hero rides clear of it.
+    assert_eq!(layout.bolt, Pos2::new(PAD_X, HERO_CY - BOLT_H / 2.0));
+    assert_eq!(layout.soc.x, PAD_X + BOLT_W + BOLT_GAP);
     // Hero row: hero, ETA, chip, HEALTH — left to right with clear gaps.
     let eta = layout.eta.expect("ETA anchor");
     assert!(eta.x >= layout.soc.x + hero_w, "ETA collides with the hero");
@@ -272,7 +272,10 @@ fn layout_at_reference_width_paints_every_element() {
         chip.max.x <= rect.max.x - PAD_X - health_w,
         "chip collides with HEALTH"
     );
-    // Both rows sit inside the band.
+    // U6/T4: the hero row is the first content row — its centerline sits
+    // [`framing::TITLE_CONTENT_GAP`] + the row half-height below the rail,
+    // and the whole row stays inside the header band.
+    assert_eq!(layout.soc.y, framing::content_top(rect) + 10.0);
     assert!(chip.min.y >= 0.0 && chip.max.y <= HEADER_BAND_H);
 }
 
@@ -285,18 +288,16 @@ fn layout_anchors_follow_the_rect_offset() {
     let rect = Rect::from_min_size(Pos2::new(7.0, 200.0), Vec2::new(420.0, HEADER_BAND_H));
     let layout = header_layout(&ctx, rect, &discharging(), None);
     let origin = header_layout(&ctx, band_rect(420.0), &discharging(), None);
+    assert_eq!(layout.bolt, origin.bolt + shift);
     assert_eq!(layout.soc, origin.soc + shift);
-    assert_eq!(layout.identity, origin.identity + shift);
-    assert_eq!(layout.rate, origin.rate.map(|p| p + shift));
-    assert_eq!(layout.ac, origin.ac.map(|p| p + shift));
     assert_eq!(layout.eta, origin.eta.map(|p| p + shift));
     assert_eq!(layout.chip, origin.chip.map(|r| r.translate(shift)));
     assert_eq!(layout.health, origin.health.map(|p| p + shift));
 }
 
 /// Narrow-rect drop guards: the ETA + chip drop cleanly when the hero row
-/// runs out of room, the AC indicator drops beside the crowded identity
-/// label, and the tier-1 reads (SoC hero, live rate, HEALTH) survive.
+/// runs out of room, while the tier-1 reads (SoC hero + bolt, HEALTH)
+/// survive.
 #[test]
 fn narrow_rect_drops_the_optional_reads_cleanly() {
     let ctx = test_ctx();
@@ -306,18 +307,14 @@ fn narrow_rect_drops_the_optional_reads_cleanly() {
         layout.chip.is_none(),
         "the chip drops when the room runs out"
     );
-    assert!(layout.ac.is_none(), "AC drops beside the identity label");
-    assert!(
-        layout.rate.is_some() && layout.health.is_some(),
-        "tier-1 reads survive"
-    );
-    assert_eq!(layout.soc, Pos2::new(PAD_X, HERO_CY));
+    assert!(layout.health.is_some(), "the HEALTH readout survives");
+    assert_eq!(layout.soc, Pos2::new(PAD_X + BOLT_W + BOLT_GAP, HERO_CY));
 }
 
-/// Unknown state: the AC indicator and rate hide (no honest source) while
-/// the hero, the quiet UNKNOWN chip and HEALTH still paint.
+/// Unknown state: the hero, the quiet UNKNOWN chip and HEALTH still paint
+/// (the rail stat's degradation is pinned by the resolver test).
 #[test]
-fn unknown_state_hides_ac_and_rate() {
+fn unknown_state_keeps_the_hero_row() {
     let ctx = test_ctx();
     let unknown = BatterySnapshot {
         state: BatteryState::Unknown,
@@ -327,7 +324,7 @@ fn unknown_state_hides_ac_and_rate() {
         ..discharging()
     };
     let layout = header_layout(&ctx, band_rect(420.0), &unknown, None);
-    assert!(layout.ac.is_none() && layout.rate.is_none() && layout.eta.is_none());
+    assert!(layout.eta.is_none());
     assert!(layout.chip.is_some() && layout.health.is_some());
 }
 
@@ -380,6 +377,28 @@ fn paint_none_is_a_strict_zero_gap() {
         output.shapes.is_empty(),
         "None must paint nothing, got {} shapes",
         output.shapes.len()
+    );
+}
+
+/// U6: the header rail straddles the rect top on the shared pixel snap —
+/// the headless frame carries horizontal rule segments (edge stubs + the
+/// middle span knocked clear of the texts) at `rect.min.y + 0.5`.
+#[test]
+fn paint_rail_straddles_the_snapped_rule_y() {
+    let rect = band_rect(420.0);
+    let output = paint_frame(Some(BatteryHeader::new(&discharging())), rect);
+    let rule_y = rect.min.y.round() + 0.5;
+    let mut rule_spans = 0;
+    for clipped in &output.shapes {
+        if let egui::epaint::Shape::LineSegment { points, .. } = &clipped.shape {
+            if points[0].y == rule_y && points[1].y == rule_y && points[0].x != points[1].x {
+                rule_spans += 1;
+            }
+        }
+    }
+    assert!(
+        rule_spans >= 2,
+        "the tag rule's stub + middle segments must paint at the snapped y, got {rule_spans}"
     );
 }
 

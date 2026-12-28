@@ -1,12 +1,15 @@
-//! BA3: the compact battery header — the top readout of the
+//! BA3/U6: the compact battery header — the top readout of the
 //! `03_battery_r2` horizon card (`battery_r2_horizon_420x120.png`).
 //!
-//! Two rectilinear rows inside the panel's 12px inset: an identity strip
-//! (state-tinted bolt + `BATTERY / <STATE>`, the `AC ON/OFF` indicator and
-//! the live signed `±W` rate hugging the right edge) over the hero row
-//! (SoC% hero, `ETA`/`FULL IN` readout, the sharp `CHG`/`DIS`/`LOW` state
-//! chip and `HEALTH`). The BA4 horizon sparkline paints below
-//! [`HEADER_BAND_H`]; BA5 wires the widget into the var_c layout.
+//! The header rail is the shared cut-out tag rule (U6): the same
+//! [`framing::paint_tag_rule_at`] grammar as `MEMORY` / `SWAP` / `DISK` /
+//! `GPU` / `GLOBAL NET` — the `BATTERY` title with the live status stat
+//! ([`rail_stat`]: SoC% · `AC ON/OFF` · signed `±W` rate, honest drops)
+//! cut into the hairline at the rect top. The hero row (state-tinted bolt,
+//! SoC% hero, `ETA`/`FULL IN` readout, the sharp `CHG`/`DIS`/`LOW` state
+//! chip and `HEALTH`) starts on [`framing::content_top`] below the rail.
+//! The BA4 horizon sparkline paints below [`HEADER_BAND_H`]; BA5 wires the
+//! widget into the var_c layout.
 //!
 //! Contracts:
 //! - **Smoothed, never raw (E06 §3):** the rate and ETA prefer the BA2
@@ -30,7 +33,7 @@ use crate::{
     format, theme,
     widgets::{
         detail_shell::{chip_rect, paint_annunciator_chip, ChipTone},
-        processes,
+        framing, processes,
     },
 };
 
@@ -40,26 +43,22 @@ pub mod horizon;
 /// Side inset of the header content — the r2 card's 12px inset (the BA4
 /// horizon band shares the same inset).
 pub(crate) const PAD_X: f32 = 12.0;
-/// Identity row centerline (r2: bolt + `BAT0 / DISCHARGING` + `AC OFF` +
-/// `DIS -14.2 W`).
-const IDENTITY_CY: f32 = 12.0;
-/// Hero row centerline (r2: `46%` + `ETA 3h 05m` + `HEALTH 94%`).
-const HERO_CY: f32 = 34.0;
+/// U6/T4: the hero row centerline — the shared title-bar rhythm puts the
+/// first content row [`framing::TITLE_CONTENT_GAP`] below the tag rule,
+/// and the hero row rides 10px further down (its row half-height) so the
+/// rail band breathes like every other tagged panel's.
+const HERO_CY: f32 = framing::TITLE_CONTENT_GAP + 10.0;
 /// Vertical band the header occupies; BA4's horizon starts below it.
 pub const HEADER_BAND_H: f32 = 46.0;
 /// Bolt icon footprint (the r2 bolt path at scale 0.9 ≈ 6.12×10.8).
 const BOLT_W: f32 = 6.12;
 const BOLT_H: f32 = 10.8;
-/// Gap between the bolt and the identity label.
+/// Gap between the bolt and the SoC hero.
 const BOLT_GAP: f32 = 6.0;
 /// Gap between the SoC hero and the ETA readout.
 const ETA_GAP: f32 = 8.0;
 /// Clear gap the state chip keeps from the HEALTH readout / content edge.
 const CHIP_GAP: f32 = 8.0;
-/// Gap between the live rate and the `AC ON/OFF` indicator.
-const AC_GAP: f32 = 10.0;
-/// Clear gap the `AC ON/OFF` indicator keeps from the identity label.
-const ROW_GAP: f32 = 8.0;
 
 /// One frame's battery inputs for the compact header (BA3): the live BA1
 /// snapshot plus the optional BA2 self-recorded history. When the history
@@ -85,17 +84,14 @@ impl<'a> BatteryHeader<'a> {
 
 /// Resolved header layout (measure-then-paint): every anchor the painter
 /// consumes, with the narrow-rect drop guards already applied — the painter
-/// stays dumb and the layout contract stays unit-testable.
+/// stays dumb and the layout contract stays unit-testable. The identity
+/// strip lives on the shared tag rule now (U6): the layout carries the
+/// hero row only, starting on [`framing::content_top`].
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct HeaderLayout {
-    /// `LEFT_CENTER` anchor of the identity label (the bolt sits left).
-    pub identity: Pos2,
-    /// `RIGHT_CENTER` anchor of the live rate readout (`None` → no source).
-    pub rate: Option<Pos2>,
-    /// `RIGHT_CENTER` anchor of the `AC ON/OFF` indicator (`None` → hidden
-    /// or dropped: no room beside the identity label).
-    pub ac: Option<Pos2>,
-    /// `LEFT_CENTER` anchor of the SoC hero.
+    /// Top-left of the state-tinted bolt (the hero row's left edge).
+    pub bolt: Pos2,
+    /// `LEFT_CENTER` anchor of the SoC hero (the bolt sits left).
     pub soc: Pos2,
     /// `LEFT_CENTER` anchor of the ETA readout (`None` → dropped: no room).
     pub eta: Option<Pos2>,
@@ -105,14 +101,29 @@ pub struct HeaderLayout {
     pub health: Option<Pos2>,
 }
 
-/// Identity label: `BATTERY / <STATE>` in HUD caps. The snapshot aggregates
-/// every pack (E06 §2) and carries no sysfs supply name, so the honest
-/// identity is the system battery, not a single `BAT0`.
-pub fn identity_label(snap: &BatterySnapshot) -> String {
-    format!("BATTERY / {}", state_word(snap.state))
+/// U6: the tag rule's live stat — the status readout cut into the shared
+/// hairline beside the `BATTERY` title: `{soc}% · {AC ON/OFF} · {rate}`,
+/// with the honest drop grammar (an unknown state hides the AC indicator,
+/// a source-less driver hides the rate; a stat with nothing but the SoC
+/// falls back to the state word — `46% · AC OFF · DIS -14.2 W`,
+/// `100% · AC ON`, `46% · UNKNOWN`). The framing M3 guard drops the whole
+/// stat cleanly on starved rects.
+pub fn rail_stat(snap: &BatterySnapshot, history: Option<&BatteryHistory>) -> String {
+    let mut parts = vec![format!("{}%", snap.soc_pct)];
+    if let Some(ac) = ac_label(snap) {
+        parts.push(ac.to_owned());
+    }
+    if let Some(rate) = rate_readout(snap, history) {
+        parts.push(rate);
+    }
+    if parts.len() == 1 {
+        parts.push(state_word(snap.state).to_owned());
+    }
+    parts.join(" · ")
 }
 
-/// `BatteryState` → HUD caps word (identity strip).
+/// `BatteryState` → HUD caps word (rail-stat fallback). The snapshot
+/// aggregates every pack (E06 §2) and carries no sysfs supply name.
 fn state_word(state: BatteryState) -> &'static str {
     match state {
         BatteryState::Charging => "CHARGING",
@@ -214,9 +225,10 @@ pub fn bolt_color(snap: &BatterySnapshot) -> Color32 {
 }
 
 /// Resolves the full header layout for `rect`: measured anchors with the
-/// M3-style non-overlap guards — the `AC` indicator drops beside a crowded
-/// identity label, and the ETA + chip drop cleanly when the hero row runs
-/// out of room before the HEALTH readout.
+/// M3-style non-overlap guards — the ETA + chip drop cleanly when the hero
+/// row runs out of room before the HEALTH readout. The hero row is the
+/// first content row: it starts on the shared [`framing::content_top`]
+/// rhythm below the tag rule (U6).
 pub fn header_layout(
     ctx: &egui::Context,
     rect: Rect,
@@ -227,35 +239,13 @@ pub fn header_layout(
     // to sit at y=0 (BA5's var_c slot lands anywhere on the lattice).
     let left = rect.min.x + PAD_X;
     let right = (rect.max.x - PAD_X).max(left);
-    let identity_cy = rect.min.y + IDENTITY_CY;
     let hero_cy = rect.min.y + HERO_CY;
 
-    // Identity row: bolt + label left; the rate hugs the right edge and the
-    // AC indicator sits left of it, dropped on collision with the label.
-    let identity = identity_label(snap);
-    let identity_x = left + BOLT_W + BOLT_GAP;
-    let identity_w = processes::measure(ctx, theme::exo(theme::MICRO_SIZE), &identity);
-    let rate = rate_readout(snap, history);
-    let rate_w = rate
-        .as_ref()
-        .map(|r| processes::measure(ctx, theme::exo_medium(theme::TAG_SIZE), r))
-        .unwrap_or(0.0);
-    let rate_anchor = rate.is_some().then(|| Pos2::new(right, identity_cy));
-    let ac = ac_label(snap);
-    let ac_anchor = match (ac.as_ref(), rate.is_some()) {
-        (Some(ac), true) => {
-            let ac_w = processes::measure(ctx, theme::exo(theme::CAP_SIZE), ac);
-            let ac_right = right - rate_w - AC_GAP;
-            (ac_right - ac_w >= identity_x + identity_w + ROW_GAP)
-                .then(|| Pos2::new(ac_right, identity_cy))
-        }
-        _ => None,
-    };
-
-    // Hero row: SoC hero left, HEALTH right; ETA + chip fill the middle and
-    // drop cleanly when the room runs out.
+    // Hero row: bolt + SoC hero left, HEALTH right; ETA + chip fill the
+    // middle and drop cleanly when the room runs out.
     let soc = format!("{}%", snap.soc_pct);
     let hero_w = processes::measure(ctx, theme::exo_bold(theme::HERO_SIZE), &soc);
+    let soc_x = left + BOLT_W + BOLT_GAP;
     let health = health_readout(snap);
     let health_w = health
         .as_ref()
@@ -273,7 +263,7 @@ pub fn header_layout(
         .as_ref()
         .map(|e| processes::measure(ctx, theme::exo(theme::MICRO_SIZE), e))
         .unwrap_or(0.0);
-    let eta_x = left + hero_w + ETA_GAP;
+    let eta_x = soc_x + hero_w + ETA_GAP;
     let eta_anchor = (eta.is_some() && eta_x + eta_w <= bound).then(|| Pos2::new(eta_x, hero_cy));
 
     let (chip_label, _) = state_chip(snap);
@@ -287,19 +277,23 @@ pub fn header_layout(
         .then(|| Rect::from_min_size(Pos2::new(chip_x, hero_cy - chip_size.y / 2.0), chip_size));
 
     HeaderLayout {
-        identity: Pos2::new(identity_x, identity_cy),
-        rate: rate_anchor,
-        ac: ac_anchor,
-        soc: Pos2::new(left, hero_cy),
+        bolt: Pos2::new(left, hero_cy - BOLT_H / 2.0),
+        soc: Pos2::new(soc_x, hero_cy),
         eta: eta_anchor,
         chip,
         health: health_anchor,
     }
 }
 
+/// U6: the tag rule's title — the `BATTERY` section identity riding the
+/// shared cut-out rail (the stat beside it is [`rail_stat`]).
+pub const RAIL_TITLE: &str = "BATTERY";
+
 /// Paints the compact battery header into `rect` (the panel's top
-/// [`HEADER_BAND_H`] band; BA4's horizon paints below it). `None` input is
-/// the hard zero-gap collapse (E06 §4): not one shape paints.
+/// [`HEADER_BAND_H`] band; BA4's horizon paints below it): the shared
+/// cut-out tag rule at the rect top + the hero row on
+/// [`framing::content_top`] below it. `None` input is the hard zero-gap
+/// collapse (E06 §4): not one shape paints — the rail included.
 pub fn paint(
     ctx: &egui::Context,
     painter: &egui::Painter,
@@ -310,46 +304,21 @@ pub fn paint(
     let snap = input.snapshot;
     let layout = header_layout(ctx, rect, snap, input.history);
 
-    // Identity row: state-tinted bolt + `BATTERY / <STATE>`, then the AC
-    // indicator and the live ±W rate hugging the right edge.
-    paint_bolt(
+    // U6: the header rail IS the shared framing tag rule — the same snap,
+    // span math and M3 guard as the `MEMORY` / `DISK` / `GPU` title bars,
+    // with the live status stat cut into the hairline. The glyphs straddle
+    // the rect top, so callers paint unclipped (panels.rs / the preview).
+    framing::paint_top_tag_rule(
+        ctx,
         painter,
-        Pos2::new(rect.min.x + PAD_X, rect.min.y + IDENTITY_CY - BOLT_H / 2.0),
-        bolt_color(snap),
+        rect,
+        RAIL_TITLE,
+        &rail_stat(snap, input.history),
     );
-    let identity = identity_label(snap);
-    label_node(ctx, &identity);
-    painter.text(
-        layout.identity,
-        Align2::LEFT_CENTER,
-        &identity,
-        theme::exo(theme::MICRO_SIZE),
-        theme::INK_SUB,
-    );
-    if let Some(rate) = rate_readout(snap, input.history) {
-        label_node(ctx, &rate);
-        if let Some(anchor) = layout.rate {
-            painter.text(
-                anchor,
-                Align2::RIGHT_CENTER,
-                &rate,
-                theme::exo_medium(theme::TAG_SIZE),
-                theme::PRIMARY,
-            );
-        }
-        if let (Some(ac), Some(anchor)) = (ac_label(snap), layout.ac) {
-            label_node(ctx, ac);
-            painter.text(
-                anchor,
-                Align2::RIGHT_CENTER,
-                ac,
-                theme::exo(theme::CAP_SIZE),
-                theme::INK_DIM,
-            );
-        }
-    }
 
-    // Hero row: SoC hero, ETA, state chip, HEALTH.
+    // Hero row: state-tinted bolt + SoC hero, ETA, state chip, HEALTH —
+    // the first content row on the shared title-bar rhythm.
+    paint_bolt(painter, layout.bolt, bolt_color(snap));
     let soc = format!("{}%", snap.soc_pct);
     label_node(ctx, &soc);
     painter.text(

@@ -122,7 +122,10 @@ fn build_battery_card(kind: MockBatteryProvider, segments: &[Segment]) -> Previe
 }
 
 /// BA5: the standalone r2 card — BG canvas, widget at the reference's exact
-/// 420×120 geometry, one deterministic frame.
+/// 420×120 geometry, one deterministic frame. U6: the card sits 8px below
+/// the canvas top so the shared tag rule's straddling glyphs (C2 grammar —
+/// the rail rides the rect top on the unclipped painter) land fully inside
+/// the frame.
 pub(super) fn paint_battery_card(
     ui: &mut egui::Ui,
     snap: &ott_core::BatterySnapshot,
@@ -130,7 +133,7 @@ pub(super) fn paint_battery_card(
 ) {
     let screen = ui.max_rect();
     ui.painter().rect_filled(screen, 0.0, ott_ui::theme::BG);
-    let rect = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(420.0, 120.0));
+    let rect = egui::Rect::from_min_max(egui::pos2(0.0, 8.0), egui::pos2(420.0, 120.0));
     let input = ott_ui::widgets::battery::BatteryHeader {
         snapshot: snap,
         history: Some(history),

@@ -161,9 +161,10 @@ impl OverTheTopApp {
                     tag(ui, painter, *rect, "DISK", &stat);
                 }
                 layout::Panel::Battery => {
-                    // BA5: the battery card carries its own identity strip
-                    // (`BATTERY / <STATE>` + the r2 header grammar), so the
-                    // shared tag-rule chrome stays off — no duplicate title.
+                    // BA5/U6: the battery card carries its own shared
+                    // tag-rule identity band (`BATTERY` + the live status
+                    // stat), so the shared tag-rule chrome stays off — no
+                    // duplicate title.
                 }
                 layout::Panel::GlobalNet => {
                     // GN6: the embedded lens carries its own `GLOBAL NET`
@@ -269,9 +270,11 @@ impl OverTheTopApp {
                     widgets::gpu::paint(ui.ctx(), &painter, *rect, self.gpu_snapshot.as_ref());
                 }
                 layout::Panel::Battery => {
-                    // BA5: the compact horizon card — header band + BA4
-                    // sparkline over the r2 420×120 grammar; a `None`
-                    // snapshot is the hard zero-gap collapse (E06 §4).
+                    // BA5/U6: the compact horizon card — its shared tag-rule
+                    // identity band rides the rect top (the glyphs straddle
+                    // the panel edge, C2 grammar), so the card paints on the
+                    // UNCLIPPED painter; a `None` snapshot is the hard
+                    // zero-gap collapse (E06 §4).
                     let input = self.battery_snapshot.as_ref().map(|snap| {
                         widgets::battery::BatteryHeader {
                             snapshot: snap,
@@ -279,7 +282,7 @@ impl OverTheTopApp {
                         }
                     });
                     if let Some(input) = input {
-                        widgets::battery::paint_card(ui.ctx(), &painter, *rect, Some(input));
+                        widgets::battery::paint_card(ui.ctx(), ui.painter(), *rect, Some(input));
                     }
                 }
                 layout::Panel::GlobalNet => {

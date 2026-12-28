@@ -9,11 +9,15 @@
 //! - **Orthographic, computed:** a true orthographic projection centered on
 //!   the design home (40.7°N 74°W) with a `30°` graticule; drag on the body
 //!   rotates yaw/pitch (the view lives on [`super::GlobalNetworkState`]).
-//! - **Great-circle arcs (QW6b):** ESTABLISHED rows with a resolvable country
-//!   draw true great-circle (slerp) arcs from the home marker, projected
-//!   through the orthographic seam and split at the limb — segments hidden by
-//!   the sphere vanish cleanly behind the horizon (never a chord cutting
-//!   across the disc, never a bow bulging past the rim).
+//! - **Elevated great-circle arcs (U2):** ESTABLISHED rows with a resolvable
+//!   country draw true 3D great-circle arcs from the home marker, radially
+//!   elevated by `1 + h·sin(PI·t)` (the lift `h` scaling with the sweep) and
+//!   projected through the camera frame ([`Ortho::project_vec`]): the sine
+//!   envelope pins both endpoints strictly on the sphere surface (never
+//!   ending in space), the mid-sweep arches above the limb, and a sample
+//!   behind the opaque disc (`z <= 0 && x² + y² <= 1`) breaks the run — the
+//!   arch dives cleanly behind the horizon. The disc radius reserves the max
+//!   lift, so no drawn pixel ever clips against the body border.
 //! - **Wrap-over stubs + near-side-only home (G2):** a far-side destination
 //!   stays out of the near plan — no marker, no label, its rows join the
 //!   `FAR SIDE (hidden by curvature)` readout — but its great circle still
@@ -58,6 +62,10 @@ mod hover_tests;
 /// T2: the equal-area Fibonacci land surface — band-uniform spacing tests.
 #[cfg(test)]
 mod land_tests;
+/// U2: the elevated-arc pins — endpoints on the sphere surface, the mid-sweep
+/// lift, the camera-frame occlusion rule and the body containment sweep.
+#[cfg(test)]
+mod lift_tests;
 #[cfg(test)]
 mod tests;
 
@@ -144,9 +152,15 @@ pub struct Ortho {
 }
 
 impl Ortho {
-    /// Build over a body rect + view.
+    /// Build over a body rect + view. U2: the disc reserves the max arc lift
+    /// — an elevated great circle arches to `(1 + LIFT_MAX) × radius` above
+    /// the limb, so the radius shrinks by that factor and every drawn sample
+    /// keeps `RIM_PAD` of clearance inside the body border (the arch never
+    /// clips abruptly against the top/bottom frame edge).
     pub fn new(body: Rect, view: GlobeView) -> Self {
-        let radius = (body.width().min(body.height()) / 2.0 - RIM_PAD).max(8.0);
+        let radius = ((body.width().min(body.height()) / 2.0 - RIM_PAD)
+            / (1.0 + arcs::LIFT_MAX as f32))
+            .max(8.0);
         Self {
             body,
             view,
@@ -179,6 +193,33 @@ impl Ortho {
         let x = self.radius * p.cos() * dl.sin();
         let y = self.radius * (p0.cos() * p.sin() - p0.sin() * p.cos() * dl.cos());
         Some(Pos2::new(self.at.x + x, self.at.y - y))
+    }
+
+    /// U2: project a world-space 3D point (globe radius = 1.0 — the elevated
+    /// arc samples' frame, [`arcs::elevated_arc`]) through the camera's
+    /// orthographic basis: `+z` faces the viewer, the opaque disc is the unit
+    /// circle in `(x, y)`. A point is visible on the front hemisphere
+    /// (`z > 0`) **or** while arching visibly above the silhouette limb
+    /// (`x² + y² > 1`); it is occluded ONLY behind the disc (`z <= 0 &&
+    /// x² + y² <= 1`) — `None` there breaks the arc's run. On unit vectors
+    /// this rides [`Ortho::project`] exactly (the surface seam's rule).
+    pub fn project_vec(&self, v: [f64; 3]) -> Option<Pos2> {
+        let (lat0, lon0) = self.view.center();
+        let (p0, l0) = (lat0.to_radians() as f64, lon0.to_radians() as f64);
+        let (sp, cp) = (p0.sin(), p0.cos());
+        let (sl, cl) = (l0.sin(), l0.cos());
+        // The view basis (east / north / toward-viewer) dotted into the world
+        // vector — the same frame [`Ortho::project`] derives from lat/lon.
+        let x = v[1] * cl - v[0] * sl;
+        let y = cp * v[2] - sp * (v[0] * cl + v[1] * sl);
+        let z = sp * v[2] + cp * (v[0] * cl + v[1] * sl);
+        if z <= 0.0 && x * x + y * y <= 1.0 {
+            return None;
+        }
+        Some(Pos2::new(
+            self.at.x + (self.radius as f64 * x) as f32,
+            self.at.y - (self.radius as f64 * y) as f32,
+        ))
     }
 }
 
@@ -283,17 +324,18 @@ pub struct GlobeArcPlan {
     /// G1: the far destinations' aggregated row counts).
     pub far: Vec<(String, usize)>,
     /// G2: one wrap-over stub per far-side destination — the occluded
-    /// landing's great circle keeps its visible near-side stretch (home →
-    /// horizon limb), so the arc wraps around the back of the sphere instead
-    /// of vanishing at the rim. The landing itself stays marker/label-free.
+    /// landing's great circle keeps its visible stretch (home → cresting the
+    /// horizon limb → diving behind the disc, U2), so the arc wraps around
+    /// the back of the sphere instead of vanishing at the rim. The landing
+    /// itself stays marker/label-free.
     pub far_arcs: Vec<FarArc>,
 }
 
 /// One far-side destination's wrap-over stub (G2): the occluded landing's
 /// great-circle geometry that stays visible on the near side — drawn from the
-/// (near-side) home up to the horizon limb while the landing point itself
-/// stays out of [`GlobeArcPlan::near`] (its rows ride the `FAR SIDE` tally +
-/// the ledger).
+/// (near-side) home, cresting the horizon limb and diving behind the disc
+/// (U2), while the landing point itself stays out of [`GlobeArcPlan::near`]
+/// (its rows ride the `FAR SIDE` tally + the ledger).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct FarArc {
     /// The occluded destination's landing point (`(lat, lon)` degrees) — the
@@ -311,8 +353,8 @@ pub struct FarArc {
 /// and each group's single landing point decides its side: near → one arc,
 /// far → the group's row count joins the `FAR SIDE` tally. G2: a far group
 /// also seeds a wrap-over stub ([`FarArc`]) carrying its landing + crispness,
-/// so the painter can draw the great circle's visible near-side stretch up to
-/// the horizon limb. The dim-not-hide grammar matches the 2D map (crisp when
+/// so the painter can draw the great circle's visible stretch cresting the
+/// horizon limb. The dim-not-hide grammar matches the 2D map (crisp when
 /// any group row matches).
 pub fn arc_plan(state: &GlobalNetworkState, ortho: &Ortho) -> GlobeArcPlan {
     let mut plan = GlobeArcPlan::default();

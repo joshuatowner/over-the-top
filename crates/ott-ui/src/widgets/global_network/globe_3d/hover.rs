@@ -6,8 +6,9 @@
 //! state) so the painter stays thin and the hit contract stays unit-testable.
 //!
 //! The arc probe recomputes [`super::arcs::great_circle_runs`] — the exact
-//! tessellation the painter draws — so the hit region rides the surface-hugging
-//! sweep pixel-for-pixel; a far-side stretch has no run and can never hit.
+//! elevated tessellation the painter draws — so the hit region rides the
+//! lifted sweep pixel-for-pixel (arch included); a stretch behind the opaque
+//! disc has no run and can never hit.
 
 use eframe::egui::Pos2;
 

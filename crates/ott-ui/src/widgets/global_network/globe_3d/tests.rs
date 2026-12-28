@@ -123,12 +123,14 @@ fn arc_plan_dims_without_hiding() {
     assert_eq!(plan.near.iter().filter(|a| !a.crisp).count(), 3);
 }
 
-/// QW6b: every arc pixel of every near-side arc — and every far destination's
-/// G2 wrap-over stub — stays inside the disc across the whole drag-rotate
-/// sweep, the "lines going into space" contract (the old screen-space bezier
-/// bow bulged past the rim on limb-hugging chords).
+/// U2: every arc pixel of every near-side arc — and every far destination's
+/// G2 wrap-over stub — stays inside the lens **body** across the whole
+/// drag-rotate sweep and within the `(1 + LIFT_MAX) × radius` headroom the
+/// disc reserves: the elevated arches ride above the rim by design, but the
+/// reserved headroom keeps every drawn sample off the frame border (the old
+/// screen-space bezier bow bulged past the rim on limb-hugging chords).
 #[test]
-fn great_circle_arcs_never_leave_the_disc() {
+fn great_circle_arcs_never_leave_the_body() {
     let body = Rect::from_min_size(pos2(0.0, 0.0), vec2(740.0, 500.0));
     let home_geo = (map_2d::HOME_LAT, map_2d::HOME_LON);
     let mut drawn = 0;
@@ -147,8 +149,10 @@ fn great_circle_arcs_never_leave_the_disc() {
                     assert!(run.len() >= 2, "runs only carry real polylines");
                     for p in &run {
                         assert!(
-                            (*p - o.at).length() <= o.radius + 0.5,
-                            "arc pixel {p} escapes the disc (yaw {yaw}, pitch {pitch}, {})",
+                            o.body.contains(*p)
+                                && (*p - o.at).length() as f64
+                                    <= (1.0 + arcs::LIFT_MAX) * o.radius as f64 + 0.5,
+                            "arc pixel {p} escapes the body/headroom (yaw {yaw}, pitch {pitch}, {})",
                             arc.cc
                         );
                     }
@@ -159,8 +163,10 @@ fn great_circle_arcs_never_leave_the_disc() {
                 for run in arcs::great_circle_runs(&o, home_geo, fa.to) {
                     for p in &run {
                         assert!(
-                            (*p - o.at).length() <= o.radius + 0.5,
-                            "stub pixel {p} escapes the disc (yaw {yaw}, pitch {pitch})"
+                            o.body.contains(*p)
+                                && (*p - o.at).length() as f64
+                                    <= (1.0 + arcs::LIFT_MAX) * o.radius as f64 + 0.5,
+                            "stub pixel {p} escapes the body/headroom (yaw {yaw}, pitch {pitch})"
                         );
                     }
                     drawn += run.len();
@@ -205,10 +211,11 @@ fn arcs_run_from_home_to_their_marker() {
     }
 }
 
-/// QW6b occlusion grammar: a 180° yaw puts home exactly at the antipode, so
-/// every near arc crosses the limb exactly once — the hidden stretch vanishes
-/// and the visible run emerges at the rim (never a phantom line radiating
-/// from the disc center) and lands on its marker.
+/// QW6b occlusion grammar + U2 lift: a 180° yaw puts the home just past the
+/// limb, so every near arc's hidden stretch stays behind the globe — the
+/// visible run emerges at the rim (its elevated samples arching slightly
+/// above the limb, `x² + y² > 1`), never as a phantom line radiating from
+/// the disc centre — and lands on its marker.
 #[test]
 fn occluded_arcs_emerge_from_the_limb() {
     let body = Rect::from_min_size(pos2(0.0, 0.0), vec2(740.0, 500.0));
@@ -232,9 +239,9 @@ fn occluded_arcs_emerge_from_the_limb() {
     );
     for arc in &plan.near {
         let runs = arcs::great_circle_runs(&o, home_geo, arc.to);
-        // Home is exactly antipodal to the view center: the angular distance
-        // from the center falls monotonically 180° → < 90°, so the run splits
-        // the limb exactly once.
+        // Home sits just past the limb: the angular distance from the centre
+        // falls monotonically 98.6° → < 90°, so the run splits the limb
+        // exactly once.
         assert_eq!(runs.len(), 1, "{} crosses the limb once", arc.cc);
         let pts = &runs[0];
         let first_d = (pts[0] - o.at).length();
@@ -246,8 +253,10 @@ fn occluded_arcs_emerge_from_the_limb() {
         );
         for p in pts {
             assert!(
-                (*p - o.at).length() <= o.radius + 0.5,
-                "occluded arc pixel {p} escapes the disc"
+                o.body.contains(*p)
+                    && (*p - o.at).length() as f64
+                        <= (1.0 + arcs::LIFT_MAX) * o.radius as f64 + 0.5,
+                "occluded arc pixel {p} escapes the body/headroom"
             );
         }
         let last = pts.last().expect("runs carry points");

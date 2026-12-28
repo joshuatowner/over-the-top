@@ -62,9 +62,10 @@ pub(super) fn paint_globe(
         ));
     }
     land::paint_surface(&painter, ortho, geo);
-    // QW6b: each arc is a great-circle slerp from the home *geography* —
-    // every sample projects inside the disc, and a far-side stretch (hidden
-    // home included) splits at the limb instead of warping across the disc.
+    // U2: each arc is an elevated great-circle slerp from the home
+    // *geography* — the endpoints sit exactly on the sphere surface, the
+    // mid-sweep arches above the limb, and a stretch behind the opaque disc
+    // splits at the horizon instead of warping across the disc.
     let home_geo = (map_2d::HOME_LAT, map_2d::HOME_LON);
     // G2 fix 1: the home marker is near-side-only — a far-side home projects
     // to `None` and paints nothing (the old `unwrap_or(ortho.at)` ghosted a
@@ -142,11 +143,12 @@ pub(super) fn paint_globe(
 }
 
 /// G2 fix 2: the far destinations' wrap-over stubs — each occluded landing's
-/// great circle keeps its visible near-side stretch, drawn from the home up to
-/// the horizon limb, so rotating the globe reveals arcs continuing around the
-/// back of the sphere to the hidden cities. The landing itself stays occluded
-/// (no marker, no label — the `FAR SIDE` tally + the ledger carry it), and the
-/// stub never joins the hover plan, so no hit can mis-index it.
+/// elevated great circle keeps its visible stretch (home → arching over the
+/// limb → diving behind the disc), so rotating the globe reveals arcs
+/// continuing around the back of the sphere to the hidden cities. The landing
+/// itself stays occluded (no marker, no label — the `FAR SIDE` tally + the
+/// ledger carry it), and the stub never joins the hover plan, so no hit can
+/// mis-index it.
 fn paint_far_stubs(
     painter: &egui::Painter,
     ortho: &Ortho,

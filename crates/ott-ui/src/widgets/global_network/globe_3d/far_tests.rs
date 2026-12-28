@@ -81,9 +81,12 @@ fn home_marker_paints_only_on_the_near_side() {
 
 /// G2 fix 2: a far-side destination stays occluded — out of `plan.near` (no
 /// marker, no label), counted in the `FAR SIDE` tally — but it carries a
-/// wrap-over stub: the great circle from the visible home runs up to the
-/// horizon limb (one run, inside the disc, starting on the home marker), so
-/// the arc wraps around the back of the sphere instead of vanishing at the rim.
+/// wrap-over stub: the elevated great circle from the visible home runs up to
+/// the horizon limb and arches above it (U2: the samples clearing the limb
+/// draw, `x² + y² > 1`), so the arc wraps around the back of the sphere
+/// instead of vanishing at the rim. The landing itself stays occluded (no
+/// marker, no label — the `FAR SIDE` tally + the ledger carry it), and every
+/// stub sample stays inside the reserved headroom + the body.
 #[test]
 fn far_destinations_keep_a_limb_wrap_stub() {
     let o = ortho();
@@ -117,8 +120,10 @@ fn far_destinations_keep_a_limb_wrap_stub() {
         );
         for p in pts {
             assert!(
-                (*p - o.at).length() <= o.radius + 0.5,
-                "stub pixel {p} escapes the disc"
+                o.body.contains(*p)
+                    && (*p - o.at).length() as f64
+                        <= (1.0 + arcs::LIFT_MAX) * o.radius as f64 + 0.5,
+                "stub pixel {p} escapes the body/headroom"
             );
         }
     }

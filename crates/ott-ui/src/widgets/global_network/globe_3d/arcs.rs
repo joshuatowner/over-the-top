@@ -1,23 +1,28 @@
-//! QW6b: the globe's pure arc geometry — the fix for the user-reported
-//! *"lines going into space"*. The old screen-space quadratic bezier pushed
-//! its control point away from the disc centre (up to `BOW_MAX` px), so the
-//! curve bulged past the rim on any chord running near the limb; the
-//! same-country fan flung endpoint rings off the disc with no containment.
+//! U2: the globe's pure arc geometry — **true 3D elevated great circles**.
+//! The user loved the old "lines going above the globe", but the screen-space
+//! bezier bow bulged past the rim and its fans ended in space. The fix: every
+//! arc is a great-circle slerp radially elevated in true 3D and projected
+//! through the camera's orthographic frame ([`Ortho::project_vec`]).
 //!
 //! Contract:
 //!
-//! - **Surface, not chord:** every arc is a true great-circle (slerp) between
-//!   two sphere points, sampled and projected through [`Ortho::project`].
-//!   A near-side sphere point's screen distance from the disc centre is
-//!   `radius · sin θ` with `θ < 90°` — strictly inside the disc, so no drawn
-//!   pixel can ever leave the rim.
-//! - **Limb splits (hidden, not warped):** far-side samples break the run —
-//!   the graticule's run grammar — so a great circle that dips behind the
-//!   globe vanishes cleanly at the horizon instead of cutting across the disc.
-//! - **One landing per destination (G1):** the same-country fan ring is
-//!   retired — deduped destinations land directly on their exact coordinates,
-//!   so the marker ring can never fly off the disc and the slerp arc ends
-//!   exactly on it.
+//! - **Elevated, never floating:** `p(t) = (1 + h·sin(PI·t)) · slerp(a, b, t)`
+//!   with the lift `h` scaling smoothly with the sweep angle `omega`
+//!   ([`lift`]). `sin(0) == sin(PI) == 0` pins both endpoints **strictly on
+//!   the sphere surface** (`r == 1.0` — the run starts and ends exactly on
+//!   its markers, never in space), while the mid-sweep arches to `1 + h`.
+//! - **Camera-frame visibility:** a sample draws on the front hemisphere
+//!   (`z > 0`) **or** while arching visibly above the silhouette limb
+//!   (`x² + y² > 1`); it is occluded ONLY behind the opaque globe disc
+//!   (`z <= 0 && x² + y² <= 1`), where it breaks the run — an arch diving
+//!   behind the globe vanishes cleanly at the horizon instead of cutting
+//!   across the disc or ending in space.
+//! - **Contained, not clipped:** [`super::Ortho::new`] reserves the max lift
+//!   in the disc radius, so every drawn sample of every arch stays `RIM_PAD`
+//!   inside the lens body — the arcs never clip against the frame border.
+//! - **One landing per destination (G1):** the deduped destination lands
+//!   directly on its exact coordinates, so the marker ring never flies off
+//!   the disc and the elevated arc ends exactly on it.
 
 use eframe::egui::Pos2;
 
@@ -26,6 +31,14 @@ use super::Ortho;
 /// Sample step along each great circle (degrees of arc — the graticule's
 /// sampling grammar).
 pub const ARC_SAMPLE_DEG: f32 = 3.0;
+/// U2: the lift floor — every arc rises at least this fraction of the globe
+/// radius off the surface, so even a short hop reads as an arch.
+pub const LIFT_MIN: f64 = 0.06;
+/// U2: the lift span — the rise grows linearly with the sweep angle.
+pub const LIFT_SPAN: f64 = 0.18;
+/// U2: the lift ceiling — the tallest arch (a near-antipodal sweep). The
+/// disc radius reserves this factor of headroom (see [`super::Ortho::new`]).
+pub const LIFT_MAX: f64 = 0.26;
 /// Coincident-endpoint guard (radians): a zero-length great circle has no
 /// sweep — the marker already paints the point.
 const COINCIDENT_EPS: f64 = 1e-6;
@@ -39,20 +52,20 @@ fn unit(lat: f32, lon: f32) -> [f64; 3] {
     [p.cos() * l.cos(), p.cos() * l.sin(), p.sin()]
 }
 
-/// [`unit`] inverted: the `(lat, lon)` degrees of a (near-unit) vector.
-fn latlon(v: [f64; 3]) -> (f32, f32) {
-    let lat = v[2].clamp(-1.0, 1.0).asin().to_degrees() as f32;
-    let lon = v[1].atan2(v[0]).to_degrees() as f32;
-    (lat, lon)
+/// U2: the radial lift for a sweep of `omega` radians — `0.06 → 0.24`
+/// linearly in `omega / PI`, clamped to [`LIFT_MIN`, `LIFT_MAX`]: a short
+/// hop barely rises, a hemisphere-crossing arc arches high above the limb.
+pub fn lift(omega: f64) -> f64 {
+    (LIFT_MIN + LIFT_SPAN * (omega / std::f64::consts::PI)).clamp(LIFT_MIN, LIFT_MAX)
 }
 
-/// The great-circle runs from `(lat0, lon0)` to `(lat1, lon1)` (degrees):
-/// every sample is a sphere point projected through the orthographic seam,
-/// and the far side breaks the run. Each returned polyline is a contiguous
-/// near-side stretch that hugs the surface and hides cleanly behind the
-/// horizon. Coincident or antipodal endpoints have no unique great circle
-/// and draw nothing (the marker still paints).
-pub fn great_circle_runs(ortho: &Ortho, from: (f32, f32), to: (f32, f32)) -> Vec<Vec<Pos2>> {
+/// U2: the elevated great-circle samples in world space (globe radius 1.0),
+/// `t = 0 → 1` along the minor arc: each point is the slerp radially lifted
+/// by `1 + h·sin(PI·t)` — the sine envelope pins both endpoints exactly on
+/// the unit sphere and arches the mid-sweep to `1 + h`. Coincident or
+/// antipodal endpoints have no unique great circle and sample nothing (the
+/// marker still paints).
+pub fn elevated_arc(from: (f32, f32), to: (f32, f32)) -> Vec<[f64; 3]> {
     let a = unit(from.0, from.1);
     let b = unit(to.0, to.1);
     let dot = (a[0] * b[0] + a[1] * b[1] + a[2] * b[2]).clamp(-1.0, 1.0);
@@ -62,19 +75,34 @@ pub fn great_circle_runs(ortho: &Ortho, from: (f32, f32), to: (f32, f32)) -> Vec
     }
     let steps = (omega.to_degrees() / ARC_SAMPLE_DEG as f64).ceil() as usize;
     let sin_w = omega.sin();
-    let mut runs = Vec::new();
-    let mut run: Vec<Pos2> = Vec::new();
+    let h = lift(omega);
+    let mut pts = Vec::with_capacity(steps + 1);
     for i in 0..=steps {
         let t = i as f64 / steps as f64;
         let wa = ((1.0 - t) * omega).sin() / sin_w;
         let wb = (t * omega).sin() / sin_w;
-        let v = [
-            wa * a[0] + wb * b[0],
-            wa * a[1] + wb * b[1],
-            wa * a[2] + wb * b[2],
-        ];
-        let (lat, lon) = latlon(v);
-        match ortho.project(lon, lat) {
+        let s = 1.0 + h * (std::f64::consts::PI * t).sin();
+        pts.push([
+            s * (wa * a[0] + wb * b[0]),
+            s * (wa * a[1] + wb * b[1]),
+            s * (wa * a[2] + wb * b[2]),
+        ]);
+    }
+    pts
+}
+
+/// The great-circle runs from `(lat0, lon0)` to `(lat1, lon1)` (degrees):
+/// every elevated sample projects through the camera frame
+/// ([`Ortho::project_vec`]) — front-hemisphere points and arches visibly
+/// above the silhouette limb draw, and a sample behind the opaque disc
+/// breaks the run. Each returned polyline is a contiguous visible stretch:
+/// the arc starts exactly on its start marker, ends exactly on its landing
+/// (or dives behind the horizon), and never floats in space.
+pub fn great_circle_runs(ortho: &Ortho, from: (f32, f32), to: (f32, f32)) -> Vec<Vec<Pos2>> {
+    let mut runs = Vec::new();
+    let mut run: Vec<Pos2> = Vec::new();
+    for v in elevated_arc(from, to) {
+        match ortho.project_vec(v) {
             Some(p) => run.push(p),
             None => flush(&mut runs, &mut run),
         }

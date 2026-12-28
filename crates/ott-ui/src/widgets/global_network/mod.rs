@@ -67,6 +67,8 @@ mod hub_tests;
 #[cfg(test)]
 mod ports_tests;
 #[cfg(test)]
+mod scroll_tests;
+#[cfg(test)]
 mod tests;
 
 use eframe::egui::{self, pos2, Rect, Vec2};

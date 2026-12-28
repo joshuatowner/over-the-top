@@ -5,6 +5,11 @@
 //! UN5 tab bodies). The PORTS lens rides the E15 §6 mock socket table;
 //! the DIAG tab seeds the host-truth fixture measured unprivileged on this
 //! host (DIAG_FEASIBILITY §4, 2026-12-22) — zero fabricated numbers.
+//!
+//! U1 targets: `net_hub_ports_busy_1280x760` (the PORTS tab over the 66-row
+//! busy-host sheet — the grouped-ledger overflow story) and the two
+//! `*_scrolled_1280x760` shots (the wheel-driven scroll viewports at the
+//! bottom of their lists — the last row reachable inside the frame).
 use std::collections::VecDeque;
 use std::net::{IpAddr, Ipv4Addr};
 use std::time::Duration;
@@ -175,6 +180,62 @@ pub(super) fn build_net_hub_ports(cc: &mut eframe::CreationContext<'_>) -> Previ
     PreviewApp::NetHub(Box::new(state))
 }
 
+/// U1 fixture: the 60+-listener busy host for the PORTS tab — the grouped
+/// ledger's overflow story (the viewport carries ~17 groups; the rest are
+/// one wheel away). Unique-port TCP listeners (every fourth one left
+/// unresolved — the honest `— (uid …)` degrade) plus a few unconnected UDP
+/// rows so the census stays mixed; synthetic by contract, like the other
+/// preview sheets.
+fn ports_busy_state() -> GlobalNetworkState {
+    let mut rows: Vec<ott_core::SocketRow> = Vec::new();
+    for i in 0..60u32 {
+        let owned = i % 4 != 3;
+        rows.push(ott_core::SocketRow {
+            proto: ott_core::Proto::Tcp,
+            laddr: if i % 3 == 0 {
+                "0.0.0.0".parse().expect("fixture v4")
+            } else {
+                "127.0.0.1".parse().expect("fixture v4")
+            },
+            lport: 8000 + i as u16,
+            raddr: None,
+            rport: None,
+            state: ott_core::SocketState::Listen,
+            uid: Some(1000),
+            pid: owned.then_some(2000 + i),
+            proc_name: owned.then(|| format!("svc{i:02}")),
+        });
+    }
+    for (addr, port) in [("224.0.0.251", 5353u16), ("0.0.0.0", 5355), ("::", 546)] {
+        rows.push(ott_core::SocketRow {
+            proto: ott_core::Proto::Udp,
+            laddr: addr.parse().expect("fixture udp addr"),
+            lport: port,
+            raddr: None,
+            rport: None,
+            state: ott_core::SocketState::Udp,
+            uid: Some(0),
+            pid: None,
+            proc_name: None,
+        });
+    }
+    let mut resolver =
+        ott_core::GeoResolver::with_backend(Box::new(ott_core::MockGeoDb::standard()));
+    let geo = resolver.status().clone();
+    let labels = ott_ui::widgets::global_network::resolve_geo_labels(&rows, &mut resolver);
+    GlobalNetworkState::build("ott-hud", "josh", rows, geo, labels)
+}
+
+/// U1 target: the PORTS tab over the 60+-listener busy host — the grouped
+/// ledger overflow story (census / search / a list the scroll viewport has
+/// to carry, the silent row break retired).
+pub(super) fn build_net_hub_ports_busy(cc: &mut eframe::CreationContext<'_>) -> PreviewApp {
+    ott_ui::theme::install(cc);
+    let mut state = ports_busy_state();
+    state.set_hub_tab(HubTab::Ports);
+    PreviewApp::NetHub(Box::new(state))
+}
+
 /// UN5 target: the DIAG tab — the host-truth fixture (gateway / DNS / path
 /// cards over the measured ladder).
 pub(super) fn build_net_hub_diag(cc: &mut eframe::CreationContext<'_>) -> PreviewApp {
@@ -211,6 +272,43 @@ fn wifi_persona() -> WifiTabData {
 /// paints the fixture, ready for `render()`.
 pub(super) fn run_net_hub(harness: &mut Harness<'_, PreviewApp>) {
     harness.step();
+}
+
+/// U1: the scrolled variant — the pointer rides `pos` (inside the target
+/// list) and one big wheel gesture drives the scroll viewport to the bottom,
+/// so the shot proves the last row is reachable. egui's wheel convention: a
+/// positive delta moves the content down (reveals what is *above*), so
+/// scrolling *down* to the list tail needs the negative delta. egui smooths
+/// the wheel over frames; the generous step count guarantees arrival.
+fn run_net_hub_scrolled_at(harness: &mut Harness<'_, PreviewApp>, pos: egui::Pos2) {
+    harness.step();
+    harness.hover_at(pos);
+    harness.event(egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta: egui::vec2(0.0, -6000.0),
+        phase: egui::TouchPhase::Move,
+        source: egui::MouseWheelSource::Wheel,
+        modifiers: egui::Modifiers::NONE,
+    });
+    for _ in 0..120 {
+        harness.step();
+    }
+}
+
+/// U1 target: the GLOBAL tab's endpoint ledger scrolled to the bottom — the
+/// 66-row sheet's last rows inside the scroll viewport (the drop-guard note
+/// retired; the pointer rides the ledger column's center).
+pub(super) fn run_net_hub_scrolled(harness: &mut Harness<'_, PreviewApp>) {
+    // The ledger column center at the 1280×760 full-bleed geometry:
+    // content (20,69) → body2 top 255, right column x ∈ [786, 1260].
+    run_net_hub_scrolled_at(harness, egui::pos2(1020.0, 480.0));
+}
+
+/// U1 target: the busy-host PORTS ledger scrolled to the bottom — the last
+/// grouped rows reachable inside the scroll viewport (the pointer rides the
+/// ledger body's center).
+pub(super) fn run_net_hub_ports_scrolled(harness: &mut Harness<'_, PreviewApp>) {
+    run_net_hub_scrolled_at(harness, egui::pos2(640.0, 500.0));
 }
 
 /// The sheet through the real `detail_shell` chrome (full viewport = the

@@ -224,6 +224,24 @@ pub(crate) const TARGETS: &[TargetSpec] = &[
         build: hub::build_net_hub_ports,
     },
     TargetSpec {
+        name: "net_hub_ports_busy_1280x760",
+        size: [1280.0, 760.0],
+        run: hub::run_net_hub,
+        build: hub::build_net_hub_ports_busy,
+    },
+    TargetSpec {
+        name: "net_hub_global_scrolled_1280x760",
+        size: [1280.0, 760.0],
+        run: hub::run_net_hub_scrolled,
+        build: hub::build_net_hub_global,
+    },
+    TargetSpec {
+        name: "net_hub_ports_busy_scrolled_1280x760",
+        size: [1280.0, 760.0],
+        run: hub::run_net_hub_ports_scrolled,
+        build: hub::build_net_hub_ports_busy,
+    },
+    TargetSpec {
         name: "net_hub_diag_1280x760",
         size: [1280.0, 760.0],
         run: hub::run_net_hub,

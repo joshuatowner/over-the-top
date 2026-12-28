@@ -14,20 +14,18 @@
 //! - **UDP honesty:** unconnected UDP rows read `UDP · UNCONN`, never
 //!   `LISTENING` (the type system already forbids it; the paint follows).
 //! - **Ownership honesty:** unresolved rows render the platform-shaped
-//!   `owner_token` degrade (`— (uid 0)` …) in dim ink — never a
-//!   fabricated process name; the census carries the shipped
-//!   `PARTIAL-OWNERSHIP` caveat.
+//!   `owner_token` degrade (`— (uid 0)` …) in dim ink — never a fabricated
+//!   process name; the census carries the `PARTIAL-OWNERSHIP` caveat.
 //! - **Search (NP3 §1.5):** the query matches port / process / address,
-//!   case-insensitive; an empty result is the honest `NO LISTENER` zero,
-//!   visually distinct from the coverage caveat.
-//! - **Framed ledger body (QW8b/M3):** the ledger panel carries `#444` side
-//!   borders and dim filler rules down its remaining height, so a short
-//!   census reads as a finished ruled ledger instead of dead charcoal
-//!   floating above the pinned footnote.
+//!   case-insensitive; an empty result is the honest `NO LISTENER` zero.
+//! - **Framed, scrollable ledger body (QW8b/M3 + U1):** the grouped rows
+//!   live in a real vertical scroll viewport under the pinned column header
+//!   (the silent row break is retired), with `#444` side borders and dim
+//!   filler rules ruling a short census's remaining height.
 //! - **Display-only:** zero kill / elevation affordances anywhere (E15
 //!   §4); monochrome discipline — `#c40606` never fires in this lane.
 
-use eframe::egui::{self, Align2, Pos2, Rect, Stroke, Vec2};
+use eframe::egui::{self, Align2, Margin, Pos2, Rect, Sense, Stroke, Vec2};
 use ott_core::net_ports::{owner_token, Exposure, PortGroup, PortsView, RowLabel};
 
 use crate::{
@@ -51,6 +49,9 @@ pub const ROW_PITCH: f32 = 26.0;
 pub const FOOT_H: f32 = 20.0;
 /// Gap between the stacked sections.
 pub const SECTION_GAP: f32 = 8.0;
+/// The scroll viewport's stable id salt (`Id::unique` hashes
+/// deterministically, so the scroll offset survives sample swaps).
+pub const ROWS_SCROLL_ID: &str = "gn_ports_rows";
 /// Row text inset.
 const ROW_PAD_X: f32 = 12.0;
 /// Search box width.
@@ -64,8 +65,7 @@ const COL_BIND: f32 = 310.0;
 const COL_OWNER: f32 = 530.0;
 
 /// The NP3 §1.2/§4 bind-scope chip wording — **bind scope only**, never a
-/// reachability verdict (firewall state unreadable unprivileged; the chip
-/// must never read as "internet-visible" in either direction).
+/// reachability verdict (firewall state unreadable unprivileged).
 pub fn exposure_label(exposure: &Exposure) -> String {
     match exposure {
         Exposure::Loopback => "LOCAL".to_owned(),
@@ -77,8 +77,7 @@ pub fn exposure_label(exposure: &Exposure) -> String {
     }
 }
 
-/// The honest state token (NP3 §4 rule 3): TCP lens rows are `LISTEN`;
-/// unconnected UDP is `UDP · UNCONN`, never `LISTENING`.
+/// The honest state token (NP3 §4 rule 3): `LISTEN` / `UDP · UNCONN`.
 pub fn state_label(member: &ott_core::net_ports::PortMember) -> &'static str {
     match member.label() {
         RowLabel::Listening => "LISTEN",
@@ -86,10 +85,9 @@ pub fn state_label(member: &ott_core::net_ports::PortMember) -> &'static str {
     }
 }
 
-/// The address display: v6 binds carry brackets (`[::]:8443`), v4 the
-/// plain `addr:port` form; a `::ffff:` bind renders its embedded v4 with
-/// the row's own family (the NP3 §4 rule 6 grammar — the classifier
-/// unwraps, the display keeps the row honest).
+/// The address display: v6 binds carry brackets (`[::]:8443`), v4 the plain
+/// `addr:port` form; a `::ffff:` bind renders its embedded v4 with the row's
+/// own family (the NP3 §4 rule 6 grammar — the classifier unwraps).
 pub fn addr_token(member: &ott_core::net_ports::PortMember) -> String {
     let v6 = member.row.laddr.is_ipv6();
     let full = member.row.laddr.to_string();
@@ -104,10 +102,9 @@ pub fn addr_token(member: &ott_core::net_ports::PortMember) -> String {
     }
 }
 
-/// The owner cell (NP3 §4's degrade chain, via the shipped
-/// [`owner_token`]); a multiplicity group names its first member and the
-/// extra sockets (`sshd (812) · uid 0  +1 more`) — never silently deduped,
-/// never a fabricated name.
+/// The owner cell (NP3 §4's degrade chain, via the shipped [`owner_token`]);
+/// a multiplicity group names its first member and the extra sockets
+/// (`sshd (812) · uid 0  +1 more`) — never silently deduped or fabricated.
 pub fn owner_cell(group: &PortGroup) -> String {
     let first = owner_token(&group.members[0].row);
     match group.members.len() {
@@ -116,9 +113,9 @@ pub fn owner_cell(group: &PortGroup) -> String {
     }
 }
 
-/// The NP3 §1.5 search contract: the query matches `lport`, the process
-/// name and the local address, case-insensitive; an empty query matches
-/// every group. Pure — unit-testable without a context.
+/// The NP3 §1.5 search contract: the query matches `lport`, the process name
+/// and the local address, case-insensitive; an empty query matches every
+/// group. Pure — unit-testable without a context.
 pub fn group_matches(group: &PortGroup, query: &str) -> bool {
     let query = query.trim().to_lowercase();
     if query.is_empty() {
@@ -134,8 +131,7 @@ pub fn group_matches(group: &PortGroup, query: &str) -> bool {
     })
 }
 
-/// The IANA class chip label (NP3 §1.3 — a static dim label, never an
-/// alarm).
+/// The IANA class chip label (NP3 §1.3 — a static dim label, never an alarm).
 fn class_label(class: ott_core::net_ports::PortClass) -> &'static str {
     match class {
         ott_core::net_ports::PortClass::WellKnown => "WELL-KNOWN",
@@ -147,8 +143,7 @@ fn class_label(class: ott_core::net_ports::PortClass) -> &'static str {
 /// Renders the PORTS tab body into `rect`: census strip → search card →
 /// grouped ledger (or the honest `NO LISTENER` zero) → the pinned
 /// bind-scope footnote. `view` is the per-frame [`PortsView`](ott_core::net_ports::PortsView);
-/// the query rides the shared [`GlobalNetworkState`] (user-owned, survives
-/// the sample swap).
+/// the query rides the shared [`GlobalNetworkState`].
 pub fn render_ports_tab(
     ui: &mut egui::Ui,
     rect: Rect,
@@ -178,9 +173,8 @@ pub fn render_ports_tab(
 /// ownership caveat annunciator.
 fn paint_census_strip(ui: &mut egui::Ui, rect: Rect, view: &PortsView) {
     let ctx = ui.ctx();
-    // The strip is the `CENSUS_H` band at the top of the tab body — the
-    // caller stacks the search card below it; the line and the chips ride
-    // the strip's center, never the whole body's.
+    // The `CENSUS_H` band at the top of the tab body; the line and chips
+    // ride the strip's center, never the whole body's.
     let strip = Rect::from_min_size(rect.min, Vec2::new(rect.width(), CENSUS_H));
     let census = &view.census;
     let census_line = format!(
@@ -197,8 +191,7 @@ fn paint_census_strip(ui: &mut egui::Ui, rect: Rect, view: &PortsView) {
         theme::exo(theme::TAG_SIZE),
         theme::INK_PRIMARY,
     );
-    // Exposure census chips (non-zero classes, ledger order) right-anchored
-    // before the ownership caveat.
+    // Exposure census chips (non-zero classes, ledger order) right-anchored.
     let mut chips: Vec<(String, ChipTone)> = Vec::new();
     if let Some(chip) = coverage_chip(census.coverage, census.resolved, census.total()) {
         chips.push(chip);
@@ -221,8 +214,7 @@ fn paint_census_strip(ui: &mut egui::Ui, rect: Rect, view: &PortsView) {
     );
 }
 
-/// The ownership caveat chip (the shipped `PARTIAL-OWNERSHIP` grammar —
-/// a dim caveat state, never red); `None` on full coverage or no rows.
+/// The ownership caveat chip (dim, never red); `None` on full coverage.
 fn coverage_chip(
     coverage: ott_core::OwnerCoverage,
     resolved: usize,
@@ -243,8 +235,7 @@ fn coverage_chip(
     })
 }
 
-/// The per-class bind-scope census (non-zero classes only, ledger order:
-/// loopback → wildcard → iface → multicast → link-local → bound).
+/// The per-class bind-scope census (non-zero classes, ledger order).
 fn exposure_census(view: &PortsView) -> Vec<(&'static str, usize)> {
     let mut counts: [usize; 6] = [0; 6];
     for group in &view.groups {
@@ -276,8 +267,7 @@ fn exposure_census(view: &PortsView) -> Vec<(&'static str, usize)> {
         .collect()
 }
 
-/// The search card: `SEARCH` caption + the real [`egui::TextEdit`] over
-/// the shared query (the settings `#444`-frame grammar) + the result meta.
+/// The search card: `SEARCH` caption + the real [`egui::TextEdit`] query.
 fn paint_search_card(ui: &mut egui::Ui, rect: Rect, state: &mut GlobalNetworkState) {
     let ctx = ui.ctx();
     label_node(ctx, "SEARCH");
@@ -307,9 +297,7 @@ fn paint_search_card(ui: &mut egui::Ui, rect: Rect, state: &mut GlobalNetworkSta
 
 /// QW8b/M3: y positions of the dim filler rules that let the ledger body
 /// take its remaining height — one per row pitch below the last drawn row,
-/// down to the body bottom. Ruled inside the framed panel the empty ledger
-/// body reads as ledger paper (the processes-tray filler grammar, uncapped:
-/// a detail-sheet ledger's ruled slots are rows, not phantom ones).
+/// down to the body bottom (the processes-tray filler grammar, uncapped).
 pub fn ledger_fill_rule_ys(body: Rect, rows_drawn: usize) -> Vec<f32> {
     let mut ys = Vec::new();
     let mut y = body.min.y + COLS_H + rows_drawn as f32 * ROW_PITCH;
@@ -320,13 +308,9 @@ pub fn ledger_fill_rule_ys(body: Rect, rows_drawn: usize) -> Vec<f32> {
     ys
 }
 
-/// The grouped ledger: column headers + one row per `(proto, lport)`
-/// group passing the search; an empty search result is the honest
-/// `NO LISTENER` zero (never confused with the coverage caveat).
-///
-/// QW8b/M3: the body is a framed panel — `#444` side borders plus dim
-/// filler rules for its remaining height — so a short census reads as a
-/// finished ledger instead of ~350px of dead charcoal above the footnote.
+/// The grouped ledger: column headers + one row per `(proto, lport)` group
+/// passing the search; an empty search result is the honest `NO LISTENER`
+/// zero. U1: the rows scroll under the pinned header (QW8b/M3 framed body).
 fn paint_ledger(ui: &mut egui::Ui, rect: Rect, view: &PortsView, query: &str) {
     if rect.height() < COLS_H + ROW_PITCH {
         return;
@@ -375,28 +359,61 @@ fn paint_ledger(ui: &mut egui::Ui, rect: Rect, view: &PortsView, query: &str) {
         );
         return;
     }
-    let row_font = theme::exo(theme::LABEL_SIZE);
-    let mut y = rect.min.y + COLS_H;
-    let mut drawn = 0usize;
-    for group in matched {
-        if y + ROW_PITCH > rect.max.y {
-            break;
-        }
-        paint_group_row(ui, rect, y, group, &row_font);
-        y += ROW_PITCH;
-        drawn += 1;
-    }
-    // QW8b/M3: rule the body's remaining height inside the frame.
-    let filler = Stroke::new(1.0, theme::HAIRLINE);
-    for rule_y in ledger_fill_rule_ys(rect, drawn) {
-        ui.painter()
-            .hline((rect.min.x + 1.0)..=(rect.max.x - 1.0), rule_y, filler);
-    }
+    paint_group_rows_scrolled(ctx, rect, &matched);
 }
 
-/// One ledger row: state token · address(+port) · bind chip · owner ·
-/// class chip. Unresolved owners dim one step (the r2 base-dim grammar);
-/// nothing here is ever hidden by a filter (dim-not-hide).
+/// U1: the real vertical scroll viewport under the pinned column header —
+/// every matched group is a wheel away (the silent `break` is retired).
+fn paint_group_rows_scrolled(ctx: &egui::Context, rect: Rect, matched: &[&PortGroup]) {
+    let body = Rect::from_min_max(
+        Pos2::new(rect.min.x, rect.min.y + COLS_H),
+        Pos2::new(rect.max.x, rect.max.y),
+    );
+    let mut body_ui = egui::Ui::new(
+        ctx.clone(),
+        egui::Id::unique(ROWS_SCROLL_ID),
+        egui::UiBuilder::new().max_rect(body),
+    );
+    // Zero spacing: the viewport starts exactly at the body edges.
+    let prev_spacing = body_ui.spacing().item_spacing;
+    body_ui.spacing_mut().item_spacing = Vec2::ZERO;
+    let row_font = theme::exo(theme::LABEL_SIZE);
+    egui::ScrollArea::vertical()
+        .id_salt(ROWS_SCROLL_ID)
+        .content_margin(Margin::ZERO)
+        .show(&mut body_ui, |ui| {
+            let origin = ui.max_rect().min;
+            // One allocation reserves the full row extent — painter-only
+            // text never advances the cursor, so the viewport must.
+            let content_height = matched.len() as f32 * ROW_PITCH;
+            ui.allocate_rect(
+                Rect::from_min_size(origin, Vec2::new(body.width(), content_height)),
+                Sense::hover(),
+            );
+            for (i, group) in matched.iter().enumerate() {
+                paint_group_row(ui, rect, origin.y + i as f32 * ROW_PITCH, group, &row_font);
+            }
+            // QW8b/M3: filler rules rule the height below the last row.
+            let rows_bottom = origin.y + content_height;
+            let fill = Rect::from_min_max(
+                Pos2::new(rect.min.x, rows_bottom - COLS_H),
+                Pos2::new(
+                    rect.max.x,
+                    (origin.y + ui.clip_rect().height()).max(rows_bottom),
+                ),
+            );
+            let filler = Stroke::new(1.0, theme::HAIRLINE);
+            for rule_y in ledger_fill_rule_ys(fill, 0) {
+                ui.painter()
+                    .hline((rect.min.x + 1.0)..=(rect.max.x - 1.0), rule_y, filler);
+            }
+        });
+    body_ui.spacing_mut().item_spacing = prev_spacing;
+}
+
+/// One ledger row: state token · address(+port) · bind chip · owner · class
+/// chip. Unresolved owners dim one step (the r2 base-dim grammar); nothing
+/// here is ever hidden by a filter (dim-not-hide).
 fn paint_group_row(ui: &mut egui::Ui, rect: Rect, y: f32, group: &PortGroup, font: &egui::FontId) {
     let ctx = ui.ctx();
     let painter = ui.painter();

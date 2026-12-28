@@ -1,13 +1,14 @@
 //! GN3 endpoint ledger panel: the framed process-grouped table (PROC /
 //! PID / CC / REMOTE ADDR : PORT / STATE) over the r2 grammar, with the
-//! dim-not-hide filter inks, the row drop guard and the OWNERSHIP / GEO /
-//! CHURN footnotes pinned to the panel bottom.
+//! dim-not-hide filter inks, the scrollable row viewport (U1: the
+//! `+N MORE ROWS` drop guard retired — every row is a wheel away) and the
+//! OWNERSHIP / GEO / CHURN footnotes pinned to the panel bottom.
 //!
 //! Dim semantics (r2 renders): TIME_WAIT and unresolved-pid rows are
 //! base-dim (`#9A9A9A` ink, `#4D4D4D` bar); when any filter is active the
 //! non-matching rows dim a further step (`#5C5C5C`) — never hidden.
 
-use eframe::egui::{self, Align2, Color32, Pos2, Rect, Stroke, StrokeKind, Vec2};
+use eframe::egui::{self, Align2, Color32, Margin, Pos2, Rect, Sense, Stroke, StrokeKind, Vec2};
 use ott_core::SocketRow;
 
 use crate::{theme, widgets::processes};
@@ -97,8 +98,10 @@ pub const MIN_W: f32 = 360.0;
 pub const LEDGER_CAP: &str = "ENDPOINT LEDGER";
 /// Caption subtitle (r2 verbatim).
 pub const PROCESS_GROUPED: &str = "· process-grouped";
-/// Drop-guard note (the house degrade grammar).
-pub const ROWS_DROPPED: &str = "MORE ROWS — TALLER VIEWPORT";
+/// The scroll viewport's stable id salt (the sysinfo-ledger precedent:
+/// `Id::unique` hashes deterministically, so the scroll offset survives
+/// the 1 Hz sample swap).
+pub const ROWS_SCROLL_ID: &str = "gn_ledger_rows";
 /// Narrow-viewport degrade note.
 pub const TOO_NARROW: &str = "LEDGER TOO NARROW — WIDEN VIEWPORT";
 
@@ -196,92 +199,80 @@ pub fn paint_ledger(ui: &egui::Ui, rect: Rect, state: &GlobalNetworkState) {
         Stroke::new(1.0, theme::HAIRLINE),
     );
     let order: Vec<usize> = state.groups().into_iter().flat_map(|g| g.rows).collect();
-    let plan = ledger_plan(rect, order.len());
-    for (drawn, idx) in order.iter().enumerate().take(plan.drawn) {
-        let cy = plan.rows_top + drawn as f32 * ROW_PITCH + ROW_PITCH / 2.0;
-        paint_row(ui, rect, state, *idx, cy, cc_w);
-    }
-    // QW4b: the drop-guard note owns its own whole row slot below the rows
-    // (the row loop stops at `plan.drawn`), so the last row never rides into
-    // the note and the note never rides into the footnote block.
-    if plan.note {
-        let note = format!("+{} {ROWS_DROPPED}", order.len() - plan.drawn);
-        label_node(ctx, &note);
-        painter.text(
-            Pos2::new(
-                rect.min.x + ROW_PAD_X + BAR_W + 8.0,
-                plan.content_bottom + ROW_PITCH / 2.0,
-            ),
-            Align2::LEFT_CENTER,
-            &note,
-            theme::exo(theme::MICRO_SIZE),
-            theme::INK_DIM,
-        );
-    }
-    paint_footnotes(ui, rect, plan.footnotes_top, state);
+    // U1: the rows live in a real vertical scroll viewport — the column
+    // header above and the footnote block below stay pinned, and every row
+    // is reachable by scrolling (the `+N MORE ROWS` drop guard is retired:
+    // overflow is scroll, never a truncation note). The theme's floating
+    // scrollbar rides the monochrome `fg_stroke` (white on hover) — the
+    // processes-list precedent.
+    let vp = ledger_viewport(rect, order.len());
+    let mut body_ui = egui::Ui::new(
+        ctx.clone(),
+        egui::Id::unique(ROWS_SCROLL_ID),
+        egui::UiBuilder::new().max_rect(vp.viewport),
+    );
+    // Zero the layout spacing so the scroll viewport starts exactly at the
+    // body edges (the sysinfo-ledger / disk-list pattern).
+    let prev_spacing = body_ui.spacing().item_spacing;
+    body_ui.spacing_mut().item_spacing = Vec2::ZERO;
+    egui::ScrollArea::vertical()
+        .id_salt(ROWS_SCROLL_ID)
+        .content_margin(Margin::ZERO)
+        .show(&mut body_ui, |ui| {
+            let origin = ui.max_rect().min;
+            // One allocation reserves the full row extent — painter-only
+            // text never advances the cursor, so without it the viewport
+            // would size to zero and never scroll (the sysinfo T25 anchor
+            // contract: the rects anchor at the scroll content origin).
+            ui.allocate_rect(
+                Rect::from_min_size(origin, Vec2::new(vp.viewport.width(), vp.content_height)),
+                Sense::hover(),
+            );
+            for (drawn, idx) in order.iter().enumerate() {
+                let cy = origin.y + drawn as f32 * ROW_PITCH + ROW_PITCH / 2.0;
+                paint_row(ui, rect, state, *idx, cy, cc_w);
+            }
+        });
+    body_ui.spacing_mut().item_spacing = prev_spacing;
+    paint_footnotes(ui, rect, vp.footnotes_top, state);
 }
 
-/// QW4b: the pure row-budget split (the `disk_detail::body_split` precedent):
-/// how many rows fit above the pinned footnotes, whether the drop-guard note
-/// owns a row slot of its own, and where the footnote block anchors — so the
-/// last row, the `+N MORE ROWS` note and the OWNERSHIP/GEO/CHURN footnotes
-/// never collide at any panel height (the screenshot-0 note rode straight
-/// into the last drawn row).
+/// U1: the pure scroll-viewport split (the `ledger_plan` successor): the
+/// rows viewport between the pinned column header and the pinned footnote
+/// block, the full row-stack extent it scrolls over, and the footnote
+/// anchor. When the rows fit, the viewport hugs the stack and the footnotes
+/// trail it (the PA5 GN-5 sparse-sample grammar); when they overflow, the
+/// viewport bottoms out above the pinned footnotes and every row stays
+/// reachable by scrolling — the `+N MORE ROWS` drop guard is retired.
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub struct LedgerPlan {
-    /// Top of the first row slot (`rect.min.y + CAP_H + COLS_H + 2`).
-    pub rows_top: f32,
-    /// Row slots drawn (the drop guard).
-    pub drawn: usize,
-    /// `true` when the `+N MORE ROWS` note owns the slot below the rows.
-    pub note: bool,
-    /// Top of the note slot — the bottom of the drawn row stack (equals
-    /// [`LedgerPlan::footnotes_top`] when there is no note).
-    pub content_bottom: f32,
+pub struct LedgerViewport {
+    /// The scroll viewport (rows clip here; the header sits above, the
+    /// footnote block below).
+    pub viewport: Rect,
+    /// Full row-stack extent (`row_count * ROW_PITCH`) — the scroll
+    /// content the viewport carries.
+    pub content_height: f32,
     /// Anchor the footnote block trails from (first line centre =
     /// `footnotes_top + FOOT_LEAD`).
     pub footnotes_top: f32,
 }
 
-/// Pure ledger row budget for `rect` over `row_count` rows: rows stack down
-/// from [`LedgerPlan::rows_top`]; when the rows overflow the band the note
-/// claims the last whole slot (rows stop strictly above it), and the
-/// footnote block anchors at or above the pinned bottom minus its own
-/// height. Degenerate rects clamp instead of inverting.
-pub fn ledger_plan(rect: Rect, row_count: usize) -> LedgerPlan {
+/// Pure ledger scroll budget for `rect` over `row_count` rows: the viewport
+/// spans from the row-stack head down to the stack tail when the rows fit
+/// (the footnotes trail it), or to the pinned footnote anchor when they
+/// overflow. Degenerate rects clamp instead of inverting.
+pub fn ledger_viewport(rect: Rect, row_count: usize) -> LedgerViewport {
     let rows_top = rect.min.y + CAP_H + COLS_H + 2.0;
     let pinned = rect.max.y - (FOOT_LEAD + 3.0 * FOOT_PITCH);
-    let band = (pinned - rows_top).max(0.0);
-    let fit = (band / ROW_PITCH).floor().max(0.0) as usize;
-    if row_count <= fit {
-        // Everything fits: no note; the footnote block trails the stack
-        // (the PA5 GN-5 sparse-sample grammar).
-        LedgerPlan {
-            rows_top,
-            drawn: row_count,
-            note: false,
-            content_bottom: rows_top + row_count as f32 * ROW_PITCH,
-            footnotes_top: rows_top + row_count as f32 * ROW_PITCH,
-        }
-    } else if fit >= 1 {
-        // Overflow: the note claims the last whole slot; rows stop above it.
-        LedgerPlan {
-            rows_top,
-            drawn: fit - 1,
-            note: true,
-            content_bottom: rows_top + (fit as f32 - 1.0) * ROW_PITCH,
-            footnotes_top: rows_top + fit as f32 * ROW_PITCH,
-        }
-    } else {
-        // No slot fits at all: no rows, no note; the footnotes trail the
-        // (empty) stack head.
-        LedgerPlan {
-            rows_top,
-            drawn: 0,
-            note: false,
-            content_bottom: rows_top,
-            footnotes_top: rows_top,
-        }
+    let content_height = row_count as f32 * ROW_PITCH;
+    let bottom = (rows_top + content_height).min(pinned).max(rows_top);
+    LedgerViewport {
+        viewport: Rect::from_min_max(
+            Pos2::new(rect.min.x, rows_top),
+            Pos2::new(rect.max.x, bottom),
+        ),
+        content_height,
+        footnotes_top: bottom,
     }
 }
 

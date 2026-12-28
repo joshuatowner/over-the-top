@@ -93,10 +93,11 @@ pub(super) fn paint_globe(
         }
     }
     // PA5 GN-1: markers + the home caption seed the placement set, then each
-    // label takes the first slot that clears it (cluster spread). G1: the
-    // label text is the destination's clean city name when the City DB
-    // resolved one, else the bare `cc` (Country-only DBs). G2: the home boxes
-    // seed the set only while the home marker paints (near side).
+    // label takes the first slot that clears it (cluster spread). The static
+    // globe text is the bare 2-letter country code — one label per country
+    // (the city name rides only the hover tooltip + the ledger's CITY column;
+    // painting city names crowds the disc). G2: the home boxes seed the set
+    // only while the home marker paints (near side).
     let mut placed: Vec<Rect> = plan.near.iter().map(|a| map_2d::marker_box(a.at)).collect();
     if let Some(home) = home {
         let home_caption = format!("HOME · {host}");
@@ -107,7 +108,7 @@ pub(super) fn paint_globe(
             Vec2::new(cap_w, 10.0),
         ));
     }
-    let mut labelled: Vec<String> = Vec::new();
+    let mut labelled: Vec<&str> = Vec::new();
     for (i, arc) in plan.near.iter().enumerate() {
         let is_hot = hot_of(i);
         let (ink, _) = arc_style(arc.crisp, is_hot);
@@ -122,14 +123,10 @@ pub(super) fn paint_globe(
             // sheet's hover vocabulary — a brighter ring, never a fill).
             painter.circle_stroke(arc.at, 5.5, Stroke::new(1.0, theme::PRIMARY));
         }
-        let label = match arc.city.as_deref().filter(|c| !c.is_empty()) {
-            Some(city) => map_2d::city_label(city),
-            None => arc.cc.clone(),
-        };
-        if !labelled.contains(&label)
-            && map_2d::place_cc_label(ui, ortho.body, arc.at, &label, ink, &mut placed)
+        if !labelled.contains(&arc.cc.as_str())
+            && map_2d::place_cc_label(ui, ortho.body, arc.at, &arc.cc, ink, &mut placed)
         {
-            labelled.push(label);
+            labelled.push(&arc.cc);
         }
     }
     // G2 fix 1: the home marker (ring + crosshair ticks + caption) paints

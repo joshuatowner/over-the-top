@@ -109,29 +109,6 @@ pub fn marker_box(at: Pos2) -> Rect {
     Rect::from_center_size(at, Vec2::splat(11.0))
 }
 
-/// City-label budget (G1): a name longer than this gets its parenthetical
-/// sub-district stripped before painting — the decluttered map carries the
-/// short city name, never a fused sub-district run.
-pub const CITY_LABEL_MAX: usize = 24;
-
-/// G1: the clean city label for the lens label pass — strips a trailing
-/// parenthetical sub-district (`Frankfurt am Main (Hessen)`) when the full
-/// name runs past [`CITY_LABEL_MAX`]; short names paint verbatim. Country-only
-/// DBs never reach here (their arcs ride the bare `cc`).
-pub fn city_label(city: &str) -> String {
-    match city.find('(') {
-        Some(open) if city.len() > CITY_LABEL_MAX => {
-            let head = city[..open].trim();
-            if head.is_empty() {
-                city.to_owned()
-            } else {
-                head.to_owned()
-            }
-        }
-        _ => city.to_owned(),
-    }
-}
-
 /// The QW5d highlight grammar: the hovered row's target goes PRIMARY at a
 /// heavier stroke (hover is the explicit pointer intent — it outranks the
 /// filter's dim-not-hide dimming); a crisp row keeps the r2 1.0px sweep.
@@ -219,11 +196,11 @@ fn paint_marker_rings(painter: &egui::Painter, plan: &[ArcPlan], hot_of: &dyn Fn
     }
 }
 
-/// The label pass (G1): the home caption and the marker boxes seed the
-/// placement set, and each label takes the first slot that clears it (the
-/// PA5 GN-1 cluster spread). The label text is the dedup destination's clean
-/// city name when the City DB resolved one ([`city_label`]), else the bare
-/// `cc` (Country-only DBs) — two cities of one country label distinctly, and
+/// The label pass: the home caption and the marker boxes seed the placement
+/// set, and each label takes the first slot that clears it (the PA5 GN-1
+/// cluster spread). The static map text is the bare 2-letter country code —
+/// one label per country (the city name rides only the hover tooltip + the
+/// ledger's CITY column; painting city names crowds the plate carrée) — and
 /// a label that clears nothing stays ledger-only. QW8a-H2: the placement
 /// order follows the tally count descending (stable first-appearance
 /// tiebreak) — in a dense plate-carrée cluster the busiest country claims the
@@ -261,19 +238,15 @@ fn place_cc_labels(
     };
     let mut order: Vec<usize> = (0..plan.len()).collect();
     order.sort_by_key(|&i| rank(plan[i].cc.as_str()));
-    let mut labelled: Vec<String> = Vec::new();
+    let mut labelled: Vec<&str> = Vec::new();
     for &i in &order {
         let arc = &plan[i];
-        let label = match arc.city.as_deref().filter(|c| !c.is_empty()) {
-            Some(city) => city_label(city),
-            None => arc.cc.clone(),
-        };
-        if labelled.contains(&label) {
+        if labelled.contains(&arc.cc.as_str()) {
             continue;
         }
         let (ink, _) = arc_style(arc.crisp, hot_of(i));
-        if place_cc_label(ui, body, arc.at, &label, ink, &mut placed) {
-            labelled.push(label);
+        if place_cc_label(ui, body, arc.at, &arc.cc, ink, &mut placed) {
+            labelled.push(&arc.cc);
         }
     }
 }

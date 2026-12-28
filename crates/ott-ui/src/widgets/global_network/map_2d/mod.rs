@@ -43,7 +43,7 @@ pub mod mask;
 /// the lens body — graticule / continents / arcs / markers / the hover layer.
 mod world;
 pub use world::{
-    arc_style, city_label, label_slot_box, marker_box, pick_label_slot, place_cc_label, LABEL_CLEAR,
+    arc_style, label_slot_box, marker_box, pick_label_slot, place_cc_label, LABEL_CLEAR,
 };
 
 pub use arcs::{

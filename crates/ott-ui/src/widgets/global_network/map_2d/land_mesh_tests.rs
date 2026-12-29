@@ -2,7 +2,11 @@
 //! the frozen per-frame `circle_filled` emission (exact vertex/index
 //! equality at both scale factors — the O2 memory-grid test pattern), and
 //! the `(body, ppp)` cache must hit on unchanged frames and rebuild on a
-//! size change. The legacy loop below is a VERBATIM copy of the loop
+//! size change. LD1 re-anchors the identity to the untextured
+//! tessellation: the builder — and this file's legacy re-run —
+//! tessellate with `prerasterized_discs` off, so every cached vertex
+//! rides `epaint::WHITE_UV` (zero font-atlas UV dependency, pinned
+//! below). The legacy loop below is a VERBATIM copy of the loop
 //! `paint_world` / `paint_dot_matrix` used to run — the independent pin:
 //! if `land_mesh`'s builder ever drifts from it, this fails.
 
@@ -104,7 +108,12 @@ fn cached_land_dots_are_tessellation_identical() {
 
         // (a) the individual `circle_filled` emission the painters used to
         // make — one per land dot, merged by the tessellator into one mesh.
+        // LD1: the frozen contract is the untextured tessellation, so the
+        // legacy re-run flips `prerasterized_discs` exactly like the builder.
+        let prev_discs = ctx.tessellation_options(|o| o.prerasterized_discs);
+        ctx.tessellation_options_mut(|o| o.prerasterized_discs = false);
         let legacy = ctx.tessellate(legacy_shapes(body), ppp);
+        ctx.tessellation_options_mut(|o| o.prerasterized_discs = prev_discs);
         // (b) the cached mesh the P1 painters submit.
         let mesh = land_mesh::land_dot_mesh(&ctx, egui::Id::unique("land_identity"), body);
         let batched = ctx.tessellate(vec![clipped(body, egui::Shape::Mesh(mesh))], ppp);
@@ -119,6 +128,36 @@ fn cached_land_dots_are_tessellation_identical() {
         assert!(!a.vertices.is_empty(), "the test body must carry dots");
         assert_eq!(a.vertices, b.vertices, "vertex mismatch at ppp {ppp}");
         assert_eq!(a.indices, b.indices, "index mismatch at ppp {ppp}");
+    }
+}
+
+/// LD1: zero font-atlas UV dependency — every vertex of the cached mesh
+/// (dense and coarse lattices, both scale factors) rides
+/// `epaint::WHITE_UV` over the default font-atlas `TextureId`, epaint's
+/// documented untextured convention: the atlas's (0,0) texel is always
+/// white, so a later atlas growth/realloc (new glyphs/modals re-rastering
+/// into a bigger atlas) can never squash the dots into dashes or shift
+/// them onto glyph fragments.
+#[test]
+fn cached_land_dots_carry_zero_font_atlas_uv() {
+    for ppp in [1.0, 1.5] {
+        let ctx = font_ctx(ppp);
+        for body in [test_body(), embedded_body()] {
+            let mesh = land_mesh::land_dot_mesh(&ctx, egui::Id::unique("land_uv"), body);
+            assert!(!mesh.is_empty(), "the bodies must carry dots at ppp {ppp}");
+            assert_eq!(
+                mesh.texture_id,
+                egui::epaint::TextureId::default(),
+                "the untextured mesh rides the font atlas at WHITE_UV"
+            );
+            for vertex in &mesh.vertices {
+                assert_eq!(
+                    vertex.uv,
+                    egui::epaint::WHITE_UV,
+                    "every vertex must be untextured at ppp {ppp}"
+                );
+            }
+        }
     }
 }
 

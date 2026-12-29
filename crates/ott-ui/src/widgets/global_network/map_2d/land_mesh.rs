@@ -9,10 +9,16 @@
 //!
 //! Render identity: the cached mesh is tessellated through egui's OWN
 //! pipeline — `Context::tessellate` over the exact `circle_filled` shape
-//! list the per-frame painters used to emit (same tessellation options,
-//! same font-atlas prerasterized discs) — so the vertices are the live
-//! path's vertices by construction. `land_mesh_tests` pins this against a
-//! verbatim re-run of the frozen legacy loop, plus the cache
+//! list the per-frame painters used to emit — with LD1's one deviation:
+//! `prerasterized_discs` off for that single tessellation, so the circles
+//! fall through to the feathered path fill and every vertex lands on
+//! `epaint::WHITE_UV` over the default font-atlas `TextureId` (epaint's
+//! documented untextured convention — the atlas's (0,0) texel is always
+//! white). The cached mesh therefore carries zero font-atlas UV
+//! coordinates and can NEVER squash into horizontal dashes when the live
+//! app's font atlas grows/reallocs on later frames (new glyphs/modals).
+//! `land_mesh_tests` pins this against a verbatim re-run of the frozen
+//! legacy loop under the same flag, the WHITE_UV contract, and the cache
 //! hit/invalidation contract on size change.
 //!
 //! Slots: the pop-out 2D lens and the embedded preview paint with
@@ -235,11 +241,16 @@ fn coarse_dot_shapes(
 }
 
 /// Tessellate the dot shapes once through egui's own pipeline — the same
-/// `Context::tessellate` the frame runs (same options, same font-atlas
-/// prerasterized discs) — and merge the result into one mesh. Every dot
-/// shares one clip rect and one texture (the font atlas), so egui emits a
-/// single mesh primitive in practice; the append loop stays honest for any
-/// split.
+/// `Context::tessellate` the frame runs — and merge the result into one
+/// mesh. LD1: `prerasterized_discs` is flipped off for this single
+/// tessellation (restored right after), so the `circle_filled` dots fall
+/// through to the feathered path fill instead of sampling the font atlas's
+/// prerasterized disc texels: every vertex lands on `epaint::WHITE_UV`
+/// over the default font-atlas `TextureId`. The cached mesh then carries
+/// zero font-atlas UV coordinates, so a later atlas growth/realloc can
+/// never squash the dots into dashes or shift them onto glyph fragments.
+/// Every dot shares one clip rect and one texture, so egui emits a single
+/// mesh primitive in practice; the append loop stays honest for any split.
 fn build_land_dot_mesh(ctx: &egui::Context, body: Rect) -> egui::Mesh {
     let shapes: Vec<egui::epaint::ClippedShape> = dot_shapes(body)
         .into_iter()
@@ -249,8 +260,13 @@ fn build_land_dot_mesh(ctx: &egui::Context, body: Rect) -> egui::Mesh {
             transform_after_tessellation: egui::epaint::emath::TSTransform::IDENTITY,
         })
         .collect();
+    let ppp = ctx.pixels_per_point();
+    let prev_discs = ctx.tessellation_options(|o| o.prerasterized_discs);
+    ctx.tessellation_options_mut(|o| o.prerasterized_discs = false);
+    let prims = ctx.tessellate(shapes, ppp);
+    ctx.tessellation_options_mut(|o| o.prerasterized_discs = prev_discs);
     let mut mesh = egui::Mesh::default();
-    for prim in ctx.tessellate(shapes, ctx.pixels_per_point()) {
+    for prim in prims {
         if let egui::epaint::Primitive::Mesh(part) = prim.primitive {
             mesh.append_ref(&part);
         }

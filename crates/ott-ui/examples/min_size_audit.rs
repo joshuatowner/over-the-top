@@ -237,12 +237,14 @@ impl AuditApp {
             }
             Panel::Disk => {
                 self.disk_hovered = None;
+                // No modal overlay in the audit harness — always interactive.
                 widgets::disk_blobs::paint_display(
                     ui,
                     rect,
                     &mut self.disk_blobs,
                     &self.partitions,
                     &mut self.disk_hovered,
+                    true,
                 );
             }
             Panel::Gpu => widgets::gpu::paint(ui.ctx(), &painter, rect, self.gpu_snapshot.as_ref()),

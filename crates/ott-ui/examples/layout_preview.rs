@@ -439,7 +439,8 @@ fn paint_widgets(ui: &mut egui::Ui, rects: &[(Panel, egui::Rect)], app: &mut Pre
             }
             Panel::Disk => {
                 let (blobs, hov) = (&mut app.disk_blobs, &mut app.disk_hovered);
-                widgets::disk_blobs::paint_display(ui, *r, blobs, &app.partitions, hov);
+                // No modal overlay in the preview harness — always interactive.
+                widgets::disk_blobs::paint_display(ui, *r, blobs, &app.partitions, hov, true);
             }
             Panel::Gpu => widgets::gpu::paint(ui.ctx(), &painter, *r, app.gpu_snapshot.as_ref()),
             Panel::Battery => {}   // BA5: never placed in preview runs.

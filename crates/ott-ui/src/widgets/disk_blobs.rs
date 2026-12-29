@@ -255,19 +255,24 @@ pub fn hover_disk_at(cells: &[ClusteredCell], p: Pt) -> Option<String> {
 /// side capped at 360px) plus the 1px `#444` divider and the T29 list,
 /// sharing one hover state. Returns the clicked disk (DD5 deep-dive
 /// trigger: blob-cell click preferred, list-row click fallback).
+/// `interactive` (NM1): `false` while a modal overlay owns the screen —
+/// the list's scroll area goes inert so the modal keeps the wheel. The
+/// sixth arg rides under the workspace `too_many_arguments` lint.
+#[allow(clippy::too_many_arguments)]
 pub fn paint_display(
     ui: &mut egui::Ui,
     rect: Rect,
     state: &mut DiskBlobsState,
     partitions: &[PartitionInfo],
     hovered: &mut Option<String>,
+    interactive: bool,
 ) -> Option<String> {
     if !chart_visible(rect) {
-        return paint_list(ui, rect, partitions, hovered);
+        return paint_list(ui, rect, partitions, hovered, interactive);
     }
     state.ensure_chart(partitions);
     let Some(clustered) = state.chart() else {
-        return paint_list(ui, rect, partitions, hovered);
+        return paint_list(ui, rect, partitions, hovered, interactive);
     };
     let chart_ui = egui::Ui::new(
         ui.ctx().clone(),
@@ -281,21 +286,25 @@ pub fn paint_display(
         divider.y_range(),
         Stroke::new(1.0, theme::SECONDARY),
     );
-    clicked.or_else(|| paint_list(ui, list_rect(rect), partitions, hovered))
+    clicked.or_else(|| paint_list(ui, list_rect(rect), partitions, hovered, interactive))
 }
 
 /// The T29 partition list as its own top-level child ui (scroll + hover).
+/// `!interactive` (NM1) disables the child: its `disk_list` scroll area
+/// stops consuming the wheel and its rows stop taking hits while a modal
+/// overlay owns the screen.
 fn paint_list(
     ui: &mut egui::Ui,
     rect: Rect,
     partitions: &[PartitionInfo],
     hovered: &mut Option<String>,
+    interactive: bool,
 ) -> Option<String> {
-    let mut child = egui::Ui::new(
-        ui.ctx().clone(),
-        egui::Id::unique("disk_panel"),
-        egui::UiBuilder::new().max_rect(rect),
-    );
+    let mut builder = egui::UiBuilder::new().max_rect(rect);
+    if !interactive {
+        builder = builder.disabled();
+    }
+    let mut child = egui::Ui::new(ui.ctx().clone(), egui::Id::unique("disk_panel"), builder);
     crate::widgets::disk::paint(&mut child, partitions, hovered)
 }
 

@@ -229,28 +229,11 @@ impl OverTheTopApp {
                     );
                 }
                 layout::Panel::Processes => {
-                    // T25: interactive list — needs a real child ui (scroll
-                    // area, hover, sort buttons), not a painter-at.
                     let max_mem = self
                         .memory_snapshot
                         .as_ref()
                         .map_or(snapshot.memory.total, |m| m.total);
-                    let mut child = egui::Ui::new(
-                        ui.ctx().clone(),
-                        egui::Id::unique("processes_panel"),
-                        egui::UiBuilder::new().max_rect(*rect),
-                    );
-                    // T35: a row click opens the process-detail modal.
-                    let opened = widgets::processes::paint(
-                        &mut child,
-                        &self.process_groups,
-                        max_mem,
-                        &mut self.process_sort,
-                    );
-                    if let Some(name) = opened {
-                        self.overlays.process_detail =
-                            Some(widgets::process_detail::ProcessDetailState::open(&name));
-                    }
+                    self.paint_processes_panel(ui, *rect, max_mem);
                 }
                 layout::Panel::Network => {
                     // T27: dotflow lanes + legend row (painter-only, no
@@ -303,18 +286,55 @@ impl OverTheTopApp {
         }
     }
 
+    /// T25: the interactive process list — a real child ui (scroll area,
+    /// hover, sort buttons), not a painter-at.
+    ///
+    /// NM1: while any modal overlay owns the screen the child ui is
+    /// disabled — the `ScrollArea` denies its wheel consumption (the
+    /// `ui.is_enabled()` gate in its wheel branch) and the hit-test
+    /// strips every row/button `CLICK`/`DRAG` — so a wheel over the
+    /// modal only ever scrolls the modal, never the base viewer
+    /// underneath. The list still paints under the dimmed backdrop.
+    fn paint_processes_panel(&mut self, ui: &mut egui::Ui, rect: egui::Rect, max_mem: u64) {
+        let mut child = egui::Ui::new(
+            ui.ctx().clone(),
+            egui::Id::unique("processes_panel"),
+            egui::UiBuilder::new().max_rect(rect),
+        );
+        if self.any_shell_open() {
+            child.disable();
+        }
+        // T35: a row click opens the process-detail modal.
+        let opened = widgets::processes::paint(
+            &mut child,
+            &self.process_groups,
+            max_mem,
+            &mut self.process_sort,
+        );
+        if let Some(name) = opened {
+            self.overlays.process_detail =
+                Some(widgets::process_detail::ProcessDetailState::open(&name));
+        }
+    }
+
     /// T33/DD5: v1 `DiskDisplay` — blob chart + divider + list. A blob
     /// or row click opens the Disk Deep-Dive for the row's parent
     /// physical disk — never for a device the inventory cannot describe
     /// (tmpfs rows, loop devices open nothing).
     fn paint_disk_panel(&mut self, ui: &mut egui::Ui, rect: egui::Rect) {
         self.disk_hovered = None;
+        // NM1: the partition list's scroll area is the base dashboard's
+        // second wheel consumer — inert while any modal overlay owns the
+        // screen (the blob chart's clicks are already absorbed by the
+        // modal backdrops' hit-test, but wheel bypasses occlusion).
+        let interactive = !self.any_shell_open();
         let clicked = widgets::disk_blobs::paint_display(
             ui,
             rect,
             &mut self.disk_blobs,
             &self.disk_partitions,
             &mut self.disk_hovered,
+            interactive,
         );
         if let Some(label) = clicked {
             self.open_disk_detail(&label);

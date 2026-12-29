@@ -68,8 +68,8 @@ fn assembly_seeds_the_settings_draft_from_the_config() {
 }
 
 /// P0.2 consumption: the app's layout options carry the bar gate — the
-/// gate flip reflows the lattice so every panel lands below the 30px band
-/// (the 0px-gap identity itself is pinned by the P0.2 min-size sweep).
+/// gate flip reflows the lattice so every panel lands below the reserved
+/// band (the 0px-gap identity itself is pinned by the P0.2 min-size sweep).
 #[test]
 fn layout_options_consume_the_bar_gate() {
     let size = egui::vec2(1440.0, 900.0);

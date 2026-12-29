@@ -69,11 +69,11 @@ pub enum Panel {
     GlobalNet,
 }
 
-/// P0.2/T9: the title-bar reservation height in points — the 30px chrome
-/// band the unified title bar (wordmark + session strip + alerts chip +
-/// shell cluster) occupies. The rail itself is `widgets::header`'s concern;
-/// this is the layout slot it reserves.
-pub const TOP_BAR_HEIGHT: f32 = 30.0;
+/// P0.2/T9: the title-bar reservation height in points — the 36px chrome
+/// band the unified title bar (hostname title + session strip + alerts
+/// chip + shell cluster) occupies. The rail itself is `widgets::header`'s
+/// concern; this is the layout slot it reserves.
+pub const TOP_BAR_HEIGHT: f32 = 36.0;
 
 /// P0.2/T9: the `TopBarReservation` — the vertical band the unified title
 /// bar occupies: exactly `0.0` when the chrome gate is OFF (zero-gap

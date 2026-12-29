@@ -46,7 +46,8 @@ mod tests;
 /// The r2 drawer geometry: 705×504 (clamped to the screen minus margins).
 pub const DRAWER_W: f32 = 705.0;
 pub const DRAWER_H: f32 = 504.0;
-/// Right/bottom margin — aligned with the bar's 14px right cluster.
+/// Right/bottom margin — the r2 corner grammar (independent of the bar's
+/// rail inset, which tracks the dashboard's lattice margin).
 pub const MARGIN: f32 = 14.0;
 
 // ── Interior layout (drawer-local, r2-derived; refined type scale) ────────

@@ -50,7 +50,7 @@ fn chip_state_ladder_steps_calm_warn_critical() {
 }
 
 /// The right cluster: three 18×18 chips with 8px gaps, right-anchored at
-/// the 14px margin, centred in the 30px band.
+/// the dashboard's outer lattice margin, centred in the band.
 #[test]
 fn cluster_rects_are_right_anchored() {
     let [info, gear, close] = cluster_rects(screen(1440.0));
@@ -59,7 +59,7 @@ fn cluster_rects_are_right_anchored() {
         assert_eq!(rect.height(), CLUSTER_CHIP);
         assert_eq!(rect.min.y, CHIP_Y);
     }
-    assert!((close.max.x - (1440.0 - RIGHT_MARGIN)).abs() < 0.01);
+    assert!((close.max.x - (1440.0 - outer_inset(1440.0))).abs() < 0.01);
     assert!((gear.min.x - (close.min.x - CHIP_GAP - CLUSTER_CHIP)).abs() < 0.01);
     assert!((info.min.x - (gear.min.x - CHIP_GAP - CLUSTER_CHIP)).abs() < 0.01);
 }
@@ -148,20 +148,59 @@ fn session_strip_drops_on_a_cramped_canvas() {
     assert!(tight.chip.max.x < tight.cluster[0].min.x);
 }
 
-/// The reopen chip: right-anchored in the lattice margin at the ON-state
-/// chip column's inset (AB-3), 18px tall, carrying the count + hint.
+/// The reopen chip: right-anchored at the ON-state chip column's horizontal
+/// inset (AB-3), vertically centred in the lattice's top margin so it clears
+/// the panels at any band height, 18px tall, carrying the count + hint.
 #[test]
 fn reopen_chip_lives_in_the_lattice_margin() {
     let ctx = ctx();
     let rect = reopen_chip_rect(&ctx, screen(1440.0), 2);
-    assert_eq!(rect.min.y, CHIP_Y, "same inset as the ON-state chip column");
+    assert_eq!(rect.min.y, REOPEN_Y, "centred in the lattice's top margin");
     assert!(
         rect.max.y < layout::LATTICE_PADDING,
         "must clear the panels"
     );
-    assert!((rect.max.x - (1440.0 - RIGHT_MARGIN)).abs() < 0.01);
+    assert!((rect.max.x - (1440.0 - outer_inset(1440.0))).abs() < 0.01);
     assert_eq!(rect.height(), CHIP_H);
     assert_eq!(reopen_label(2), "ALERTS 2 · ALT+A");
+}
+
+/// The alignment contract: the bar's left title and right cluster sit
+/// exactly on the outer edges of the panels below — the rail tracks the
+/// dashboard's lattice margin ([`outer_inset`]) instead of hugging the
+/// window edges, at every viewport width.
+#[test]
+fn title_and_cluster_track_the_dashboard_outer_margin() {
+    let ctx = ctx();
+    let frame = frame(0, false, "");
+    // 1440×900: the anchor — the inset matches the var_c panels' outer
+    // columns exactly (the panels below set the bar's padding).
+    let layout = title_bar_layout(&ctx, screen(1440.0), &frame);
+    let inset = outer_inset(1440.0);
+    assert!((layout.title.min.x - inset).abs() < 0.01);
+    assert!((layout.cluster[2].max.x - (1440.0 - inset)).abs() < 0.01);
+    let panels = layout::active_panels(
+        egui::vec2(1440.0, 900.0),
+        layout::LayoutOptions {
+            top_bar_enabled: true,
+            ..Default::default()
+        },
+    );
+    let left = panels.iter().map(|(_, r)| r.min.x).fold(f32::MAX, f32::min);
+    let right = panels.iter().map(|(_, r)| r.max.x).fold(f32::MIN, f32::max);
+    assert!(
+        (layout.title.min.x - left).abs() < 0.01,
+        "the title must align with the panels' left edge"
+    );
+    assert!(
+        (layout.cluster[2].max.x - right).abs() < 0.01,
+        "the cluster must align with the panels' right edge"
+    );
+    // The seam is dynamic: a wider canvas shifts the inset with the lattice
+    // centering margin (the bar never hugs the edges at any width).
+    assert!(outer_inset(1920.0) != inset);
+    assert!(outer_inset(1920.0) >= layout::LATTICE_PADDING);
+    assert!(outer_inset(1920.0) < layout::LATTICE_PADDING + layout::LATTICE / 2.0);
 }
 
 /// The title bar's click contract: the hostname title, the `i` / gear / `×`

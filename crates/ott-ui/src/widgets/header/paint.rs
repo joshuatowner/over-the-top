@@ -11,7 +11,7 @@ use super::{title_bar_layout, ChipState, HeaderFrame, HeaderHit, BAR_HEIGHT};
 use crate::theme;
 
 /// The hover underline's offset below the title's box (2px — inside the
-/// 30px band, clear of the bottom hairline).
+/// band, clear of the bottom hairline).
 const TITLE_UNDERLINE_GAP: f32 = 2.0;
 
 /// Paints the ON-state title bar into `ui`'s full rect: the band chrome +

@@ -2,7 +2,7 @@
 //! `steered_3` "Atmospheric Minimal" rail folded around the alerts story
 //! (`refactor/research/v0132_polish/titlebar_alerts_mocks/opt1_*`).
 //!
-//! One 30px chrome band replaces the old separate alerts bar: the computer's
+//! One 36px chrome band replaces the old separate alerts bar: the computer's
 //! hostname left (the clickable title — it opens the SysInfo detail view;
 //! the `OVER·THE·TOP` brand wordmark is the fallback when the host identity
 //! carries no hostname), the quiet right rail carrying the host / session
@@ -60,12 +60,13 @@ pub fn title_text(hostname: &str) -> &str {
 
 /// Chip height (the refined grammar: 18px, centred in the band).
 const CHIP_H: f32 = 18.0;
-/// Chip vertical offset inside the band: `(30 − 18) / 2`.
+/// Chip vertical offset inside the band: `(BAR_HEIGHT − CHIP_H) / 2` — the
+/// chips stay centred at any band height.
 const CHIP_Y: f32 = (BAR_HEIGHT - CHIP_H) / 2.0;
-/// Wordmark left margin (the refined spec pins x=14).
-const WORDMARK_X: f32 = 14.0;
-/// Right margin of the right cluster and the OFF-state reopen chip.
-const RIGHT_MARGIN: f32 = 14.0;
+/// The OFF-state reopen chip's vertical anchor: centred inside the lattice's
+/// guaranteed 25px top margin — the chip floats over the bar-free layout, so
+/// it clears the panels at any band height.
+const REOPEN_Y: f32 = (layout::LATTICE_PADDING - CHIP_H) / 2.0;
 /// Uniform gap between chips and groups (the refined 8px rhythm).
 const CHIP_GAP: f32 = 8.0;
 /// Count chip width (the 24px sharp chip).
@@ -168,6 +169,16 @@ pub enum HeaderHit {
 
 // ── Pure layout (shared by the painter and the tests) ─────────────────────
 
+/// The title bar's horizontal inset — the dashboard's **outer lattice
+/// margin** (`LATTICE_PADDING + lattice_margin(w)`): the left title aligns
+/// with the left edge of the panels below and the right cluster with their
+/// right edge, at every viewport width (the bar never hugs the window
+/// edges). The single seam shared by the title, the right cluster and the
+/// OFF-state reopen chip.
+pub fn outer_inset(screen_width: f32) -> f32 {
+    layout::LATTICE_PADDING + layout::lattice_margin(screen_width)
+}
+
 /// The resolved title-bar layout: every straddling element's box in one
 /// flow (measure-then-paint, the chip grammar at the bar-local sizes), so
 /// the painter and the zero-overlap tests share one geometry.
@@ -191,24 +202,26 @@ pub struct TitleBarRects {
 }
 
 /// Pure hostname-title layout: the clickable left title's rect — left-
-/// anchored at the wordmark margin, vertically centred in the band, sized
-/// to the resolved title text ([`title_text`]). The shared geometry for the
-/// painter, the tests and the snapshot harness's click anchor (the same
-/// pure-layout pattern as [`count_chip_rect`]).
+/// anchored at the dashboard's outer lattice margin ([`outer_inset`]),
+/// vertically centred in the band, sized to the resolved title text
+/// ([`title_text`]). The shared geometry for the painter, the tests and the
+/// snapshot harness's click anchor (the same pure-layout pattern as
+/// [`count_chip_rect`]).
 pub fn title_rect(ctx: &egui::Context, screen: Rect, hostname: &str) -> Rect {
     let cy = screen.min.y + BAR_HEIGHT / 2.0;
     let w = processes::measure(ctx, wordmark_font(), title_text(hostname));
     Rect::from_min_size(
-        Pos2::new(WORDMARK_X, cy - theme::LABEL_SIZE / 2.0),
+        Pos2::new(outer_inset(screen.width()), cy - theme::LABEL_SIZE / 2.0),
         Vec2::new(w, theme::LABEL_SIZE),
     )
 }
 
 /// Pure right-cluster layout: the `i` / gear / `×` chip rects (left →
-/// right), right-anchored at the 14px margin.
+/// right), right-anchored at the dashboard's outer lattice margin
+/// ([`outer_inset`]).
 pub fn cluster_rects(screen: Rect) -> [Rect; 3] {
     let y = screen.min.y + CHIP_Y;
-    let x_close = screen.max.x - RIGHT_MARGIN - CLUSTER_CHIP;
+    let x_close = screen.max.x - outer_inset(screen.width()) - CLUSTER_CHIP;
     let x_gear = x_close - CHIP_GAP - CLUSTER_CHIP;
     let x_info = x_gear - CHIP_GAP - CLUSTER_CHIP;
     [
@@ -236,15 +249,20 @@ fn reopen_label(count: usize) -> String {
 }
 
 /// Pure reopen-chip layout: the rect for the OFF-state corner chip showing
-/// `count` active alerts, right-anchored in the lattice margin at the
-/// **same inset as the ON-state chip column** (AB-3: the toggle must not
-/// visibly shift between the two chrome states).
+/// `count` active alerts, right-anchored at the **same horizontal inset as
+/// the ON-state chip column** ([`outer_inset`] — AB-3: the toggle must not
+/// visibly shift between the two chrome states) and vertically centred in
+/// the lattice's top margin ([`REOPEN_Y`]) so it clears the panels at any
+/// band height.
 pub fn reopen_chip_rect(ctx: &egui::Context, screen: Rect, count: usize) -> Rect {
     let label = reopen_label(count);
     let text_w = processes::measure(ctx, theme::exo(theme::LABEL_SIZE), &label);
     let w = 16.0 + text_w;
     Rect::from_min_size(
-        Pos2::new(screen.max.x - RIGHT_MARGIN - w, screen.min.y + CHIP_Y),
+        Pos2::new(
+            screen.max.x - outer_inset(screen.width()) - w,
+            screen.min.y + REOPEN_Y,
+        ),
         Vec2::new(w, CHIP_H),
     )
 }

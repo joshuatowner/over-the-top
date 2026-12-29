@@ -2154,7 +2154,7 @@ fn mock_global_net_state() -> ott_ui::widgets::global_network::GlobalNetworkStat
 /// AL4/T9: `Alt+A` toggles the unified title bar chrome end-to-end — the
 /// binding lives in the rail's paint pass, so the state flip proves the key
 /// event reached the surface: OFF by default (the snapshot suite stays
-/// untouched), ON after the tap (the 30px band reserves + reflows), back
+/// untouched), ON after the tap (the band reserves + reflows), back
 /// OFF after the second tap (the exact bar-free layout returns).
 #[test]
 fn alt_a_toggles_the_title_bar_chrome() {

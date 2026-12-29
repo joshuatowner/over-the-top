@@ -197,14 +197,14 @@ const P0_2_RESOLUTIONS: [(f32, f32); 5] = [
 ];
 
 /// P0.2: pin the `TopBarReservation` contract — exactly `0.0` when the bar is
-/// OFF (zero-gap identity) and the 28–32px HUD band when ON.
+/// OFF (zero-gap identity) and the 34–38px HUD band when ON.
 #[test]
 fn p0_2_top_bar_reservation_contract() {
     assert_eq!(top_bar_reservation(false), 0.0);
     assert_eq!(top_bar_reservation(true), TOP_BAR_HEIGHT);
     assert!(
-        (28.0..=32.0).contains(&TOP_BAR_HEIGHT),
-        "TOP_BAR_HEIGHT {TOP_BAR_HEIGHT} drifted outside the 28–32px HUD band"
+        (34.0..=38.0).contains(&TOP_BAR_HEIGHT),
+        "TOP_BAR_HEIGHT {TOP_BAR_HEIGHT} drifted outside the 34–38px HUD band"
     );
 }
 

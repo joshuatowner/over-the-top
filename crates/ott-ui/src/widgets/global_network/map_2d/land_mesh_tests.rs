@@ -12,7 +12,7 @@ use eframe::egui::{self, Pos2, Rect, Vec2};
 
 use crate::theme;
 
-use super::{land_mesh, mask, Projection, DOT_R, LAT_BOT, LAT_TOP};
+use super::{land_mesh, mask, Projection, DOT_R, LAND_INK, LAT_BOT, LAT_TOP};
 
 /// A production-ish lens body at an off-origin position (fractional pixel
 /// rounding must match too — the memory O2 test's stance).
@@ -60,7 +60,7 @@ fn legacy_shapes(body: Rect) -> Vec<egui::epaint::ClippedShape> {
                 if mask::is_land(col, mrow) {
                     out.push(clipped(
                         body,
-                        egui::Shape::circle_filled(p, DOT_R, theme::INK_DIM),
+                        egui::Shape::circle_filled(p, DOT_R, LAND_INK),
                     ));
                 }
             }

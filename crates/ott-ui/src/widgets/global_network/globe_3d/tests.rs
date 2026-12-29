@@ -402,8 +402,8 @@ fn surface_ink_fades_without_going_translucent() {
     let centre = surface_ink(1.0);
     assert_eq!(
         centre,
-        crate::theme::INK_DIM,
-        "full ink at the sub-view point"
+        map_2d::LAND_INK,
+        "full ink at the sub-view point (the U3 Option A quiet land tier)"
     );
     for c in [rim, mid, centre] {
         assert_eq!(c.a(), 255, "the ink stays opaque");

@@ -25,9 +25,7 @@ use std::sync::Arc;
 
 use eframe::egui::{self, Rect};
 
-use crate::theme;
-
-use super::{mask, Projection, DOT_R, LAT_BOT, LAT_TOP};
+use super::{mask, Projection, DOT_R, LAND_INK, LAT_BOT, LAT_TOP};
 
 /// The pop-out 2D lens's cache slot (`world::paint_world`).
 const MAP_2D_SLOT: &str = "gn_map_2d_land_dots";
@@ -112,7 +110,7 @@ fn legacy_dot_shapes(body: Rect) -> Vec<egui::Shape> {
         for col in 0..mask::COLS {
             if let Some(p) = proj.project(-180.0 + (col as f32 + 0.5) * mask::STEP, lat) {
                 if mask::is_land(col, mrow) {
-                    out.push(egui::Shape::circle_filled(p, DOT_R, theme::INK_DIM));
+                    out.push(egui::Shape::circle_filled(p, DOT_R, LAND_INK));
                 }
             }
         }

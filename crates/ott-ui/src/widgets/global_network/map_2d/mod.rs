@@ -52,13 +52,15 @@ pub use arcs::{
 };
 
 #[cfg(test)]
+mod ink_tests;
+#[cfg(test)]
 mod land_mesh_tests;
 #[cfg(test)]
 mod tally_tests;
 #[cfg(test)]
 mod tests;
 
-use eframe::egui::{self, Pos2, Rect, Vec2};
+use eframe::egui::{self, Color32, Pos2, Rect, Vec2};
 use ott_core::{GeoStatus, SocketState};
 
 use crate::widgets::global_network::{chrome, GlobalNetworkState, LOCAL, UNRESOLVED};
@@ -73,6 +75,11 @@ pub const LAT_TOP: f32 = 78.0;
 pub const LAT_BOT: f32 = -58.0;
 /// Land-dot radius (the r2 pattern's ~1.1px dots at a 7px pitch).
 pub const DOT_R: f32 = 1.2;
+/// U3 Option A (v0133 W4): the quieter land-dot ink — the study's `#454545`
+/// tier, a step below `theme::INK_DIM`'s `#5C5C5C`, so the white/silver arc
+/// grammar pops against the continents at both the embedded and the pop-out
+/// scales. The 2° mask and [`DOT_R`] stay verbatim — only the ink steps down.
+pub const LAND_INK: Color32 = Color32::from_rgb(0x45, 0x45, 0x45);
 /// Tally band height (`REMOTE COUNTRIES` caption + chips).
 pub const TALLY_H: f32 = 30.0;
 /// Legend band height (glyph swatches + the ledger-only note).

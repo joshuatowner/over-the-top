@@ -14,7 +14,7 @@
 //!   standard equal-area point set — so dot spacing never depends on latitude.
 //! - **Back-face culling:** far-side samples cull through [`Ortho::project`]'s
 //!   `None` — the far side never paints a wrong dot.
-//! - **Depth fade:** the ink scales from [`FADE_FLOOR`] of `INK_DIM` at the
+//! - **Depth fade:** the ink scales from [`FADE_FLOOR`] of `LAND_INK` at the
 //!   limb to full at the sub-view point — the sphere shades toward its rim.
 //! - **GEO-OFFLINE (E15 §3.4):** continent geometry hides until the geo DB
 //!   reports `Loaded` — the gate the GN4 world painter rides (the graticule
@@ -23,7 +23,7 @@
 use eframe::egui::{Color32, Painter, Pos2};
 use ott_core::GeoStatus;
 
-use crate::{theme, widgets::global_network::map_2d};
+use crate::widgets::global_network::map_2d;
 
 use super::Ortho;
 
@@ -34,7 +34,7 @@ pub const DOT_R: f32 = 1.4;
 /// equatorial cell area, so the surface keeps the grid's equatorial density
 /// everywhere instead of converging at the poles.
 pub const FIB_COUNT: usize = 10_000;
-/// Depth-fade floor: the rim-most dots keep this fraction of `INK_DIM`
+/// Depth-fade floor: the rim-most dots keep this fraction of `LAND_INK`
 /// (the limb shades toward the background, never blanks out).
 const FADE_FLOOR: f32 = 0.35;
 /// Golden angle (rad): π(3 − √5) ≈ 137.5078° — the equal-area spiral step.
@@ -90,13 +90,14 @@ pub fn land_dots(ortho: &Ortho) -> Vec<LandDot> {
     out
 }
 
-/// The depth-faded surface ink: `INK_DIM` scaled by the sphere depth with
-/// [`FADE_FLOOR`], so the limb shades toward the background instead of
+/// The depth-faded surface ink: `map_2d::LAND_INK` (the U3 Option A quiet
+/// land tier — the same ink the 2D lenses ride) scaled by the sphere depth
+/// with [`FADE_FLOOR`], so the limb shades toward the background instead of
 /// hard-cutting at the rim. The alpha stays opaque — a translucent dot
 /// would blend into the disc fill and blank out at the limb.
 pub fn surface_ink(depth: f32) -> Color32 {
     let t = FADE_FLOOR + (1.0 - FADE_FLOOR) * depth.clamp(0.0, 1.0);
-    let faded = theme::INK_DIM.gamma_multiply(t);
+    let faded = map_2d::LAND_INK.gamma_multiply(t);
     Color32::from_rgb(faded.r(), faded.g(), faded.b())
 }
 

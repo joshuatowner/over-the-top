@@ -265,9 +265,11 @@ fn paint_dot_matrix(painter: &egui::Painter, proj: &map_2d::Projection) {
 
 /// The arc preview: the GN4 arc plan over the same projection — crisp/dim
 /// per the active filter (dim-not-hide), marker rings without the cc labels
-/// (the compact scale carries no text). QW5d: the hovered row's arc + marker
-/// light up together (the full lens's highlight grammar, scaled to the
-/// compact sheet).
+/// (the compact scale carries no text). U3 Option A: the ink + width ride
+/// [`map_2d::arc_style`] — the same 2-tier contrast grammar as the full
+/// lenses (soft white active / pure white hovered / quiet dim), so the arcs
+/// pop at the compact scale too. QW5d: the hovered row's arc + marker light
+/// up together.
 fn paint_arc_preview(
     painter: &egui::Painter,
     proj: &map_2d::Projection,
@@ -277,15 +279,11 @@ fn paint_arc_preview(
 ) {
     for (i, arc) in plan.iter().enumerate() {
         let is_hot = hot == Some(i);
+        let (ink, w) = map_2d::arc_style(arc.crisp, is_hot);
         let (c0, c1) = map_2d::bow_controls_fit(home, arc.at, proj.body);
-        let ink = if arc.crisp || is_hot {
-            theme::PRIMARY
-        } else {
-            theme::INK_DIM
-        };
         painter.add(egui::epaint::PathShape::line(
             map_2d::bezier_points(home, c0, c1, arc.at),
-            Stroke::new(if is_hot { 1.8 } else { 1.0 }, ink),
+            Stroke::new(w, ink),
         ));
         painter.circle_stroke(
             arc.at,

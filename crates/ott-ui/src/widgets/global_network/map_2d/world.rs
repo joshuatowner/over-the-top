@@ -109,15 +109,23 @@ pub fn marker_box(at: Pos2) -> Rect {
     Rect::from_center_size(at, Vec2::splat(11.0))
 }
 
-/// The QW5d highlight grammar: the hovered row's target goes PRIMARY at a
-/// heavier stroke (hover is the explicit pointer intent — it outranks the
-/// filter's dim-not-hide dimming); a crisp row keeps the r2 1.0px sweep.
-/// The globe lens (QW6c) rides the same one source.
+/// U3 Option A: the unselected active-arc ink — soft white `#B8B8B8`, a step
+/// below full white, so the arcs pop against the quiet `#454545` land dots
+/// instead of glaring white-on-white over dense land (the U3 study's arc
+/// tier; the embedded preview and the globe ride it too).
+const ARC_SOFT: Color32 = Color32::from_rgb(0xB8, 0xB8, 0xB8);
+
+/// The U3 Option A arc-contrast grammar (QW5d highlight, shared by the 2D
+/// map, the embedded preview and the 3D globe): the hovered/selected row
+/// goes pure PRIMARY at 2.4pt (hover is the explicit pointer intent — it
+/// outranks the filter's dim-not-hide dimming), the unselected active arcs
+/// soft white at 1.6pt, and the filtered-out dim arcs the quiet
+/// `theme::INK_DIM` at 1.0pt.
 pub fn arc_style(crisp: bool, hot: bool) -> (Color32, f32) {
     if hot {
-        (theme::PRIMARY, 1.8)
+        (theme::PRIMARY, 2.4)
     } else if crisp {
-        (theme::PRIMARY, 1.0)
+        (ARC_SOFT, 1.6)
     } else {
         (theme::INK_DIM, 1.0)
     }

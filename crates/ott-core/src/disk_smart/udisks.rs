@@ -9,11 +9,14 @@
 //! - **Join:** [`SmartBackend::smart_for`] receives the DD1 kernel name
 //!   (`sda`, `nvme0n1`); the block-device object
 //!   `/org/freedesktop/UDisks2/block_devices/<name>` carries
-//!   `Block.PreferredDevice` (a NUL-terminated C string — `/dev/sda\0`)
-//!   whose basename must equal the requested name, and `Block.Drive`
-//!   points at the drive object. Names outside the D-Bus object-path
-//!   charset (`dm-0`-style hyphens — zvariant rejects them) answer
-//!   `None` (unknown to the backend, per the trait contract).
+//!   `Block.Device` (the authoritative NUL-terminated `/dev/<name>\0`
+//!   node) whose basename must equal the requested name — with
+//!   `Block.PreferredDevice` only as a fallback for hosts that expose no
+//!   `Block.Device` (a `/dev/disk/by-id/...` symlink there must never
+//!   falsely fail the join, W1). `Block.Drive` points at the drive
+//!   object. Names outside the D-Bus object-path charset (`dm-0`-style
+//!   hyphens — zvariant rejects them) answer `None` (unknown to the
+//!   backend, per the trait contract).
 //! - **ATA** (`org.freedesktop.UDisks2.Drive.Ata`): `SmartSupported` /
 //!   `SmartEnabled` / `SmartFailing` / `SmartPowerOnSeconds` /
 //!   `SmartTemperature` (double, **Kelvin**, 0 = not collected) /
@@ -99,6 +102,19 @@ fn preferred_device_basename(raw: &[u8]) -> Option<&str> {
     let text = std::str::from_utf8(raw).ok()?.trim_end_matches('\0');
     let (_, name) = text.rsplit_once('/')?;
     (!name.is_empty()).then_some(name)
+}
+
+/// DD1 join-key resolution (W1): `Block.Device` is the authoritative
+/// `/dev/<name>` node (always `/dev/nvme0n1` for an NVMe namespace), so
+/// it is verified first; `Block.PreferredDevice` is only a fallback for
+/// hosts that expose no `Block.Device`. A `/dev/disk/by-id/...` symlink
+/// in `PreferredDevice` therefore never falsely fails the join (and thus
+/// never triggers a false `SMART UNAVAILABLE`).
+fn drive_matches_disk(device: Option<&[u8]>, preferred: &[u8], disk: &str) -> bool {
+    match device {
+        Some(raw) => preferred_device_basename(raw) == Some(disk),
+        None => preferred_device_basename(preferred) == Some(disk),
+    }
 }
 
 /// Decode UDisks' NVMe critical-warning string array (empty = healthy)
@@ -299,13 +315,18 @@ impl SmartBackend for UdisksSmartBackend {
     }
 }
 
-/// The DD1 join: block-device object → `Block.PreferredDevice` basename
-/// must equal the requested kernel name → follow `Block.Drive`.
+/// The DD1 join: block-device object → `Block.Device` basename (the
+/// authoritative `/dev/<name>` node) must equal the requested kernel name,
+/// falling back to `Block.PreferredDevice` only when `Block.Device` is
+/// absent → follow `Block.Drive`.
 fn drive_object_path(conn: &Connection, disk: &str) -> Option<OwnedObjectPath> {
     let path = format!("{UDISKS_ROOT}/block_devices/{disk}");
     let block = Proxy::new(conn, UDISKS_DEST, path.as_str(), BLOCK_IFACE).ok()?;
-    let preferred: Vec<u8> = block.get_property("PreferredDevice").ok()?;
-    if preferred_device_basename(&preferred)? != disk {
+    // `Block.Device` is the authoritative join key; `PreferredDevice` is
+    // only a fallback (a by-id symlink there must never fail the join).
+    let device: Option<Vec<u8>> = block.get_property("Device").ok();
+    let preferred: Vec<u8> = block.get_property("PreferredDevice").unwrap_or_default();
+    if !drive_matches_disk(device.as_deref(), &preferred, disk) {
         return None;
     }
     let drive: OwnedObjectPath = block.get_property("Drive").ok()?;

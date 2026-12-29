@@ -8,8 +8,8 @@ use std::collections::HashMap;
 use zbus::zvariant::OwnedValue;
 
 use super::{
-    ata_attribute, ata_health, decode_critical_warning, kelvin_to_celsius, log_u64, log_u8,
-    nvme_health, preferred_device_basename, valid_device_name, UdisksSmartBackend,
+    ata_attribute, ata_health, decode_critical_warning, drive_matches_disk, kelvin_to_celsius,
+    log_u64, log_u8, nvme_health, preferred_device_basename, valid_device_name, UdisksSmartBackend,
 };
 use crate::disk_deep::{DiskInventoryProvider, SystemDiskInventory};
 use crate::{SmartBackend, SmartHealth, SmartSnapshot, SmartUnavailableReason};
@@ -56,6 +56,31 @@ fn preferred_device_basename_rejects_malformed() {
     assert_eq!(preferred_device_basename(b"/dev/"), None);
     assert_eq!(preferred_device_basename(b"sda"), None); // no path
     assert_eq!(preferred_device_basename(&[0xff, 0xfe]), None); // not UTF-8
+}
+
+// ---------------------------------------------------------------------------
+// DD1 join-key resolution (W1): Block.Device is authoritative, PreferredDevice
+// is only a fallback — a by-id PreferredDevice symlink must never fail the join
+// ---------------------------------------------------------------------------
+
+#[test]
+fn block_device_joins_even_when_preferred_is_by_id_symlink() {
+    // W1 regression: Block.Device is the authoritative /dev/nvme0n1 node, so
+    // the join succeeds even when PreferredDevice is a /dev/disk/by-id/...
+    // symlink (which must never trigger a false SMART UNAVAILABLE).
+    let device = b"/dev/nvme0n1\0";
+    let preferred = b"/dev/disk/by-id/nvme-KXG80ZNV256G_2401004900055\0";
+    assert!(drive_matches_disk(Some(device), preferred, "nvme0n1"));
+}
+
+#[test]
+fn preferred_device_is_only_a_fallback_when_device_absent() {
+    // No Block.Device: fall back to PreferredDevice's basename.
+    assert!(drive_matches_disk(None, b"/dev/sda\0", "sda"));
+    // A by-id symlink still fails honestly when it is the only source
+    // (never fabricate a join the host did not confirm).
+    let by_id = b"/dev/disk/by-id/nvme-KXG80ZNV256G_2401004900055\0";
+    assert!(!drive_matches_disk(None, by_id, "nvme0n1"));
 }
 
 // ---------------------------------------------------------------------------

@@ -42,7 +42,7 @@ pub(crate) mod bands;
 /// reset + the quiet `N.N× · RESET` pill. Every seam is pure; the single
 /// egui surface is [`view::apply_interactions`].
 mod view;
-pub use view::{Map2DView, ZOOM_MAX, ZOOM_MIN};
+pub use view::{wheel_factor, Map2DView, ZOOM_MAX, ZOOM_MIN};
 /// QW5d: the pure pointer-hit seam (nearest-target selection + the tooltip
 /// readout grammar) — the painters stay thin, the hit contract testable.
 pub mod hover;

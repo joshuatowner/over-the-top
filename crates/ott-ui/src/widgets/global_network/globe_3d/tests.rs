@@ -141,6 +141,7 @@ fn great_circle_arcs_never_leave_the_body() {
                 GlobeView {
                     yaw: yaw as f32,
                     pitch,
+                    ..Default::default()
                 },
             );
             let plan = arc_plan(&mock(), &o);
@@ -224,6 +225,7 @@ fn occluded_arcs_emerge_from_the_limb() {
         GlobeView {
             yaw: 180.0,
             pitch: 0.0,
+            ..Default::default()
         },
     );
     let home_geo = (map_2d::HOME_LAT, map_2d::HOME_LON);

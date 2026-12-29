@@ -202,6 +202,14 @@ pub(crate) const TARGETS: &[TargetSpec] = &[
         run: net::run_global_net,
         build: net::build_global_net_3d_polar,
     },
+    // NM3: the globe at the task's max zoom (2.5×) over the City-DB
+    // showcase — the US-metros zoom verification shot.
+    TargetSpec {
+        name: "global_net_3d_globe_zoomed_1280x760",
+        size: [1280.0, 760.0],
+        run: net::run_global_net,
+        build: net::build_global_net_3d_zoomed,
+    },
     TargetSpec {
         name: "global_net_3d_globe_hover_1280x760",
         size: [1280.0, 760.0],

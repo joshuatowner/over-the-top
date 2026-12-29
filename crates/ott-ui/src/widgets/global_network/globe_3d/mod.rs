@@ -39,6 +39,12 @@
 //!   inside the body; a mid-drag pointer is committed to the view, not a
 //!   target. The hit seam is pure ([`hover`]) and rides the 2D map's
 //!   tolerances / tooltip grammar (one source).
+//! - **Wheel zoom (NM3):** `1.0×`–`2.5×` scroll-wheel zoom rides
+//!   [`GlobeView::zoom`] — [`Ortho::new`] scales the disc radius by it, so
+//!   every seam magnifies through the one projection; the near/far split
+//!   stays angular, so zooming never moves the horizon. The lens meta
+//!   carries the live factor while zoomed, and a double-click resets the
+//!   whole view ([`zoom::apply_interactions`]).
 //! - **Sharp grammar (P0.1):** 0px corners, monochrome inks; `#c40606` never
 //!   fires (no critical net state in this feature).
 
@@ -52,6 +58,11 @@ mod land;
 /// QW6c line-budget split: the globe body painter (rim → graticule → surface
 /// → arcs → markers → home) + the hover layer; [`paint_lens`] owns the frame.
 mod world;
+/// NM3: the zoom seam — the wheel-zoom clamps + the lens's single egui
+/// interaction surface (drag rotate + wheel zoom + double-click reset).
+mod zoom;
+/// NM3: the zoom re-exports (the task-bounds grammar, one source).
+pub use zoom::{ZOOM_MAX, ZOOM_MIN};
 
 /// G2: the opposite-side-of-sphere pins — the near-side-only HOME marker and
 /// the far destinations' limb wrap-over stubs.
@@ -68,8 +79,12 @@ mod land_tests;
 mod lift_tests;
 #[cfg(test)]
 mod tests;
+/// NM3: the zoom-seam pins — the clamps, the orthographic magnification, the
+/// meta prefix + the headless wheel/reset wiring.
+#[cfg(test)]
+mod zoom_tests;
 
-use eframe::egui::{Id, Pos2, Rect, Sense, Vec2};
+use eframe::egui::{Pos2, Rect, Vec2};
 
 use crate::widgets::global_network::{chrome, map_2d, GlobalNetworkState};
 
@@ -89,15 +104,17 @@ pub const FAR_SIDE_LOW_FRAC: f32 = 0.18;
 /// Legend tail (r2 grammar).
 pub const LEGEND_TAIL: &str = "· hidden far-side endpoints stay in the ledger";
 
-/// The globe view: yaw / pitch (degrees) off the design-home center. The
-/// drag handler accumulates into it; [`GlobeView::center`] is the projection
-/// center after clamping.
+/// The globe view: yaw / pitch (degrees) off the design-home center + the
+/// NM3 wheel-zoom factor. The drag handler accumulates into it;
+/// [`GlobeView::center`] is the projection center after clamping.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct GlobeView {
     /// Horizontal rotation about the globe axis (degrees).
     pub yaw: f32,
     /// Vertical tilt (degrees), clamped so the center stays on the sphere.
     pub pitch: f32,
+    /// NM3: the wheel-zoom factor (`1.0×`–`2.5×`; every seam clamps).
+    pub zoom: f32,
 }
 
 impl Default for GlobeView {
@@ -105,6 +122,7 @@ impl Default for GlobeView {
         Self {
             yaw: 0.0,
             pitch: 0.0,
+            zoom: zoom::ZOOM_MIN,
         }
     }
 }
@@ -156,11 +174,15 @@ impl Ortho {
     /// — an elevated great circle arches to `(1 + LIFT_MAX) × radius` above
     /// the limb, so the radius shrinks by that factor and every drawn sample
     /// keeps `RIM_PAD` of clearance inside the body border (the arch never
-    /// clips abruptly against the top/bottom frame edge).
+    /// clips abruptly against the top/bottom frame edge). NM3: the radius
+    /// scales with the view zoom (× 1.0 is exact — the identity geometry
+    /// never shifts); the lift headroom scales with it, so the arc invariant
+    /// survives the magnification (the body clip takes over containment).
     pub fn new(body: Rect, view: GlobeView) -> Self {
-        let radius = ((body.width().min(body.height()) / 2.0 - RIM_PAD)
+        let radius = (((body.width().min(body.height()) / 2.0 - RIM_PAD)
             / (1.0 + arcs::LIFT_MAX as f32))
-            .max(8.0);
+            .max(8.0))
+            * zoom::clamp_zoom(view.zoom);
         Self {
             body,
             view,
@@ -392,30 +414,38 @@ fn bump_tally(counts: &mut Vec<(String, usize)>, cc: String, n: usize) {
     }
 }
 
-/// The lens-frame meta (r2 grammar): the live view center.
+/// The lens-frame meta (r2 grammar): the live view center, carrying the NM3
+/// zoom factor while zoomed (the identity view keeps the frozen grammar).
 pub fn globe_meta(view: &GlobeView) -> String {
     let (lat, lon) = view.center();
     let lon = wrap180(lon);
-    format!(
+    let center = format!(
         "centered on {:.1}°{} {:.1}°{}",
         lat.abs(),
         if lat >= 0.0 { "N" } else { "S" },
         lon.abs(),
         if lon >= 0.0 { "E" } else { "W" },
-    )
+    );
+    if view.zoom > zoom::ZOOM_MIN {
+        format!("{:.1}× · {center}", view.zoom)
+    } else {
+        center
+    }
 }
 
 /// Renders the whole left lens column in globe mode: the reserved GN3 frame,
 /// the orthographic body (graticule → rim → arcs → markers → home), the
-/// far-side readout, the tally band and the globe legend. Dragging the body
-/// rotates yaw/pitch on the shared state; the same allocation carries the
+/// far-side readout, the tally band and the globe legend. The body allocation
+/// is the lens's single interaction surface ([`zoom::apply_interactions`]):
+/// dragging rotates yaw/pitch on the shared state, the wheel zooms
+/// `1.0×`–`2.5×`, a double-click resets, and the same allocation carries the
 /// QW6c hover probe (suppressed mid-drag).
 pub fn paint_lens(ui: &mut egui::Ui, rect: Rect, state: &mut GlobalNetworkState) {
     chrome::paint_lens_frame(ui, rect, state);
     // The single geometry seam — the same lens body the 2D map frames (the
     // preview harness + the hover probe aim through it).
     let body = map_2d::lens_body(rect);
-    let pointer = apply_drag(ui, state, body);
+    let pointer = zoom::apply_interactions(ui, state, body);
     if body.width() > 40.0 && body.height() > 40.0 {
         let ortho = Ortho::new(body, *state.globe());
         let plan = arc_plan(state, &ortho);
@@ -433,28 +463,4 @@ pub fn paint_lens(ui: &mut egui::Ui, rect: Rect, state: &mut GlobalNetworkState)
         Vec2::new(rect.width(), map_2d::LEGEND_H),
     );
     bands::paint_legend(ui, legend_band);
-}
-
-/// Drag-to-rotate: while the body is dragged the pointer delta feeds the
-/// view (the previous position lives in egui memory; hover never rotates).
-/// QW6c: the same allocation carries the hover probe — the pointer position
-/// drives the highlight + tooltip in [`world::paint_globe`], suppressed
-/// mid-drag (the pointer is committed to the view, not to a target).
-fn apply_drag(ui: &mut egui::Ui, state: &mut GlobalNetworkState, body: Rect) -> Option<Pos2> {
-    let resp = ui.allocate_rect(body, Sense::drag());
-    let id = Id::unique("globe_3d_drag_pos");
-    if resp.dragged() {
-        if let Some(pos) = resp.interact_pointer_pos() {
-            let prev = ui.ctx().data_mut(|d| d.get_temp::<Pos2>(id));
-            ui.ctx().data_mut(|d| d.insert_temp(id, pos));
-            if let Some(prev) = prev {
-                state.globe_mut().apply_drag(pos - prev);
-            }
-        }
-        return None;
-    }
-    ui.ctx().data_mut(|d| {
-        d.remove::<Pos2>(id);
-    });
-    resp.hover_pos()
 }

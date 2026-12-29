@@ -52,6 +52,18 @@ pub(super) fn build_global_net_3d_polar(cc: &mut eframe::CreationContext<'_>) ->
     PreviewApp::GlobalNet(Box::new(state))
 }
 
+/// NM3 target: the globe at the task's max zoom (2.5×) over the City-DB
+/// showcase — home-centered, the US metros (home · Ashburn · Toronto ·
+/// Dallas · Seattle · Mountain View) fill the magnified disc (the zoomed
+/// verification shot for `v3_map_zoom/`).
+pub(super) fn build_global_net_3d_zoomed(cc: &mut eframe::CreationContext<'_>) -> PreviewApp {
+    ott_ui::theme::install(cc);
+    let mut state = showcase::city_showcase_state();
+    state.set_lens_mode(ott_ui::widgets::global_network::LensMode::Globe3D);
+    state.globe_mut().zoom = ott_ui::widgets::global_network::globe_3d::ZOOM_MAX;
+    PreviewApp::GlobalNet(Box::new(state))
+}
+
 /// GN3 sanity target: the `discord` process filter active — the four
 /// discord rows stay crisp while every other row dims (r2 filter render).
 pub(super) fn build_global_net_discord(cc: &mut eframe::CreationContext<'_>) -> PreviewApp {

@@ -2,7 +2,7 @@
 //! squarified treemap inside the framed viz body (the FU4 frame owns
 //! everything around it). Both painters share one cell model ([`VizData`]):
 //! the current node's size-desc children with positive size (boundary stubs
-//! excluded — `NO SIZE = NO AREA`; the treemap footnote carries their story)
+//! excluded — `NO SIZE = NO AREA`; the ledger chip carries their story)
 //! plus the subdivision branch (the largest kid that owns sized children),
 //! which ring 2 / the depth-2 blocks draw.
 //!

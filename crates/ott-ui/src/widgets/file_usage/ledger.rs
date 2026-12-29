@@ -1,7 +1,9 @@
 //! FU4 ledger column: the sorted GB-desc folder ledger with `1 SKIPPED` /
-//! `MOUNT-BOUNDARY` chips, proportional luminance bars, the hardlink +
-//! sum footnotes, the pinned read-only footer and the non-destructive
-//! `Reveal` / `Copy path` row actions (E14 §5).
+//! `MOUNT-BOUNDARY` chips, proportional luminance bars and the
+//! non-destructive `Reveal` / `Copy path` row actions (E14 §5). FU2 stripped
+//! the r2 cruft (sum-check / hardlink footnotes, drop-guard note, pinned
+//! read-only footer); only the fresh `COPIED · <path>` action feedback
+//! survives ([`super::ledger_foot`]).
 
 use eframe::egui::{self, Align2, Color32, Pos2, Rect, Sense, Stroke, StrokeKind, Vec2};
 
@@ -17,10 +19,9 @@ use super::{comma, gb1, label_node, rank_color, FileUsageState, RevealOpener, Sc
 // QW8b/N7 line-budget split: the slack-absorbing pitch seam lives in
 // `pitch` (re-exported here so the widget's public surface stays put).
 pub use super::pitch::{row_pitch, ROW_PITCH_SLACK};
-// QW8b line-budget split: the footnote stack + pinned footer live in
-// `ledger_foot` (the resolvers re-exported for the widget's surface).
-pub use super::ledger_foot::{linked_note, sum_line};
-use super::ledger_foot::{paint_footer, paint_footnotes};
+// QW8b line-budget split: the surviving copy-feedback footnote lives in
+// `ledger_foot`.
+use super::ledger_foot::paint_footnotes;
 
 /// Row pitch (the r2 54px ledger rhythm).
 pub const ROW_PITCH: f32 = 54.0;
@@ -40,19 +41,13 @@ pub const ICON_GAP: f32 = 6.0;
 pub const FOOTNOTE_LEAD: f32 = 12.0;
 /// Footnote line pitch.
 pub const FOOTNOTE_PITCH: f32 = 16.0;
-/// Footer band height (pinned to the panel bottom).
-pub const FOOTER_H: f32 = 22.0;
-/// The read-only footer (r2 verbatim).
-pub const FOOTER: &str = "READ-ONLY · NO SHELL · NO PRIVILEGES · NO DELETE ACTIONS";
 /// The sort caption tail (r2: `CHILDREN OF ~ · SORTED GB` + the ▾ mark).
 pub const SORT_CAPTION: &str = "SORTED GB";
 /// Boundary-row count meta (r2: the dashed `— NOT SCANNED` stub).
 pub const NOT_SCANNED: &str = "NOT SCANNED";
-/// Narrow-viewport drop guard note (the house degrade grammar).
-pub const ROWS_DROPPED: &str = "MORE ROWS — WIDEN VIEWPORT";
 
-/// The whole ledger column: framed panel, caption strip, sorted rows,
-/// footnotes and the pinned read-only footer.
+/// The whole ledger column: framed panel, caption strip, sorted rows and
+/// the fresh copy-feedback line.
 pub fn paint_ledger(
     ui: &mut egui::Ui,
     rect: Rect,
@@ -68,9 +63,8 @@ pub fn paint_ledger(
     );
     paint_caption(ui, rect, state);
     let rows_top = rect.min.y + super::chrome::CAP_H;
-    let rows = paint_rows(ui, rect, rows_top, state, opener);
-    paint_footnotes(ui, rect, rows, state, now);
-    paint_footer(ui, rect);
+    let rows_bottom = paint_rows(ui, rect, rows_top, state, opener);
+    paint_footnotes(ui, rect, rows_bottom, state, now);
 }
 
 /// Caption strip: `CHILDREN OF <dir> · SORTED GB ▾` left, `<n> ENTRIES`
@@ -121,15 +115,16 @@ fn paint_caption(ui: &mut egui::Ui, rect: Rect, state: &FileUsageState) {
 
 /// The sorted rows: name + chips + proportional bar + GB + count meta; each
 /// row is a click target that drills in and hover reveals the action icons.
-/// Returns the y below the last drawn row and the dropped-row count (the
-/// narrow-viewport drop guard).
+/// Returns the y below the last drawn row (FU2: the rows fill down to a
+/// one-line reserve for the copy-feedback note; the overflow rows arrive
+/// with the FU5 scroll list).
 fn paint_rows(
     ui: &mut egui::Ui,
     rect: Rect,
     top: f32,
     state: &mut FileUsageState,
     opener: &dyn RevealOpener,
-) -> (f32, usize) {
+) -> f32 {
     let kids = state.children();
     let max_gb = kids
         .iter()
@@ -138,17 +133,16 @@ fn paint_rows(
         .max()
         .unwrap_or(0);
     let bar_zone = rect.width() * BAR_FRAC;
-    let floor = rect.max.y - FOOTER_H - 2.0 * FOOTNOTE_PITCH - FOOTNOTE_LEAD;
+    let floor = rect.max.y - FOOTNOTE_LEAD - FOOTNOTE_PITCH;
     // PA5 FU-1: in-flight row totals are the arena snapshot — GB figures `~`.
     let scanning = matches!(state.state(), ScanState::Scanning);
     // QW8b/N7: the pitch absorbs the column's slack (capped) so a short list
     // fills the framed panel down to its footnotes.
     let pitch = row_pitch(top, floor, kids.len());
     let mut y = top;
-    let mut drawn = 0;
     for (rank, &idx) in kids.iter().enumerate() {
         if y + pitch > floor {
-            return (y, kids.len() - drawn);
+            return y;
         }
         // Cloned so the row painter never holds an arena borrow across the
         // mutable drill mutation below.
@@ -170,9 +164,8 @@ fn paint_rows(
             opener,
         );
         y += pitch;
-        drawn += 1;
     }
-    (y, 0)
+    y
 }
 
 /// One ledger row: name + chips, proportional bar, GB + count meta, the

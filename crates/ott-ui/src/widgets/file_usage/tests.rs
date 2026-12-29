@@ -15,7 +15,8 @@ use crate::widgets::{
             completed_counters, header_meta, scanning_counters, stats_chip, ACTIONS_W, TOGGLE_W,
         },
         comma, elapsed_s, gb1, ledger,
-        ledger::{linked_note, row_meta, sum_line},
+        ledger::row_meta,
+        partition::partition_pct,
         rank_color, FileUsageState, RevealOpener, ScanState, VizMode, COPY_PATH_FRESH_S, TITLE,
     },
     testutil::{click_at, cursor_icon_at},
@@ -168,42 +169,21 @@ fn row_meta_follows_the_r2_grammar() {
         .contains(NodeFlags::MOUNT_BOUNDARY));
 }
 
-/// The r2 footnote contracts: the sum-check line and the hardlink twin
-/// story, both derived from the mock arena/ledger (never hardcoded).
+/// FU2: the top partition band is fed by real volume stats — hidden when
+/// unknown, rounded percent off the used/total pair (the ≥90% tier arms the
+/// red ink downstream); the r2 sum-check / hardlink footnotes are gone.
 #[test]
-fn footnotes_match_the_r2_strings() {
-    let state = FileUsageState::mock_completed();
-    assert_eq!(
-        sum_line(&state),
-        "SUM · 52.3+31.0+18.4+11.4+9.6+4.2+1.1 = 128.0 GB"
-    );
-    assert_eq!(
-        linked_note(&state).as_deref(),
-        Some("LINKED · UBUNTU.ISO 4.7 GB IN DOWNLOADS + VIDEOS · DEDUP OFF")
-    );
-    let mut solo = FileUsageState::mock_completed();
-    // No twin pair left → no LINKED footnote.
-    solo.top_files.truncate(1);
-    assert!(linked_note(&solo).is_none());
-}
-
-/// PA5 FU-1: while the walk is in flight every ledger GB figure carries the
-/// `~` indeterminate mark, so the frame never shows two conflicting truths.
-#[test]
-fn scanning_sum_line_is_indeterminate() {
-    let mut state = FileUsageState::new("~");
-    let tree = ott_core::mock_file_usage_tree();
-    for (idx, node) in tree.nodes.iter().enumerate().take(3) {
-        state.apply(&ScanEvent::DirFinished(ott_core::DirFinished {
-            idx: idx as u32,
-            node: node.clone(),
-        }));
-    }
-    let line = sum_line(&state);
-    assert!(line.starts_with("SUM · ~"), "terms marked: {line}");
-    assert!(line.ends_with("~128.0 GB"), "total marked: {line}");
-    // The settled state drops the mark again.
-    assert!(!sum_line(&FileUsageState::mock_completed()).contains('~'));
+fn partition_band_is_real_stats_or_hidden() {
+    let done = FileUsageState::mock_completed();
+    let info = done.partition().expect("mock carries the volume stats");
+    assert_eq!(info.total_bytes, 512 * ott_core::MOCK_GB);
+    assert_eq!(partition_pct(&info), Some(25));
+    let mut hidden = FileUsageState::new("~");
+    assert!(hidden.partition().is_none());
+    hidden.set_partition(91, 100);
+    assert_eq!(partition_pct(&hidden.partition().unwrap()), Some(91));
+    hidden.set_partition(1, 0);
+    assert_eq!(partition_pct(&hidden.partition().unwrap()), None);
 }
 
 /// The luminance ladder: rank 0 white → rank n−1 `#383838`, monotone.
@@ -237,13 +217,14 @@ fn formatters_match_the_contract_units() {
     assert_eq!(elapsed_s(std::time::Duration::from_millis(2_400)), "2.4 S");
 }
 
-/// The header meta degrades honestly without a volume label.
+/// The header meta degrades honestly without a volume label (FU2: the
+/// `· READ-ONLY` cruft is stripped).
 #[test]
 fn header_meta_degrades_without_volume() {
     let done = FileUsageState::mock_completed();
-    assert_eq!(header_meta(&done), "/ ~ · 512 GB VOLUME · READ-ONLY");
+    assert_eq!(header_meta(&done), "/ ~ · 512 GB VOLUME");
     let scanning = FileUsageState::new("~");
-    assert_eq!(header_meta(&scanning), "/ ~ · READ-ONLY");
+    assert_eq!(header_meta(&scanning), "/ ~");
     assert_eq!(TITLE, "FILE USAGE");
 }
 
@@ -267,10 +248,6 @@ fn mode_toggle_maps_cells() {
     assert_eq!(state.mode(), VizMode::Sunburst);
     state.select_mode(Some(1));
     assert_eq!(state.mode(), VizMode::Treemap);
-    assert_eq!(
-        state.mode().caption(),
-        "TREEMAP — SQUARIFIED · AREA = GB · 2 PX GAPS"
-    );
     state.select_mode(Some(0));
     assert_eq!(state.mode(), VizMode::Sunburst);
     state.select_mode(Some(7));
@@ -290,7 +267,12 @@ fn painted_chrome_interacts() {
     // slot; ledger rows start below stats + breadcrumb + caption.
     let slots = header_slots(header_band_above(rect), ACTIONS_W);
     let toggle_x = slots.actions.max.x - TOGGLE_W;
-    let rows_top = rect.min.y + chrome::STATS_H + chrome::BREAD_H + 1.0 + chrome::CAP_H;
+    let rows_top = rect.min.y
+        + crate::widgets::file_usage::partition::PART_H
+        + chrome::STATS_H
+        + chrome::BREAD_H
+        + 1.0
+        + chrome::CAP_H;
     let split = (rect.width() - chrome::COL_GAP) * chrome::LEFT_COL_FRAC;
     let right_max = rect.max.x;
     let copy_cx = right_max - ledger::ROW_PAD_X - ledger::ICON / 2.0;

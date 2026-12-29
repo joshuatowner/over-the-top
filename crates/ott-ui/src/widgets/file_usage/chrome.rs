@@ -47,9 +47,6 @@ pub const CHIP_H: f32 = 18.0;
 /// The breadcrumb right hint (r2 grammar; `BACKSPACE` pops — the shell
 /// owns `Esc` = close, S1 grammar).
 pub const BREAD_HINT: &str = "CLICK BLOCK OR ROW TO DRILL · BACKSPACE = UP";
-/// Dedup notes (stats band right, r2 verbatim).
-pub const DEDUP_OFF: &str = "DEDUP OFF · HARDLINKS COUNTED PER PATH";
-pub const DEDUP_ON: &str = "DEDUP ON · HARDLINKS COUNTED ONCE";
 /// Cancelled-state right note (E14 §3: partial results kept + labeled).
 pub const CANCELLED_NOTE: &str = "PARTIAL RESULTS KEPT · REOPEN TO RESCAN";
 /// The indeterminate sweep marker (never a percentage — E14 §3): a white
@@ -102,12 +99,12 @@ pub fn stats_chip(state: &FileUsageState) -> (String, ChipTone, bool) {
     }
 }
 
-/// The header-band meta line (r2: `/ ~ · 512 GB VOLUME · READ-ONLY`; a
-/// missing volume degrades to `/ ~ · READ-ONLY`, never to `None GB`).
+/// The header-band meta line (`/ ~ · 512 GB VOLUME`; a missing volume
+/// degrades to `/ ~`, never to `None GB`).
 pub fn header_meta(state: &FileUsageState) -> String {
     match state.volume() {
-        Some(v) => format!("/ {} · {} VOLUME · READ-ONLY", state.root_label(), v),
-        None => format!("/ {} · READ-ONLY", state.root_label()),
+        Some(v) => format!("/ {} · {} VOLUME", state.root_label(), v),
+        None => format!("/ {}", state.root_label()),
     }
 }
 
@@ -207,16 +204,11 @@ pub fn paint_stats(ui: &mut egui::Ui, rect: Rect, state: &mut FileUsageState) ->
     let chip = chip_rect(ctx, Pos2::new(x, cy - CHIP_H / 2.0), &chip_label, led);
     paint_annunciator_chip(painter, chip, &chip_label, tone, led);
     label_node(ctx, &chip_label);
-    // Right zone: scanning sweep + CANCEL, or the standing dedup note.
+    // Right zone: scanning sweep + CANCEL, or the cancelled-state note.
     if scanning {
         paint_scanning_right(ui, rect, cy, state);
-    } else {
-        let note = match state.state() {
-            ScanState::Cancelled => CANCELLED_NOTE,
-            _ if state.dedup() => DEDUP_ON,
-            _ => DEDUP_OFF,
-        };
-        right_note(ui, rect, cy, note);
+    } else if matches!(state.state(), ScanState::Cancelled) {
+        right_note(ui, rect, cy, CANCELLED_NOTE);
     }
     top + STATS_H
 }
@@ -456,31 +448,15 @@ fn paint_pop_chip(ui: &mut egui::Ui, top_left: Pos2, state: &mut FileUsageState)
     }
 }
 
-/// The framed reserved viz body: 1px sharp frame + the mode caption strip
-/// over a hairline. The body itself stays empty until FU5 paints the
-/// sunburst/treemap into it (scope split).
-pub fn paint_viz_frame(ui: &mut egui::Ui, rect: Rect, state: &FileUsageState) {
-    let ctx = ui.ctx();
-    let painter = ui.painter();
-    painter.rect_stroke(
+/// The framed reserved viz body: a 1px sharp frame and nothing else (FU2:
+/// the redundant mode caption strip is gone — the `[SUNBURST │ TREEMAP]`
+/// toggle is the sole mode label). FU5 paints the viz into the full frame.
+pub fn paint_viz_frame(ui: &mut egui::Ui, rect: Rect) {
+    ui.painter().rect_stroke(
         rect,
         theme::RADIUS_SHARP,
         Stroke::new(1.0, theme::SECONDARY),
         StrokeKind::Middle,
-    );
-    let caption = state.mode().caption();
-    label_node(ctx, caption);
-    painter.text(
-        Pos2::new(rect.min.x + 12.0, rect.min.y + CAP_H / 2.0),
-        Align2::LEFT_CENTER,
-        caption,
-        theme::exo(theme::MICRO_SIZE),
-        theme::INK_SUB,
-    );
-    painter.hline(
-        (rect.min.x)..=(rect.max.x),
-        rect.min.y + CAP_H,
-        Stroke::new(1.0, theme::HAIRLINE),
     );
 }
 

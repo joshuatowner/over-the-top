@@ -26,12 +26,14 @@
 
 pub mod chrome;
 pub mod ledger;
+pub mod partition;
 pub mod viz;
 
 mod fmt;
 mod ledger_foot;
 mod pitch;
 pub use fmt::{comma, elapsed_s, gb1, rank_color};
+pub use partition::PartitionInfo;
 
 use eframe::egui::{self, Rect};
 use ott_core::{FileNode, NodeFlags, Progress, ScanEvent, ScanSummary, TopFile};
@@ -56,14 +58,6 @@ impl VizMode {
         match self {
             Self::Sunburst => 0,
             Self::Treemap => 1,
-        }
-    }
-
-    /// Caption strip text of the framed body (r2 section-header grammar).
-    pub const fn caption(self) -> &'static str {
-        match self {
-            Self::Sunburst => "SUNBURST — CONCENTRIC RINGS · AREA = SIZE",
-            Self::Treemap => "TREEMAP — SQUARIFIED · AREA = GB · 2 PX GAPS",
         }
     }
 }
@@ -108,6 +102,7 @@ impl RevealOpener for NoopReveal {
 pub struct FileUsageState {
     root_label: String,
     volume: Option<String>,
+    partition: Option<PartitionInfo>,
     dedup: bool,
     mode: VizMode,
     drill: Vec<u32>,
@@ -137,6 +132,10 @@ impl FileUsageState {
         Self {
             root_label: "~".to_owned(),
             volume: Some("512 GB".to_owned()),
+            partition: Some(PartitionInfo {
+                used_bytes: tree.summary.total_bytes,
+                total_bytes: 512 * ott_core::MOCK_GB,
+            }),
             dedup: false,
             arena: tree.nodes,
             top_files: tree.top_files,
@@ -208,6 +207,20 @@ impl FileUsageState {
     /// Set the scanned volume label (FU6 trigger: the disk's mounted size).
     pub fn set_volume(&mut self, volume: impl Into<String>) {
         self.volume = Some(volume.into());
+    }
+
+    /// Set the mounted-volume partition stats (FU2 top band: the real
+    /// statvfs join off the last good deep-dive frame).
+    pub fn set_partition(&mut self, used_bytes: u64, total_bytes: u64) {
+        self.partition = Some(PartitionInfo {
+            used_bytes,
+            total_bytes,
+        });
+    }
+
+    /// The mounted-volume partition stats (FU2 top band; `None` hides it).
+    pub fn partition(&self) -> Option<PartitionInfo> {
+        self.partition
     }
 
     /// The `[SUNBURST │ TREEMAP]` cell clicked (out-of-range = no-op).
@@ -434,10 +447,10 @@ fn empty_node() -> FileNode {
 }
 
 /// Renders the whole file-usage surface into the shell content `rect`:
-/// header-band extras (meta + mode toggle) → stats band → breadcrumb bar →
-/// body (reserved viz frame left, ledger right). Interaction (toggle,
-/// breadcrumb, drill, row actions) is owned here; the painters stay pure
-/// over [`FileUsageState`].
+/// header-band extras (meta + mode toggle) → FU2 partition band → stats
+/// band → breadcrumb bar → body (viz frame left, ledger right). Interaction
+/// (toggle, breadcrumb, drill, row actions) is owned here; the painters stay
+/// pure over [`FileUsageState`].
 pub fn render(
     ui: &mut egui::Ui,
     rect: Rect,
@@ -445,7 +458,16 @@ pub fn render(
     opener: &dyn RevealOpener,
 ) {
     chrome::paint_header_band(ui, rect, state);
-    let stats_bottom = chrome::paint_stats(ui, rect, state);
+    let part_rect = Rect::from_min_size(
+        rect.min,
+        eframe::egui::Vec2::new(rect.width(), partition::PART_H),
+    );
+    let stats_top = partition::paint(ui, part_rect, state);
+    let stats_rect = Rect::from_min_size(
+        eframe::egui::pos2(rect.min.x, stats_top),
+        eframe::egui::Vec2::new(rect.width(), (rect.max.y - stats_top).max(0.0)),
+    );
+    let stats_bottom = chrome::paint_stats(ui, stats_rect, state);
     let crumb_rect = Rect::from_min_size(
         eframe::egui::pos2(rect.min.x, stats_bottom),
         eframe::egui::Vec2::new(rect.width(), chrome::BREAD_H),
@@ -464,12 +486,8 @@ pub fn render(
             body.height(),
         ),
     );
-    chrome::paint_viz_frame(ui, left, state);
-    let viz_rect = Rect::from_min_size(
-        left.min + eframe::egui::vec2(0.0, chrome::CAP_H),
-        eframe::egui::Vec2::new(left.width(), (left.height() - chrome::CAP_H).max(0.0)),
-    );
-    viz::paint(ui, viz_rect, state);
+    chrome::paint_viz_frame(ui, left);
+    viz::paint(ui, left, state);
     ledger::paint_ledger(ui, right, state, opener);
 }
 

@@ -86,6 +86,17 @@ fn file_usage_trigger_opens_scoped_to_mount() {
         Some(crate::format::format_binary_bytes(sda2_bytes).as_str()),
         "volume label rides the mounted partition's capacity"
     );
+    // FU2: the top partition band rides the same real stats — sda2 `/home`
+    // is the mock's 91 % join row (the ≥90 % critical tier).
+    let info = overlay
+        .state
+        .partition()
+        .expect("sda2 stats ride the deep-dive frame");
+    assert_eq!(info.total_bytes, sda2_bytes);
+    assert_eq!(
+        crate::widgets::file_usage::partition::partition_pct(&info),
+        Some(91)
+    );
     drain_to_terminal(&mut app);
     let overlay = app.overlays.file_usage.as_ref().expect("shell open");
     assert!(overlay.job.is_none(), "terminal event ends the scan");
@@ -117,6 +128,10 @@ fn file_usage_volume_degrades_without_a_disk_frame() {
     let overlay = app.overlays.file_usage.as_ref().expect("shell open");
     assert_eq!(overlay.state.root_label(), "/");
     assert_eq!(overlay.state.volume(), None);
+    assert!(
+        overlay.state.partition().is_none(),
+        "band hides, never guesses"
+    );
 }
 
 /// FU6/E14 single-instance rule: re-triggering swaps the shell content in

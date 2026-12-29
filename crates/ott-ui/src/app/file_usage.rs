@@ -47,8 +47,9 @@ impl OverTheTopApp {
         mount: &str,
     ) {
         let mut state = widgets::file_usage::FileUsageState::new(mount);
-        if let Some(volume) = self.mount_volume(mount) {
+        if let Some((volume, used, total)) = self.mount_stats(mount) {
             state.set_volume(volume);
+            state.set_partition(used, total);
         }
         let options = ott_core::ScanOptions {
             workers: ott_core::recommended_workers(std::path::Path::new(mount)),
@@ -61,10 +62,12 @@ impl OverTheTopApp {
         });
     }
 
-    /// FU6: the volume label for a mount scan — the mounted partition's
-    /// capacity from the last good deep-dive frame (best-effort; `None`
-    /// degrades the stats denominator to `—`, never blocks — E14 §2).
-    fn mount_volume(&self, mount: &str) -> Option<String> {
+    /// FU6/FU2: the mounted volume's real stats for a mount scan — the
+    /// capacity label + used/total bytes off the last good deep-dive
+    /// frame's statvfs join (best-effort; `None` degrades the volume label
+    /// to `—` and hides the FU2 partition band, never blocks — E14 §2).
+    /// `used` rides the join's used-percent against the partition capacity.
+    fn mount_stats(&self, mount: &str) -> Option<(String, u64, u64)> {
         let frame = self.overlays.disk_frame.as_ref()?;
         let part = frame.disk.partitions.iter().find(|p| {
             frame
@@ -72,7 +75,14 @@ impl OverTheTopApp {
                 .iter()
                 .any(|u| u.name == p.name && u.mount.as_deref() == Some(mount))
         })?;
-        Some(crate::format::format_binary_bytes(part.size_bytes))
+        let usage = frame
+            .usage
+            .iter()
+            .find(|u| u.name == part.name && u.mount.as_deref() == Some(mount))?;
+        let pct = usage.usage_pct?;
+        let total = part.size_bytes;
+        let used = (pct as f64 / 100.0 * total as f64) as u64;
+        Some((crate::format::format_binary_bytes(total), used, total))
     }
 
     /// FU6: advance the open scan — honour the widget's cancel request,

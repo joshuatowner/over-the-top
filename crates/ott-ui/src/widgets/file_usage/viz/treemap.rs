@@ -4,9 +4,11 @@
 //! ring 0 tiles (the mode toggle never swaps taxonomies under one
 //! breadcrumb); the subdivision branch stays a drill target, never a flat
 //! replacement. Fills from the [`super::rank_color`] ladder with
-//! contrast-safe labels, the `1 SKIPPED` chip on skipped cells and the
-//! mount-boundary footnote. Hover outlines the cell + tooltip; clicks drill
-//! via [`FileUsageState::drill_into_deep`]. `#c40606` never fires here.
+//! contrast-safe labels and the `1 SKIPPED` chip on skipped cells (FU2:
+//! the mount-boundary footnote is stripped — boundary stubs carry no size,
+//! so `NO SIZE = NO AREA` is the whole story). Hover outlines the cell +
+//! tooltip; clicks drill via [`FileUsageState::drill_into_deep`].
+//! `#c40606` never fires here.
 
 use eframe::egui::{self, Align2, Color32, Pos2, Rect, Sense, Stroke, StrokeKind, Vec2};
 
@@ -25,8 +27,6 @@ use crate::{
 pub const GAP: f64 = 2.0;
 /// Frame inset of the tiling field.
 pub const INSET: f32 = 2.0;
-/// Footnote band height (mount-boundary story).
-pub const FOOT_H: f32 = 16.0;
 /// Legend row height under the tiling field (PA5 FU-3: the cells the
 /// in-block label guard drops get a swatch + name entry here instead of
 /// rendering as unlabeled voids).
@@ -47,8 +47,6 @@ pub const CHIP_MIN_H: f32 = 78.0;
 pub const CHIP_TOP: f32 = 58.0;
 /// Fill brightness above which labels invert to the dark ink.
 pub const BRIGHT_FLOOR: u8 = 140;
-/// The boundary footnote tail (r2 verbatim shape).
-pub const FOOT_TAIL: &str = ": MOUNT-BOUNDARY — NOT DESCENDED · NO SIZE = NO AREA)";
 
 /// The draw list: the child-level taxonomy (QW8b/M5) — exactly the nodes
 /// the ledger lists and the sunburst's ring 0 tiles — globally re-ranked
@@ -72,8 +70,8 @@ pub fn draw_cells(data: &viz::VizData) -> (Vec<viz::Cell>, Vec<usize>) {
     (flat, ranks)
 }
 
-/// Paints the treemap body: squarified cells, labels, chips, the boundary
-/// footnote + per-cell hover/click interaction.
+/// Paints the treemap body: squarified cells, labels, chips + per-cell
+/// hover/click interaction.
 pub fn paint(ui: &mut egui::Ui, rect: Rect, state: &mut FileUsageState) {
     let data = viz::data(state);
     if data.kids.is_empty() {
@@ -82,8 +80,7 @@ pub fn paint(ui: &mut egui::Ui, rect: Rect, state: &mut FileUsageState) {
     }
     let (flat, ranks) = draw_cells(&data);
     let n = flat.len();
-    let foot = !data.boundaries.is_empty();
-    let field_h = (rect.height() - 2.0 * INSET - LEG_H - if foot { FOOT_H } else { 0.0 }).max(0.0);
+    let field_h = (rect.height() - 2.0 * INSET - LEG_H).max(0.0);
     let field = Rect::from_min_size(
         rect.min + Vec2::new(INSET, INSET),
         Vec2::new((rect.width() - 2.0 * INSET).max(0.0), field_h),
@@ -143,10 +140,7 @@ pub fn paint(ui: &mut egui::Ui, rect: Rect, state: &mut FileUsageState) {
         }
     }
     if !unlabeled.is_empty() {
-        paint_missing_legend(ui, rect, &unlabeled, foot);
-    }
-    if foot {
-        paint_footnote(ui, rect, &data);
+        paint_missing_legend(ui, rect, &unlabeled);
     }
 }
 
@@ -154,17 +148,11 @@ pub fn paint(ui: &mut egui::Ui, rect: Rect, state: &mut FileUsageState) {
 /// whole (guard-dropped or ellipsized) listed as swatch + full `NAME GB` in
 /// their own fill, so no visible cell is ever an unlabeled void or a
 /// truncated lie. Overflow entries drop honestly (the ledger carries the
-/// full truth); an empty set reserves the row as plain gutter above the
-/// footnote band.
-fn paint_missing_legend(
-    ui: &mut egui::Ui,
-    rect: Rect,
-    cells: &[(&viz::Cell, Color32)],
-    foot: bool,
-) {
+/// full truth); an empty set reserves the row as plain gutter.
+fn paint_missing_legend(ui: &mut egui::Ui, rect: Rect, cells: &[(&viz::Cell, Color32)]) {
     let ctx = ui.ctx();
     let painter = ui.painter();
-    let cy = rect.max.y - if foot { FOOT_H } else { 0.0 } - LEG_H / 2.0;
+    let cy = rect.max.y - LEG_H / 2.0;
     let font = theme::exo(theme::MICRO_SIZE);
     let mut x = rect.min.x + 4.0;
     for (cell, fill) in cells {
@@ -255,20 +243,4 @@ fn paint_skip_chip(ui: &mut egui::Ui, cell: Rect, skipped: u32) {
     );
     paint_annunciator_chip(ui.painter(), rect, &label, ChipTone::Quiet, false);
     label_node(ui.ctx(), &label);
-}
-
-/// The bottom boundary footnote (r2 verbatim shape): why the stub has no
-/// area. Truncated to the body width.
-fn paint_footnote(ui: &mut egui::Ui, rect: Rect, data: &viz::VizData) {
-    let line = format!("({}{}", data.boundaries.join(", "), FOOT_TAIL);
-    let font = theme::exo(theme::MICRO_SIZE);
-    let line = processes::truncate(ui.ctx(), &font, &line, rect.width() - 8.0);
-    label_node(ui.ctx(), &line);
-    ui.painter().text(
-        Pos2::new(rect.min.x + 4.0, rect.max.y - FOOT_H / 2.0),
-        Align2::LEFT_CENTER,
-        &line,
-        font,
-        theme::INK_DIM,
-    );
 }

@@ -144,13 +144,9 @@ jobs:
           path: pkg/*
 
   macos:
-    name: macos-${{ matrix.target }}
-    runs-on: macos-latest # macOS 26 ARM64 (macos-14 retired Nov 2026 — 03a §1)
+    name: macos-universal-builds
+    runs-on: macos-latest # macOS 26 ARM64 (single runner builds both aarch64 + x86_64 to halve 10x macOS runner billing)
     needs: geoip-db
-    strategy:
-      fail-fast: false
-      matrix:
-        target: [aarch64-apple-darwin, x86_64-apple-darwin]
     defaults:
       run:
         working-directory: .
@@ -163,41 +159,38 @@ jobs:
           name: dbip-city-lite
           path: geoip-stage
 
-      - name: Install Rust (stable + target)
+      - name: Install Rust (stable + Apple targets)
         uses: dtolnay/rust-toolchain@stable
         with:
-          targets: ${{ matrix.target }}
+          targets: aarch64-apple-darwin, x86_64-apple-darwin
 
       - name: Rust cache
         uses: Swatinem/rust-cache@v2
         with:
           workspaces: .
 
+      - name: Install create-dmg
+        run: brew install create-dmg
+
       - name: Read version
         run: |
           VERSION="$(grep -m1 '^version = ' Cargo.toml | sed -E 's/.*"([^"]+)".*/\1/')"
           echo "VERSION=$VERSION" >> "$GITHUB_ENV"
 
-      - name: cargo build --release
-        run: cargo build --release -p ott-ui --target "${{ matrix.target }}"
-
-      # Hand-rolled .app bundle (02 §2.4: "a hand-rolled Info.plist + cp -R,
-      # which is ~20 lines"). Unsigned + ad-hoc codesign: Apple Silicon needs
-      # a valid signature to launch (the linker usually ad-hoc-signs anyway;
-      # explicit is insurance). Gatekeeper still treats this as unsigned —
-      # that is the phase-1 plan with documented workarounds (02 §4.2).
-      - name: Build .app bundle
+      - name: Build & package aarch64 + x86_64 (.app, .dmg, .tar.gz)
         run: |
-          APP="Over-the-Top.app"
-          rm -rf "$APP"
-          mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
-          cp "target/${{ matrix.target }}/release/ott-ui" "$APP/Contents/MacOS/ott-ui"
-          cp packaging/over-the-top.icns "$APP/Contents/Resources/"
-          # T6c: bundled DB-IP Lite City — ott-core's macOS bundled fallback
-          # scans Contents/Resources/geoip relative to the exe (T6a).
-          mkdir -p "$APP/Contents/Resources/geoip"
-          cp geoip-stage/dbip-city-lite.mmdb "$APP/Contents/Resources/geoip/"
-          cat > "$APP/Contents/Info.plist" <<PLIST
+          mkdir -p pkg
+          for TARGET in aarch64-apple-darwin x86_64-apple-darwin; do
+            cargo build --release -p ott-ui --target "$TARGET"
+            APP="Over-the-Top.app"
+            rm -rf "$APP"
+            mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources/geoip"
+            cp "target/$TARGET/release/ott-ui" "$APP/Contents/MacOS/ott-ui"
+            cp packaging/over-the-top.icns "$APP/Contents/Resources/"
+            # T6c: bundled DB-IP Lite City — ott-core's macOS bundled fallback
+            # scans Contents/Resources/geoip relative to the exe (T6a).
+            cp geoip-stage/dbip-city-lite.mmdb "$APP/Contents/Resources/geoip/"
+            cat > "$APP/Contents/Info.plist" <<PLIST
           <?xml version="1.0" encoding="UTF-8"?>
           <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
           <plist version="1.0">
@@ -216,24 +209,17 @@ jobs:
           </dict>
           </plist>
           PLIST
-          codesign --force --sign - "$APP"
-
-      - name: .dmg (create-dmg) + .tar.gz
-        run: |
-          ARCH="${{ matrix.target }}"
-          mkdir -p pkg
-          brew install create-dmg
-          # create-dmg 1.3.0 CLI: positional <output_name.dmg> <source_folder>
-          # (there is no --app-dmg-folder option — run 52060282724 failed on
-          # it). The output dir must pre-exist; `mkdir -p pkg` above covers it.
-          create-dmg --volname "Over-the-Top $VERSION" \
-            "pkg/over-the-top-$VERSION-macos-${ARCH%%-*}.dmg" "Over-the-Top.app"
-          tar -czf "pkg/over-the-top-$VERSION-macos-${ARCH%%-*}.tar.gz" "Over-the-Top.app"
+            codesign --force --sign - "$APP"
+            ARCH="${TARGET%%-*}"
+            create-dmg --volname "Over-the-Top $VERSION" \
+              "pkg/over-the-top-$VERSION-macos-$ARCH.dmg" "$APP"
+            tar -czf "pkg/over-the-top-$VERSION-macos-$ARCH.tar.gz" "$APP"
+          done
 
       - name: Upload artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: over-the-top-macos-${{ matrix.target }}
+          name: over-the-top-macos
           path: pkg/*
 
   linux:

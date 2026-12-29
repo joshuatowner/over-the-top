@@ -45,7 +45,7 @@ jobs:
     strategy:
       fail-fast: false # one OS's WARP/Metal flake must not hide a Linux break (03a §5)
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
+        os: [ubuntu-latest, windows-latest] # macOS omitted on push/PR (10x private-repo billing; cross-clippy runs locally + release.yml builds macOS on tags)
     defaults:
       run:
         working-directory: .

@@ -3,14 +3,19 @@
 //! drop guards, the pop-out trigger click/cursor contract, the degenerate
 //! rect guard and the `refresh_sample` shared-state swap.
 
+use std::net::{IpAddr, Ipv4Addr};
+
 use eframe::egui::{self, Pos2, Rect};
 
-use ott_core::{GeoHit, GeoResolver, GeoStatus, MockGeoDb, MockSocketProvider, SocketProvider};
+use ott_core::{
+    GeoDbKind, GeoHit, GeoResolver, GeoStatus, MockGeoDb, MockSocketProvider, Proto,
+    SocketProvider, SocketRow, SocketState,
+};
 
 use crate::widgets::{
     global_network::{
-        embedded, geo_labels, map_2d, resolve_geo_labels, GeoLabel, GlobalNetworkState, LensMode,
-        LOCAL, UNRESOLVED,
+        clusters, embedded, geo_labels, map_2d, resolve_geo_labels, GeoLabel, GlobalNetworkState,
+        LensMode, LOCAL, UNRESOLVED,
     },
     testutil::cursor_icon_at,
 };
@@ -328,4 +333,104 @@ fn embedded_hover_frame_runs_the_highlight_path() {
         embedded::paint_embedded(ui, rect, &mock());
     });
     assert_eq!(icon, egui::CursorIcon::Default);
+}
+
+/// One ESTABLISHED row with an explicit process (the AB2 bundling fixture).
+fn est_row(remote: [u8; 4], proc: &str) -> SocketRow {
+    SocketRow {
+        proto: Proto::Tcp,
+        laddr: IpAddr::V4(Ipv4Addr::new(192, 168, 1, 42)),
+        lport: 51833,
+        raddr: Some(IpAddr::V4(Ipv4Addr::from(remote))),
+        rport: Some(443),
+        state: SocketState::Established,
+        uid: Some(1000),
+        pid: Some(4200),
+        proc_name: Some(proc.to_owned()),
+    }
+}
+
+/// A City-DB label at an exact city coordinate (the AB2 bundling fixture).
+fn city(cc: &str, name: &str, lat: f32, lon: f32) -> GeoLabel {
+    GeoLabel {
+        cc: cc.to_owned(),
+        city: Some(name.to_owned()),
+        lat: Some(lat),
+        lon: Some(lon),
+    }
+}
+
+/// AB2: dense co-located destinations bundle into a single trunk on the
+/// embedded widget — the complete-linkage seam folds the tight trio of
+/// Western-European capitals (all inside the 13.5px cap at the compact
+/// body) behind ONE HOME→hub trunk + ONE hub ring + micro-pinpoints for the
+/// bundled neighbours + one weighted halo entry, while the spread city keeps
+/// its own trunk; the trunk's crisp gate ORs across the members (a filter
+/// the hub does not carry still keeps the bundled trunk crisp).
+#[test]
+fn embedded_dense_destinations_bundle_into_one_trunk() {
+    // The dashboard seat's compact widget geometry (the ~380×140 lane).
+    let rect = Rect::from_min_size(Pos2::ZERO, egui::vec2(380.0, 140.0));
+    let layout = embedded::embedded_layout(&layout_ctx(), rect, &mock());
+    let proj = map_2d::Projection::new(layout.body);
+    // Three tight capitals + one spread contrast: the City-DB labels carry
+    // their real centers, so the plan lands each on its exact point.
+    let rows = vec![
+        est_row([10, 0, 0, 1], "firefox"),
+        est_row([10, 0, 0, 2], "firefox"),
+        est_row([10, 0, 0, 3], "discord"),
+        est_row([10, 0, 0, 4], "firefox"),
+    ];
+    let labels = vec![
+        city("GB", "London", 51.51, -0.13),
+        city("FR", "Paris", 48.86, 2.35),
+        city("NL", "Amsterdam", 52.37, 4.9),
+        city("JP", "Tokyo", 35.68, 139.69),
+    ];
+    let mut state = GlobalNetworkState::build(
+        "ott-hud",
+        "josh",
+        rows,
+        GeoStatus::Loaded {
+            db: GeoDbKind::City,
+        },
+        labels,
+    );
+    let plan = map_2d::arc_plan(&state, proj);
+    assert_eq!(plan.len(), 4, "all four destinations plot");
+    let bundles = embedded::bundled_trunks(&plan);
+    // The trio shares one tight cluster; Tokyo stays isolated.
+    assert_eq!(bundles.dense.cluster_count(), 2);
+    assert_eq!(bundles.dense.cluster(1), bundles.dense.cluster(0));
+    assert_eq!(bundles.dense.cluster(2), bundles.dense.cluster(0));
+    assert_ne!(bundles.dense.cluster(3), bundles.dense.cluster(0));
+    // ONE bundled trunk for the trio (its hub) + Tokyo's own trunk: the
+    // member sweeps stay undrawn — zero overlapping arcs.
+    let hub = (0..3).find(|&i| bundles.drawn[i]).expect("the trio hubs");
+    assert!(bundles.dense.is_hub(hub));
+    assert_eq!(
+        bundles.drawn.iter().filter(|&&d| d).count(),
+        2,
+        "one trunk per cluster"
+    );
+    // The hub keeps the ring; the bundled neighbours drop to micro-pinpoints.
+    assert_eq!(bundles.dense.role(hub), clusters::MarkerRole::Ring);
+    for i in [0, 1, 2].into_iter().filter(|&i| i != hub) {
+        assert_eq!(bundles.dense.role(i), clusters::MarkerRole::Micro);
+    }
+    // One weighted halo entry for the multi-city cluster (the aggregated
+    // total), none for the isolated city.
+    assert_eq!(bundles.halo_entries.len(), 1);
+    assert_eq!(bundles.halo_entries[0], (plan[hub].at, 3));
+    // The crisp gate ORs across the members: the discord filter matches only
+    // the Amsterdam row — the hub's own row dims, but the trio's trunk stays
+    // crisp through the member OR.
+    state.set_process(Some("discord"));
+    let plan = map_2d::arc_plan(&state, proj);
+    let bundles = embedded::bundled_trunks(&plan);
+    assert!(!plan[hub].crisp, "the hub's own row does not match");
+    assert!(
+        bundles.trunk_crisp[bundles.dense.cluster(hub)],
+        "the member OR keeps the bundled trunk crisp"
+    );
 }

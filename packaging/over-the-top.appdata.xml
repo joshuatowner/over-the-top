@@ -26,6 +26,11 @@
   <url type="homepage">https://github.com/joshuatowner/over-the-top</url>
   <launchable type="desktop-id">over-the-top.desktop</launchable>
   <releases>
+    <release version="0.13.4" date="2026-12-28">
+      <description>
+        <p>Universal modal expand/restore button, embedded mini-map coarse dot matrix (Opt 1), UDisks2 NVMe Block.Drive fallback SMART fix, title bar hostname click-to-SysInfo &amp; panel-aligned padding, SysInfo Badge 5, and streamlined CI/auto-publish releases.</p>
+      </description>
+    </release>
     <release version="0.13.3" date="2026-12-28">
       <description>
         <p>Unified title bar with integrated alerts &amp; snooze, scrollable Network Hub ledgers, elevated 3D globe arcs, dense city clustering, dimmed map contrast, neofetch-style scrollable SysInfo, battery header rail, and UDisks2 Block.Device fix.</p>

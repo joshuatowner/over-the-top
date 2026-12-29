@@ -4,7 +4,7 @@ members = ["crates/ott-core", "crates/ott-ui"]
 
 [workspace.package]
 edition = "2021"
-version = "0.13.3"
+version = "0.13.4"
 license = "MIT"
 authors = ["Joshua Towner <josh@towner.xyz>"]
 repository = "https://github.com/joshuatowner/over-the-top"

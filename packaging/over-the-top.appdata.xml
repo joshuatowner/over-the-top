@@ -26,6 +26,11 @@
   <url type="homepage">https://github.com/joshuatowner/over-the-top</url>
   <launchable type="desktop-id">over-the-top.desktop</launchable>
   <releases>
+    <release version="0.13.3" date="2026-12-28">
+      <description>
+        <p>Unified title bar with integrated alerts &amp; snooze, scrollable Network Hub ledgers, elevated 3D globe arcs, dense city clustering, dimmed map contrast, neofetch-style scrollable SysInfo, battery header rail, and UDisks2 Block.Device fix.</p>
+      </description>
+    </release>
     <release version="0.13.2" date="2026-12-27">
       <description>
         <p>City-level offline GeoIP (DB-IP Lite City via mmap), equidistant Fibonacci 3D globe, Windows unprivileged NVMe SMART &amp; disk inventory, battery &amp; layout polish.</p>

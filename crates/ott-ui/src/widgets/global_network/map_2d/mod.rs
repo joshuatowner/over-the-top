@@ -21,6 +21,12 @@
 //!   endpoint dot (6px) or arc sweep (4px) — the row's arc + marker light up
 //!   together (hover outranks the filter dim) and the crisp tooltip (`CC · n`
 //!   / `PROC` · `IP:port`) rides on top, clamped inside the body.
+//! - **Interactive zoom & pan (NM2):** wheel zoom (`1.0×`–`8.0×`, cursor-
+//!   centered), drag pan (bounds-clamped) + double-click / pill reset ride
+//!   the shared [`Map2DView`] on [`super::GlobalNetworkState`]; the view
+//!   rides [`Projection`], so the arcs, markers, proximity clustering
+//!   (`R = 12 px` splitting clusters naturally as the zoom opens) and hover
+//!   hit-testing all read the same zoomed screen geometry.
 //! - **Sharp grammar (P0.1):** 0px corners, 1px frames, monochrome inks;
 //!   `#c40606` never fires (no critical net state in this feature).
 //!
@@ -32,6 +38,11 @@
 
 mod arcs;
 pub(crate) mod bands;
+/// NM2: the interactive view — cursor-centered zoom / bounds-clamped pan /
+/// reset + the quiet `N.N× · RESET` pill. Every seam is pure; the single
+/// egui surface is [`view::apply_interactions`].
+mod view;
+pub use view::{Map2DView, ZOOM_MAX, ZOOM_MIN};
 /// QW5d: the pure pointer-hit seam (nearest-target selection + the tooltip
 /// readout grammar) — the painters stay thin, the hit contract testable.
 pub mod hover;
@@ -59,6 +70,8 @@ mod land_mesh_tests;
 mod tally_tests;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod view_tests;
 
 use eframe::egui::{self, Color32, Pos2, Rect, Vec2};
 use ott_core::{GeoStatus, SocketState};
@@ -124,28 +137,51 @@ pub fn centroid(cc: &str) -> Option<(f32, f32)> {
 }
 
 /// The lens projection: plate carrée over `body` (lon −180..180 → width,
-/// lat [`LAT_TOP`]..[`LAT_BOT`] → height). Points outside the latitude crop
-/// project to [`None`] (the r2 sheet's framing).
+/// lat [`LAT_TOP`]..[`LAT_BOT`] → height), with the NM2 interactive view
+/// (zoom/pan) riding the projection — every consumer (arc plan, markers,
+/// clustering, graticule, land mesh, hover hit-testing) reads the same
+/// screen-space geometry. Points outside the latitude crop project to
+/// [`None`] (the r2 sheet's framing); under zoom the view window crops the
+/// extent honestly (the clip rect owns the body edge).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Projection {
     /// The map body rect (frame interior below the caption hairline).
     pub body: Rect,
+    /// NM2: the interactive view — the default is the identity full-extent
+    /// view (the embedded lens + every frozen pin ride it byte-verbatim).
+    pub view: Map2DView,
 }
 
 impl Projection {
-    /// Build over a body rect.
+    /// Build over a body rect with the identity view.
     pub fn new(body: Rect) -> Self {
-        Self { body }
+        Self {
+            body,
+            view: Map2DView::default(),
+        }
+    }
+
+    /// Build over a body rect + view (the interactive pop-out lens).
+    pub fn with_view(body: Rect, view: Map2DView) -> Self {
+        Self { body, view }
     }
 
     /// Project `(lon, lat)` to a body point, or `None` outside the crop.
+    /// Identity-verbatim: the plate-carrée base fraction rides
+    /// [`view::map_to_screen`], which collapses to the frozen formula
+    /// bit-identically at the identity view.
     pub fn project(&self, lon: f32, lat: f32) -> Option<Pos2> {
         if lat > LAT_TOP || lat < LAT_BOT {
             return None;
         }
-        let x = self.body.min.x + (lon + 180.0) / 360.0 * self.body.width();
-        let y = self.body.min.y + (LAT_TOP - lat) / (LAT_TOP - LAT_BOT) * self.body.height();
-        Some(Pos2::new(x, y))
+        let m = Vec2::new((lon + 180.0) / 360.0, (LAT_TOP - lat) / (LAT_TOP - LAT_BOT));
+        Some(view::map_to_screen(m, self.body, &self.view))
+    }
+
+    /// The map-extent fraction under a screen position — the zoom anchor's
+    /// inverse (may leave `[0,1]²`; the caller crops honestly).
+    pub fn to_map(&self, screen: Pos2) -> Vec2 {
+        view::screen_to_map(screen, self.body, &self.view)
     }
 }
 
@@ -261,12 +297,21 @@ pub fn arc_plan(state: &GlobalNetworkState, proj: Projection) -> Vec<ArcPlan> {
         .into_iter()
         .filter_map(|g| {
             let base = proj.project(g.lon, g.lat)?;
+            // NM2: the containment clamp is the identity view's contract
+            // (every landing rides the full-extent frame); under zoom the
+            // landing keeps its true screen position — off-window markers pan
+            // out of the lens honestly (the clip rect owns the body edge).
+            let at = if proj.view.is_identity() {
+                contained(base, proj.body, MARKER_PAD)
+            } else {
+                base
+            };
             Some(ArcPlan {
                 cc: g.cc,
                 city: g.city,
                 // G1: the deduped arc lands directly on the exact destination
                 // coordinates — zero jitter, one marker per city.
-                at: contained(base, proj.body, MARKER_PAD),
+                at,
                 count: g.count,
                 crisp: g.crisp,
                 proc: g.proc,
@@ -322,25 +367,31 @@ pub fn lens_body(rect: Rect) -> Rect {
 
 /// Renders the whole left lens column: the reserved GN3 frame (caption +
 /// hairline), the map body inside it, the `REMOTE COUNTRIES` tally band and
-/// the ledger-only legend pinned to the column bottom. The GEO-OFFLINE
-/// empty state routes through [`crate::widgets::geo_install`] (PA10): the
-/// returned action fires when the `[DOWNLOAD GEOIP DB]` button was clicked.
+/// the ledger-only legend pinned to the column bottom. NM2: the body
+/// allocation doubles as the interaction surface (wheel zoom / drag pan /
+/// double-click + pill reset) over the shared [`Map2DView`] on `state`. The
+/// GEO-OFFLINE empty state routes through [`crate::widgets::geo_install`]
+/// (PA10): the returned action fires when the `[DOWNLOAD GEOIP DB]` button
+/// was clicked.
 pub fn paint_lens(
     ui: &mut egui::Ui,
     rect: Rect,
-    state: &GlobalNetworkState,
+    state: &mut GlobalNetworkState,
     geo: &crate::widgets::geo_install::GeoDbView,
 ) -> Option<crate::widgets::geo_install::GeoAction> {
     chrome::paint_lens_frame(ui, rect, state);
     let body = lens_body(rect);
     let mut action = None;
     if body.width() > 40.0 && body.height() > 40.0 {
-        let proj = Projection::new(body);
-        match state.geo() {
-            GeoStatus::Loaded { .. } => world::paint_world(ui, &proj, state),
-            _ => {
-                action = crate::widgets::geo_install::paint_lens_offline(ui, body, geo);
-            }
+        if matches!(state.geo(), GeoStatus::Loaded { .. }) {
+            // NM2: the interaction pass owns the body allocation — the
+            // returned pointer drives the hover layer (`None` mid-drag: the
+            // pointer is committed to the view, not to a target).
+            let pointer = view::apply_interactions(ui, body, state.map2d_mut());
+            let proj = Projection::with_view(body, *state.map2d());
+            world::paint_world(ui, &proj, state, pointer);
+        } else {
+            action = crate::widgets::geo_install::paint_lens_offline(ui, body, geo);
         }
     }
     let tally = est_tally(state);

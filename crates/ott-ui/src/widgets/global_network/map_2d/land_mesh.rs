@@ -25,7 +25,9 @@
 //! independent body rects (and can be on screen together), so each lens
 //! carries its own `ctx.data` slot — a shared slot would thrash (every
 //! frame invalidating the other's mesh). Rebuilds happen only on
-//! resize/move/DPI change; steady-state frames pay one shape add.
+//! resize/move/DPI change (NM2: + view change — the zoom/pan rides the
+//! cache key); steady-state frames pay one shape add, and the zoomed
+//! rebuild tessellates only the visible window ([`cull`]).
 //!
 //! Lattice (V1, embedded_minimap_options opt 1): the 2° mask only stays
 //! readable while its screen pitch keeps clear of the dot diameter — at the
@@ -39,9 +41,17 @@
 
 use std::sync::Arc;
 
-use eframe::egui::{self, Pos2, Rect};
+use eframe::egui::{self, Rect, Vec2};
 
-use super::{mask, Projection, DOT_R, LAND_INK, LAT_BOT, LAT_TOP};
+use super::{mask, view, Map2DView, Projection, DOT_R, LAND_INK, LAT_BOT, LAT_TOP};
+
+/// NM2 cull margin: a dot whose centre sits a dot diameter clear of the body
+/// can never paint a pixel — the zoomed rebuild tessellates only the visible
+/// window (at identity every projection sits inside the body, so the cull is
+/// inert and the frozen emission rides verbatim).
+fn cull(body: Rect) -> Rect {
+    body.expand(DOT_R + 1.0)
+}
 
 /// V1 (opt 1): the 2° mask's screen pitch (px) at or above which the dense
 /// lattice stays — below it the dots overlap and the coarse matrix takes
@@ -93,34 +103,47 @@ const MAP_2D_SLOT: &str = "gn_map_2d_land_dots";
 const EMBEDDED_SLOT: &str = "gn_embedded_land_dots";
 
 /// Submit the pop-out 2D lens's cached land-dot mesh into `painter` (one
-/// shape add; a degenerate body carries no dots and adds nothing).
-pub fn paint_map_2d_dots(painter: &egui::Painter, body: Rect) {
-    submit(painter, egui::Id::unique(MAP_2D_SLOT), body);
+/// shape add; a degenerate body carries no dots and adds nothing). NM2: the
+/// view rides the cache key — a zoom/pan rebuilds, an idle frame hits.
+pub fn paint_map_2d_dots(painter: &egui::Painter, body: Rect, view: Map2DView) {
+    submit(painter, egui::Id::unique(MAP_2D_SLOT), body, view);
 }
 
 /// Submit the embedded preview's cached land-dot mesh into `painter` (the
-/// compact lens's own slot — see the module docs).
+/// compact lens's own slot — see the module docs; the embedded lens never
+/// zooms, so it rides the identity view).
 pub fn paint_embedded_dots(painter: &egui::Painter, body: Rect) {
-    submit(painter, egui::Id::unique(EMBEDDED_SLOT), body);
+    submit(
+        painter,
+        egui::Id::unique(EMBEDDED_SLOT),
+        body,
+        Map2DView::default(),
+    );
 }
 
-/// The slot seam: the cached mesh for `body`, rebuilt only when
-/// `(body, pixels_per_point)` changes. `pub(super)` — the cache tests pin
-/// hit/invalidation through the same seam the painters use.
-pub(super) fn land_dot_mesh(ctx: &egui::Context, id: egui::Id, body: Rect) -> Arc<egui::Mesh> {
+/// The slot seam: the cached mesh for `(body, view)`, rebuilt only when
+/// `(body, pixels_per_point, view)` changes. `pub(super)` — the cache tests
+/// pin hit/invalidation through the same seam the painters use.
+pub(super) fn land_dot_mesh(
+    ctx: &egui::Context,
+    id: egui::Id,
+    body: Rect,
+    view: Map2DView,
+) -> Arc<egui::Mesh> {
     let ppp = ctx.pixels_per_point();
     if let Some(slot) = ctx.data(|d| d.get_temp::<LandDotSlot>(id)) {
-        if slot.matches(body, ppp) {
+        if slot.matches(body, ppp, view) {
             return slot.mesh;
         }
     }
-    let mesh = Arc::new(build_land_dot_mesh(ctx, body));
+    let mesh = Arc::new(build_land_dot_mesh(ctx, body, view));
     ctx.data_mut(|d| {
         d.insert_temp(
             id,
             LandDotSlot {
                 body,
                 ppp,
+                view,
                 mesh: Arc::clone(&mesh),
             },
         )
@@ -128,54 +151,51 @@ pub(super) fn land_dot_mesh(ctx: &egui::Context, id: egui::Id, body: Rect) -> Ar
     mesh
 }
 
-fn submit(painter: &egui::Painter, id: egui::Id, body: Rect) {
-    let dots = land_dot_mesh(painter.ctx(), id, body);
+fn submit(painter: &egui::Painter, id: egui::Id, body: Rect, view: Map2DView) {
+    let dots = land_dot_mesh(painter.ctx(), id, body, view);
     if !dots.is_empty() {
         painter.add(egui::Shape::Mesh(dots));
     }
 }
 
-/// One cached slot: the `(body, ppp)` key + the tessellated mesh.
+/// One cached slot: the `(body, ppp, view)` key + the tessellated mesh.
 #[derive(Clone)]
 struct LandDotSlot {
     body: Rect,
     ppp: f32,
+    view: Map2DView,
     mesh: Arc<egui::Mesh>,
 }
 
 impl LandDotSlot {
-    fn matches(&self, body: Rect, ppp: f32) -> bool {
-        self.body == body && self.ppp == ppp
+    fn matches(&self, body: Rect, ppp: f32, view: Map2DView) -> bool {
+        self.body == body && self.ppp == ppp && self.view == view
     }
 }
 
-/// The dot emission for `body`: the dense 2° resampling or the adaptive
-/// coarse matrix per [`lattice`] (V1 opt 1) — the single builder seam both
-/// the cached mesh and the lattice tests ride.
-pub(super) fn dot_shapes(body: Rect) -> Vec<egui::Shape> {
+/// The dot emission for `body` under `view`: the dense 2° resampling or the
+/// adaptive coarse matrix per [`lattice`] (V1 opt 1) — the single builder
+/// seam both the cached mesh and the lattice tests ride. NM2: every dot
+/// centre rides the view transform, and the [`cull`] margin drops the
+/// off-window dots the zoomed rebuild would otherwise tessellate in vain.
+pub(super) fn dot_shapes(body: Rect, view: Map2DView) -> Vec<egui::Shape> {
     match lattice(body) {
-        Lattice::Dense => legacy_dot_shapes(body),
-        Lattice::Coarse {
-            cols,
-            rows,
-            pitch_x,
-            pitch_y,
-        } => coarse_dot_shapes(body, cols, rows, pitch_x, pitch_y),
+        Lattice::Dense => dense_dot_shapes(body, view),
+        Lattice::Coarse { cols, rows, .. } => coarse_dot_shapes(body, cols, rows, view),
     }
 }
 
-/// The frozen legacy emission, verbatim: one `circle_filled` per land dot
-/// over the square-pitch resampling of the 2° mask (the row count derived
-/// from the column pitch, the mask rows resampled onto the finer latitude
-/// band). The identity test re-runs this loop as an independent regression
-/// pin, so this stays private — the mesh is built from it, the test from
-/// its own copy.
-fn legacy_dot_shapes(body: Rect) -> Vec<egui::Shape> {
+/// The dense 2° emission under `view` — the frozen resampling (the row count
+/// derived from the column pitch, the mask rows onto the finer latitude
+/// band) with the view transform + cull on top. At the identity view the
+/// cull is inert and the emission is the frozen loop verbatim — `land_mesh_tests`
+/// re-runs it as the independent regression pin.
+fn dense_dot_shapes(body: Rect, view: Map2DView) -> Vec<egui::Shape> {
     let mut out = Vec::new();
     if !body.is_positive() {
         return out;
     }
-    let proj = Projection::new(body);
+    let proj = Projection::with_view(body, view);
     let pitch = body.width() / mask::COLS as f32;
     let rows = ((body.height() / pitch).round().max(1.0)) as usize;
     let dlat = (LAT_TOP - LAT_BOT) / rows as f32;
@@ -184,7 +204,7 @@ fn legacy_dot_shapes(body: Rect) -> Vec<egui::Shape> {
         let mrow = (((90.0 - lat) / mask::STEP) as usize).min(mask::ROWS - 1);
         for col in 0..mask::COLS {
             if let Some(p) = proj.project(-180.0 + (col as f32 + 0.5) * mask::STEP, lat) {
-                if mask::is_land(col, mrow) {
+                if mask::is_land(col, mrow) && cull(body).contains(p) {
                     out.push(egui::Shape::circle_filled(p, DOT_R, LAND_INK));
                 }
             }
@@ -199,13 +219,7 @@ fn legacy_dot_shapes(body: Rect) -> Vec<egui::Shape> {
 /// raster, here over the production 2° mask (the same data the dense
 /// lattice resamples). The derived cell pitch keeps the dots ≥4px apart, so
 /// the 2.4px dots ride ≥2px crisp dark gaps and the coasts stay readable.
-fn coarse_dot_shapes(
-    body: Rect,
-    cols: usize,
-    rows: usize,
-    pitch_x: f32,
-    pitch_y: f32,
-) -> Vec<egui::Shape> {
+fn coarse_dot_shapes(body: Rect, cols: usize, rows: usize, view: Map2DView) -> Vec<egui::Shape> {
     let mut out = Vec::new();
     let dlon = 360.0 / cols as f32;
     let dlat = (LAT_TOP - LAT_BOT) / rows as f32;
@@ -229,11 +243,19 @@ fn coarse_dot_shapes(
             }
             let covered = (i1 - i0) * (j1 - j0);
             if (land as f32) / covered as f32 >= COARSE_LAND_FRACTION {
-                let center = Pos2::new(
-                    body.min.x + (col as f32 + 0.5) * pitch_x,
-                    body.min.y + (row as f32 + 0.5) * pitch_y,
+                // NM2: the cell centre rides the view transform (the
+                // fraction form — the pitch form is the identity collapse).
+                let center = view::map_to_screen(
+                    Vec2::new(
+                        (col as f32 + 0.5) / cols as f32,
+                        (row as f32 + 0.5) / rows as f32,
+                    ),
+                    body,
+                    &view,
                 );
-                out.push(egui::Shape::circle_filled(center, DOT_R, LAND_INK));
+                if cull(body).contains(center) {
+                    out.push(egui::Shape::circle_filled(center, DOT_R, LAND_INK));
+                }
             }
         }
     }
@@ -251,8 +273,8 @@ fn coarse_dot_shapes(
 /// never squash the dots into dashes or shift them onto glyph fragments.
 /// Every dot shares one clip rect and one texture, so egui emits a single
 /// mesh primitive in practice; the append loop stays honest for any split.
-fn build_land_dot_mesh(ctx: &egui::Context, body: Rect) -> egui::Mesh {
-    let shapes: Vec<egui::epaint::ClippedShape> = dot_shapes(body)
+fn build_land_dot_mesh(ctx: &egui::Context, body: Rect, view: Map2DView) -> egui::Mesh {
+    let shapes: Vec<egui::epaint::ClippedShape> = dot_shapes(body, view)
         .into_iter()
         .map(|shape| egui::epaint::ClippedShape {
             clip_rect: body,

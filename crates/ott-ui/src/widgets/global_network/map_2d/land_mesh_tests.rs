@@ -16,7 +16,7 @@ use eframe::egui::{self, Pos2, Rect, Vec2};
 
 use crate::theme;
 
-use super::{land_mesh, mask, Projection, DOT_R, LAND_INK, LAT_BOT, LAT_TOP};
+use super::{land_mesh, mask, view, Map2DView, Projection, DOT_R, LAND_INK, LAT_BOT, LAT_TOP};
 
 /// A production-ish pop-out lens body at an off-origin position (fractional
 /// pixel rounding must match too — the memory O2 test's stance). The 778px
@@ -115,7 +115,12 @@ fn cached_land_dots_are_tessellation_identical() {
         let legacy = ctx.tessellate(legacy_shapes(body), ppp);
         ctx.tessellation_options_mut(|o| o.prerasterized_discs = prev_discs);
         // (b) the cached mesh the P1 painters submit.
-        let mesh = land_mesh::land_dot_mesh(&ctx, egui::Id::unique("land_identity"), body);
+        let mesh = land_mesh::land_dot_mesh(
+            &ctx,
+            egui::Id::unique("land_identity"),
+            body,
+            Map2DView::default(),
+        );
         let batched = ctx.tessellate(vec![clipped(body, egui::Shape::Mesh(mesh))], ppp);
 
         assert_eq!(legacy.len(), 1, "one merged primitive at ppp {ppp}");
@@ -143,7 +148,12 @@ fn cached_land_dots_carry_zero_font_atlas_uv() {
     for ppp in [1.0, 1.5] {
         let ctx = font_ctx(ppp);
         for body in [test_body(), embedded_body()] {
-            let mesh = land_mesh::land_dot_mesh(&ctx, egui::Id::unique("land_uv"), body);
+            let mesh = land_mesh::land_dot_mesh(
+                &ctx,
+                egui::Id::unique("land_uv"),
+                body,
+                Map2DView::default(),
+            );
             assert!(!mesh.is_empty(), "the bodies must carry dots at ppp {ppp}");
             assert_eq!(
                 mesh.texture_id,
@@ -161,39 +171,51 @@ fn cached_land_dots_carry_zero_font_atlas_uv() {
     }
 }
 
-/// P1: the cache hits on an unchanged `(body, ppp)` (the same `Arc` rides
-/// back — no rebuild) and invalidates on a size change (resize rebuilds;
-/// the single-slot cache rebuilds again when the body returns).
+/// P1 + NM2: the cache hits on an unchanged `(body, ppp, view)` (the same
+/// `Arc` rides back — no rebuild), invalidates on a size change (resize
+/// rebuilds; the single-slot cache rebuilds again when the body returns) and
+/// invalidates on a view change (the zoom/pan rides the cache key).
 #[test]
 fn land_dot_cache_hits_and_invalidates_on_size_change() {
     let ctx = font_ctx(1.0);
     let body = test_body();
     let id = egui::Id::unique("land_cache");
+    let identity = Map2DView::default();
 
-    let first = land_mesh::land_dot_mesh(&ctx, id, body);
+    let first = land_mesh::land_dot_mesh(&ctx, id, body, identity);
     assert!(!first.is_empty(), "the test body must carry dots");
 
-    // Same (body, ppp): cache hit — the cached Arc rides back verbatim.
-    let hit = land_mesh::land_dot_mesh(&ctx, id, body);
+    // Same (body, ppp, view): cache hit — the cached Arc rides back verbatim.
+    let hit = land_mesh::land_dot_mesh(&ctx, id, body, identity);
     assert!(
         Arc::ptr_eq(&first, &hit),
-        "an unchanged (body, ppp) must hit the cache"
+        "an unchanged (body, ppp, view) must hit the cache"
     );
+
+    // NM2: a view change rebuilds — the same body under a zoom is a
+    // different mesh (the dots rode the transform).
+    let zoomed = Map2DView::at(2.4, Vec2::splat(0.5));
+    let zoom_mesh = land_mesh::land_dot_mesh(&ctx, id, body, zoomed);
+    assert!(
+        !Arc::ptr_eq(&first, &zoom_mesh),
+        "a view change must rebuild"
+    );
+    assert!(!zoom_mesh.is_empty());
 
     // Resize: rebuild — a different mesh for the new body.
     let resized_body = Rect::from_min_size(body.min, Vec2::new(640.0, 360.0));
-    let resized = land_mesh::land_dot_mesh(&ctx, id, resized_body);
+    let resized = land_mesh::land_dot_mesh(&ctx, id, resized_body, identity);
     assert!(!Arc::ptr_eq(&first, &resized), "a resize must rebuild");
     assert!(!resized.is_empty());
 
     // Back to the original body: the single slot was taken by the resize,
     // so this rebuilds again — and the next identical call hits.
-    let back = land_mesh::land_dot_mesh(&ctx, id, body);
+    let back = land_mesh::land_dot_mesh(&ctx, id, body, identity);
     assert!(
         !Arc::ptr_eq(&first, &back),
         "single slot: returning rebuilds"
     );
-    let again = land_mesh::land_dot_mesh(&ctx, id, body);
+    let again = land_mesh::land_dot_mesh(&ctx, id, body, identity);
     assert!(Arc::ptr_eq(&back, &again), "the rebuild then hits");
 }
 
@@ -221,7 +243,7 @@ fn compact_embedded_lattice_keeps_the_dots_crisp() {
         "pitch {pitch_x}×{pitch_y}"
     );
 
-    let dots = centers(&land_mesh::dot_shapes(body));
+    let dots = centers(&land_mesh::dot_shapes(body, Map2DView::default()));
     assert!(!dots.is_empty(), "the coarse matrix still plots land");
     for (i, a) in dots.iter().enumerate() {
         for b in &dots[i + 1..] {
@@ -243,7 +265,7 @@ fn compact_embedded_lattice_keeps_the_dots_crisp() {
 fn popout_rect_keeps_the_full_2deg_density() {
     let body = test_body();
     assert_eq!(land_mesh::lattice(body), land_mesh::Lattice::Dense);
-    let dense = land_mesh::dot_shapes(body).len();
+    let dense = land_mesh::dot_shapes(body, Map2DView::default()).len();
     assert_eq!(dense, legacy_shapes(body).len(), "the verbatim 2° lattice");
     assert!(
         dense > 3000,
@@ -278,6 +300,88 @@ fn lattice_mode_switches_at_the_pitch_threshold() {
 fn degenerate_body_caches_an_empty_mesh() {
     let ctx = font_ctx(1.0);
     let body = Rect::from_min_size(Pos2::ZERO, Vec2::ZERO);
-    let mesh = land_mesh::land_dot_mesh(&ctx, egui::Id::unique("land_degenerate"), body);
+    let mesh = land_mesh::land_dot_mesh(
+        &ctx,
+        egui::Id::unique("land_degenerate"),
+        body,
+        Map2DView::default(),
+    );
     assert!(mesh.is_empty());
+}
+
+/// NM2: the zoomed rebuild tessellates only the visible window — every dot
+/// centre of an 8×-zoomed emission sits within the cull margin of the body
+/// (no off-window dot rides the mesh), and the emission is far sparser than
+/// the full-extent one (the window covers 1/64 of the map area).
+#[test]
+fn zoomed_land_mesh_culls_off_window_dots() {
+    let body = test_body();
+    let identity = land_mesh::dot_shapes(body, Map2DView::default());
+    // The Bay Area's map fraction (lon −122.1 → 0.161, lat 37.5 → 0.298).
+    let zoomed_view = Map2DView::at(8.0, Vec2::new(0.161, 0.298));
+    let zoomed = land_mesh::dot_shapes(body, zoomed_view);
+    assert!(!zoomed.is_empty(), "the zoomed window still plots land");
+    assert!(
+        zoomed.len() * 4 < identity.len(),
+        "the 8× window ({}) must be far sparser than the full extent ({})",
+        zoomed.len(),
+        identity.len()
+    );
+    let cull = body.expand(DOT_R + 1.0);
+    for shape in &zoomed {
+        let egui::Shape::Circle(c) = shape else {
+            panic!("land dots are circle_filled");
+        };
+        assert!(
+            cull.contains(c.center),
+            "the zoomed mesh must not carry off-window dots, got {}",
+            c.center
+        );
+    }
+    // The identity emission is untouched by the cull seam (every centre
+    // sits inside the body by construction).
+    for shape in &identity {
+        let egui::Shape::Circle(c) = shape else {
+            panic!("land dots are circle_filled");
+        };
+        assert!(body.contains(c.center), "the identity dots ride the body");
+    }
+}
+
+/// NM2: the zoomed emission is exactly the frozen lattice re-projected
+/// through the view and culled to the window — a test-side copy of the
+/// builder's loop (the `legacy_shapes` pattern) re-derives every dot's
+/// transformed centre, and the two sets must match exactly (order-insensitive).
+#[test]
+fn zoomed_land_dots_ride_the_view_transform() {
+    let body = test_body();
+    let view = Map2DView::at(3.0, Vec2::new(0.161, 0.298));
+    let pitch = body.width() / mask::COLS as f32;
+    let rows = ((body.height() / pitch).round().max(1.0)) as usize;
+    let dlat = (LAT_TOP - LAT_BOT) / rows as f32;
+    let cull = body.expand(DOT_R + 1.0);
+    let mut expected: Vec<Pos2> = Vec::new();
+    for row in 0..rows {
+        let lat = LAT_TOP - (row as f32 + 0.5) * dlat;
+        let mrow = (((90.0 - lat) / mask::STEP) as usize).min(mask::ROWS - 1);
+        for col in 0..mask::COLS {
+            if !mask::is_land(col, mrow) {
+                continue;
+            }
+            let lon = -180.0 + (col as f32 + 0.5) * mask::STEP;
+            let m = Vec2::new((lon + 180.0) / 360.0, (LAT_TOP - lat) / (LAT_TOP - LAT_BOT));
+            let p_z = view::map_to_screen(m, body, &view);
+            if cull.contains(p_z) {
+                expected.push(p_z);
+            }
+        }
+    }
+    let mut actual = centers(&land_mesh::dot_shapes(body, view));
+    expected.sort_by(|a, b| a.x.total_cmp(&b.x).then(a.y.total_cmp(&b.y)));
+    actual.sort_by(|a, b| a.x.total_cmp(&b.x).then(a.y.total_cmp(&b.y)));
+    assert!(!expected.is_empty(), "the window must carry dots");
+    assert_eq!(
+        actual, expected,
+        "the zoomed emission must be the frozen lattice under the view"
+    );
 }

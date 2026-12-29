@@ -125,6 +125,10 @@ pub struct GlobalNetworkState {
     churn_closed: usize,
     lens: LensMode,
     globe: globe_3d::GlobeView,
+    /// NM2: the 2D map lens's interactive view (wheel zoom / drag pan) —
+    /// user-owned surface state, surviving `refresh_sample` like the globe
+    /// view.
+    map2d: map_2d::Map2DView,
     /// UN4: the hub's active tab (user-owned surface state — survives
     /// [`refresh_sample`](Self::refresh_sample) like the filters and lens
     /// mode; the embedded lens ignores it).
@@ -160,6 +164,7 @@ impl GlobalNetworkState {
             churn_closed: 0,
             lens: LensMode::default(),
             globe: globe_3d::GlobeView::default(),
+            map2d: map_2d::Map2DView::default(),
             hub_tab: HubTab::default(),
             ports_query: String::new(),
         }
@@ -238,6 +243,16 @@ impl GlobalNetworkState {
         &mut self.globe
     }
 
+    /// NM2: the 2D map lens's view (the zoom/pan read seam).
+    pub fn map2d(&self) -> &map_2d::Map2DView {
+        &self.map2d
+    }
+
+    /// NM2: the mutable 2D map view (the wheel/drag handler).
+    pub fn map2d_mut(&mut self) -> &mut map_2d::Map2DView {
+        &mut self.map2d
+    }
+
     /// Ownership coverage over the sample (the `PARTIAL-OWNERSHIP` chip).
     pub fn coverage(&self) -> OwnerCoverage {
         let owned: Vec<SocketRow> = self.rows.iter().map(|r| r.row.clone()).collect();
@@ -272,7 +287,7 @@ impl GlobalNetworkState {
 
     /// GN6: swap in one fresh sample — the rows + resolved geo labels —
     /// **preserving the user-owned surface state** (filters, lens mode,
-    /// globe view, host/user identity; the churn window rides
+    /// globe view, NM2 map view, host/user identity; the churn window rides
     /// [`set_churn`](Self::set_churn) separately). The app layer drives
     /// this at the E15 §2.5 cadence so the embedded dashboard lens and the
     /// pop-out shell render one shared state.

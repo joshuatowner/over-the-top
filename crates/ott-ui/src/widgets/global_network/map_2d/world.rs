@@ -4,7 +4,7 @@
 //! line budget — [`super::paint_lens`] owns the frame + bands, this module
 //! owns everything inside the lens body.
 
-use eframe::egui::{self, Align2, Color32, Pos2, Rect, Sense, Stroke, Vec2};
+use eframe::egui::{self, Align2, Color32, Pos2, Rect, Stroke, Vec2};
 
 use crate::{
     theme,
@@ -18,7 +18,7 @@ use crate::{
 use super::{
     arc_plan, bezier_points, bow_controls_fit, contained, est_tally,
     hover::{hit_test, place_label, tooltip_lines},
-    land_mesh, ArcPlan, Projection, HOME_LAT, HOME_LON, HOME_PAD, LAT_BOT, LAT_TOP,
+    land_mesh, view, ArcPlan, Projection, HOME_LAT, HOME_LON, HOME_PAD,
 };
 
 /// PA5 GN-1 cluster spread: the label anchor slots tried in order from the
@@ -151,11 +151,16 @@ pub fn micro_ink(crisp: bool, hot: bool) -> Color32 {
 /// on top, with the QW5d hover layer (the pointer locks the nearest
 /// endpoint dot / arc sweep — the row's arc + marker light up together and
 /// the crisp tooltip rides on top, clamped inside the body).
-pub(super) fn paint_world(ui: &mut egui::Ui, proj: &Projection, state: &GlobalNetworkState) {
-    // QW5d: the body's hover allocation lands first — the pointer position
-    // drives the highlight + tooltip below (egui resolves hover against the
-    // previous frame's rects: the same one-frame lag as every widget hover).
-    let pointer = ui.allocate_rect(proj.body, Sense::hover()).hover_pos();
+///
+/// NM2: `pointer` arrives from [`super::paint_lens`]'s interaction
+/// allocation (the drag rect owns the body — wheel zoom / pan / reset ride
+/// it), `None` mid-drag suppressing the hover layer.
+pub(super) fn paint_world(
+    ui: &mut egui::Ui,
+    proj: &Projection,
+    state: &GlobalNetworkState,
+    pointer: Option<Pos2>,
+) {
     // Owned clone: the world painter carries the clip and outlives the
     // `&mut ui` hand-off to `place_cc_label` (the ui reference would not).
     let mut painter = ui.painter().clone();
@@ -163,19 +168,24 @@ pub(super) fn paint_world(ui: &mut egui::Ui, proj: &Projection, state: &GlobalNe
     // so even a sub-pixel dot graze at the frame cannot paint outside it.
     painter.set_clip_rect(proj.body);
     paint_graticule(&painter, proj);
-    // P1: the static land-mask dots tessellate ONCE per (body rect, ppp) and
-    // ride as one cached `Shape::Mesh` — zero per-frame circle tessellation.
-    // The square-pitch resampling of the 2° mask (row count derived from the
-    // column pitch, the mask rows onto the finer latitude band) lives verbatim
-    // in `land_mesh`; the mesh rebuilds only on resize/move/DPI change.
-    land_mesh::paint_map_2d_dots(&painter, proj.body);
+    // P1: the static land-mask dots tessellate ONCE per (body rect, ppp,
+    // view) and ride as one cached `Shape::Mesh` — zero per-frame circle
+    // tessellation. NM2: the view rides the cache key (a zoom/pan rebuilds,
+    // an idle frame hits); the square-pitch resampling of the 2° mask lives
+    // verbatim in `land_mesh`.
+    land_mesh::paint_map_2d_dots(&painter, proj.body, proj.view);
     let plan = arc_plan(state, *proj);
-    let home = contained(
-        proj.project(HOME_LON, HOME_LAT)
-            .unwrap_or_else(|| proj.body.center()),
-        proj.body,
-        HOME_PAD,
-    );
+    // NM2: the home containment is the identity view's contract; under zoom
+    // home keeps its true screen position (arcs sweep in from off-lens, the
+    // clip rect owns the edge).
+    let home_base = proj
+        .project(HOME_LON, HOME_LAT)
+        .unwrap_or_else(|| proj.body.center());
+    let home = if proj.view.is_identity() {
+        contained(home_base, proj.body, HOME_PAD)
+    } else {
+        home_base
+    };
     // W2 Option 4: the screen-space proximity grouping over the deduped city
     // markers — tight clusters keep their busiest city ringed, the neighbours
     // drop to micro-pinpoints, and hovering any member lights the whole
@@ -204,6 +214,10 @@ pub(super) fn paint_world(ui: &mut egui::Ui, proj: &Projection, state: &GlobalNe
     paint_marker_rings(&painter, &plan, &dense, &hot_of);
     place_cc_labels(ui, proj.body, &plan, home, state, &hot_of, &dense);
     paint_home_marker(&painter, ui.ctx(), home, state.host(), proj.body);
+    // NM2: the quiet `N.N× · RESET` pill rides the lens chrome (the hit
+    // region resolves geometrically on the body allocation — no overlapping
+    // widget); the tooltip stays the topmost primitive.
+    view::paint_zoom_pill(ui, proj.body, &proj.view);
     // QW5d: the tooltip rides last — the crisp readout on top of every lens
     // primitive, clamped inside the body (the shared sharp-tooltip grammar).
     // W2: a marker inside a tight cluster fans the multi-city roster;
@@ -325,25 +339,44 @@ fn place_cc_labels(
 }
 
 /// The faint graticule: meridians every 30°, parallels every 20°; the
-/// equator steps up one ink tier (the r2 grid).
+/// equator steps up one ink tier (the r2 grid). NM2: the lines ride the
+/// projection — a meridian/parallel outside the view window is skipped (the
+/// clip rect would eat it anyway; skipping keeps the add count honest). At
+/// the identity view every line sits inside the body, verbatim.
 fn paint_graticule(painter: &egui::Painter, proj: &Projection) {
     let grid = Stroke::new(1.0, theme::GUIDE_TERTIARY);
     for lon in (-180..=180).step_by(30) {
-        let x = proj.body.min.x + (lon as f32 + 180.0) / 360.0 * proj.body.width();
+        let Some(p) = proj.project(lon as f32, 0.0) else {
+            continue;
+        };
+        if p.x < proj.body.min.x || p.x > proj.body.max.x {
+            continue;
+        }
         painter.line_segment(
-            [Pos2::new(x, proj.body.min.y), Pos2::new(x, proj.body.max.y)],
+            [
+                Pos2::new(p.x, proj.body.min.y),
+                Pos2::new(p.x, proj.body.max.y),
+            ],
             grid,
         );
     }
     for lat in (-60..=80).step_by(20) {
-        let y = proj.body.min.y + (LAT_TOP - lat as f32) / (LAT_TOP - LAT_BOT) * proj.body.height();
+        let Some(p) = proj.project(0.0, lat as f32) else {
+            continue;
+        };
+        if p.y < proj.body.min.y || p.y > proj.body.max.y {
+            continue;
+        }
         let ink = if lat == 0 {
             theme::GUIDE_SECONDARY
         } else {
             theme::GUIDE_TERTIARY
         };
         painter.line_segment(
-            [Pos2::new(proj.body.min.x, y), Pos2::new(proj.body.max.x, y)],
+            [
+                Pos2::new(proj.body.min.x, p.y),
+                Pos2::new(proj.body.max.x, p.y),
+            ],
             Stroke::new(1.0, ink),
         );
     }

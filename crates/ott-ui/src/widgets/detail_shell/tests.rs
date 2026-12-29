@@ -167,24 +167,24 @@ fn close_button_reports_pointing_hand() {
     );
 }
 
-/// B6/SI2: the System Info shell feeds the modal a content-fitted panel
+/// B6/SI2/W3: the System Info shell feeds the modal a content-fitted panel
 /// height (`sysinfo::needed_panel_height`): on a tall screen the panel
-/// shrinks tightly to the Alt 3 surface (identity strip + Tier B ledger +
-/// pinned footer/note — exact fit, no clamp), and on a short screen it caps
-/// at `screen − 2·margin`, starving the ledger into its scroll branch.
+/// shrinks tightly to the Var C surface (hero card + grouped grid + pinned
+/// footer/note — exact fit, no clamp), and on a short screen it caps at
+/// `screen − 2·margin`, starving the body into its unified scroll.
 #[test]
 fn sysinfo_panel_fits_content_and_caps_on_short_screens() {
     use crate::widgets::sysinfo;
     let snap = ott_core::MockTelemetryProvider::new().system_info();
     let panel_h = sysinfo::needed_panel_height(&snap);
-    // The balanced SI-2 column split shrank the fitted sheet (591 → 539),
-    // so the floor guards against a degenerate fit, not the old height.
+    // The W3 surface carries the hero card + the 14-row hardware/identity
+    // column, so the fitted sheet clears the old floor by a wide margin.
     assert!(
         panel_h > 520.0,
-        "the Alt 3 fitted panel must carry the identity strip + Tier B ledger: {panel_h}"
+        "the Var C fitted panel must carry the hero card + grouped grid: {panel_h}"
     );
 
-    let tall = screen(1440.0, 900.0);
+    let tall = screen(1440.0, 1000.0);
     let geo = shell_geometry(ResolvedMode::InlineModal, tall, Vec2::new(960.0, panel_h));
     assert_eq!(geo.panel.height(), panel_h, "tall screens must not clamp");
     assert_eq!(

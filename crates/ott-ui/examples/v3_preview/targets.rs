@@ -44,6 +44,18 @@ pub(crate) const TARGETS: &[TargetSpec] = &[
         build: si3::build_sysinfo_alt3,
     },
     TargetSpec {
+        name: "w3_sysinfo_varc_initial_1280x760",
+        size: [1280.0, 760.0],
+        run: si3::run_w3_sysinfo_varc_initial,
+        build: build_production,
+    },
+    TargetSpec {
+        name: "w3_sysinfo_varc_scrolled_1280x760",
+        size: [1280.0, 760.0],
+        run: si3::run_w3_sysinfo_varc_scrolled,
+        build: build_production,
+    },
+    TargetSpec {
         name: "os_icons_identity",
         size: [640.0, 742.0],
         run: icons::run_os_icons,

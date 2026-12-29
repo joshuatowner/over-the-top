@@ -56,3 +56,34 @@ pub(super) fn paint_sysinfo_alt3(ui: &mut egui::Ui, snap: &ott_core::SystemInfoS
 pub(super) fn run_sysinfo_alt3(harness: &mut Harness<'_, PreviewApp>) {
     harness.step();
 }
+
+/// W3 target: the real app at 1280×760 with the System Info shell open —
+/// the Var C refined surface (centered neofetch hero card over the grouped
+/// spec grid) in its initial, unscrolled state.
+pub(super) fn run_w3_sysinfo_varc_initial(harness: &mut Harness<'_, PreviewApp>) {
+    run_sysinfo_modal(harness);
+}
+
+/// W3 target: the same shell wheel-scrolled to the bottom — the hero card
+/// scrolls away with the content while the footer/note bands stay pinned.
+pub(super) fn run_w3_sysinfo_varc_scrolled(harness: &mut Harness<'_, PreviewApp>) {
+    while harness.state().cpu_history_len() < PRESEED_SAMPLES {
+        harness.step();
+    }
+    harness.key_press(egui::Key::I);
+    harness.step();
+    harness.step();
+    // Pointer rides the scroll body; egui routes the delta to the viewport
+    // under the pointer. Negative delta scrolls content down (reveals tail).
+    harness.hover_at(egui::Pos2::new(640.0, 400.0));
+    harness.event(egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta: egui::vec2(0.0, -6000.0),
+        phase: egui::TouchPhase::Move,
+        source: egui::MouseWheelSource::Wheel,
+        modifiers: egui::Modifiers::NONE,
+    });
+    for _ in 0..120 {
+        harness.step();
+    }
+}

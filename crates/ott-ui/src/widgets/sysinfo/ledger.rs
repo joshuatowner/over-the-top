@@ -1,17 +1,32 @@
-//! SI2 Alt 3 ledger body painters: the two-column section ledger and its
-//! starved-rect scroll viewport, extracted from `sysinfo.rs` to keep the
-//! widget's data-model file lean (line-budget discipline).
+//! W3 ledger body painters: the grouped section grid (two columns on wide
+//! content, one stacked column on narrow), extracted from `sysinfo.rs` to
+//! keep the widget's data-model file lean (line-budget discipline).
 //!
 //! Alt 3 grammar: keys left in `#9A9A9A`, values **right-aligned** to the
 //! column edge in `#FFFFFF` within the rhythm's [`LedgerRhythm::value_zone`],
 //! white section titles over a `#4D4D4D` rule, `#333` hairlines *between*
 //! rows only.
 
-use eframe::egui::{self, Align2, Margin, Pos2, Rect, Sense, Stroke, Vec2};
+use eframe::egui::{self, Align2, Pos2, Rect, Stroke, Vec2};
 
 use crate::{theme, widgets::processes};
 
 use super::{label_node, LedgerRhythm, LedgerSection, SECTION_RULE};
+
+/// Content width at or above which the grid paints two columns; below it
+/// the four sections collapse to one stacked column (the W3 responsive
+/// fallback).
+pub const GRID_TWO_COL_MIN_W: f32 = 760.0;
+
+/// The grid's column count for a `width`-wide content rect: two on wide
+/// content, one stacked column on narrow.
+pub fn grid_columns(width: f32) -> usize {
+    if width >= GRID_TWO_COL_MIN_W {
+        2
+    } else {
+        1
+    }
+}
 
 /// Minimum key column the value zone may not eat into (SI3: at the 640px
 /// reference width the rhythm's 210px zone would leave ~68px for keys and
@@ -27,63 +42,60 @@ pub(super) fn value_zone_for(col_w: f32, rhythm: &super::LedgerRhythm) -> f32 {
     rhythm.value_zone.min((col_w - KEY_RESERVE).max(0.0))
 }
 
-/// The two-column ledger body from `origin`: the first two sections (SYSTEM,
-/// MEMORY & SWAP) left, the last two (CPU, STORAGE & GPU) right — the Alt 3
-/// two-column split [`super::render_sysinfo`] paints. The pairing balances
-/// the columns' row counts (SI-2: SYSTEM carries the eight Tier B identity
-/// rows while the device sections are short, so the identity rows pair with
-/// the two-row memory section and the processor rows with the storage one).
-pub(super) fn paint_ledger(
+/// The grouped grid body from `origin` at `width` and `columns`
+/// ([`grid_columns`]): two columns pair HARDWARE + OS & KERNEL left with
+/// GRAPHICS & DISPLAY + NETWORK & STORAGE right; one column stacks all
+/// four sections. The pairing balances the columns' row counts (the tall
+/// hardware/identity column left, the short device column right).
+#[allow(clippy::too_many_arguments)]
+pub(super) fn paint_grid(
     ui: &mut egui::Ui,
     origin: Pos2,
     width: f32,
     sections: &[LedgerSection],
     rhythm: &LedgerRhythm,
+    columns: usize,
 ) {
-    let col_w = (width - rhythm.col_gap) / 2.0;
-    paint_column(ui, origin, col_w, &sections[0..2], rhythm);
-    paint_column(
-        ui,
-        Pos2::new(origin.x + col_w + rhythm.col_gap, origin.y),
-        col_w,
-        &sections[2..4],
-        rhythm,
-    );
+    if columns == 2 {
+        let col_w = (width - rhythm.col_gap) / 2.0;
+        paint_column(ui, origin, col_w, &sections[0..2], rhythm);
+        paint_column(
+            ui,
+            Pos2::new(origin.x + col_w + rhythm.col_gap, origin.y),
+            col_w,
+            &sections[2..4],
+            rhythm,
+        );
+    } else {
+        paint_column(ui, origin, width, sections, rhythm);
+    }
 }
 
-/// The ledger body inside a vertical scroll viewport (`body`): the content
-/// rect minus the identity band and the pinned footer/note bands. One
-/// allocation reserves the full column extent — painter-only text never
-/// advances the cursor, so without it the viewport would size to zero and
-/// never scroll (T25 anchor contract: the rects anchor at the scroll content
-/// origin).
-pub(super) fn paint_ledger_scrolled(
-    ui: &mut egui::Ui,
-    body: Rect,
-    columns_h: f32,
+/// Height of the grouped grid: the taller of the two painted columns on
+/// two columns, the single stacked column on one.
+pub(super) fn grid_height(
     sections: &[LedgerSection],
     rhythm: &LedgerRhythm,
-) {
-    let mut body_ui = egui::Ui::new(
-        ui.ctx().clone(),
-        egui::Id::unique("sysinfo_ledger"),
-        egui::UiBuilder::new().max_rect(body),
-    );
-    // Zero the layout spacing so the scroll viewport starts exactly at the
-    // body edges (the disk-list / process-detail-table pattern).
-    let prev_spacing = body_ui.spacing().item_spacing;
-    body_ui.spacing_mut().item_spacing = Vec2::ZERO;
-    egui::ScrollArea::vertical()
-        .id_salt("sysinfo_ledger")
-        .content_margin(Margin::ZERO)
-        .show(&mut body_ui, |ui| {
-            ui.allocate_rect(
-                Rect::from_min_size(ui.max_rect().min, Vec2::new(body.width(), columns_h)),
-                Sense::hover(),
-            );
-            paint_ledger(ui, ui.max_rect().min, body.width(), sections, rhythm);
-        });
-    body_ui.spacing_mut().item_spacing = prev_spacing;
+    columns: usize,
+) -> f32 {
+    if columns == 2 {
+        column_height(&sections[0..2], rhythm).max(column_height(&sections[2..4], rhythm))
+    } else {
+        column_height(sections, rhythm)
+    }
+}
+
+/// One column's height: per section, title band + rule gap + rows, plus the
+/// inter-section gap (nothing before the first section).
+pub(super) fn column_height(sections: &[LedgerSection], rhythm: &LedgerRhythm) -> f32 {
+    let mut h = 0.0;
+    for (i, section) in sections.iter().enumerate() {
+        if i > 0 {
+            h += rhythm.section_gap;
+        }
+        h += rhythm.title_band() + 10.0 + section.rows.len() as f32 * rhythm.row_pitch;
+    }
+    h
 }
 
 /// Paints one column's sections top-down from `origin`, returning the final

@@ -1,6 +1,7 @@
-//! SI2 unit tests: the Alt 3 ledger data model (Tier B rows), rhythm
-//! selection, the content-fit height math and the headless render guard
-//! (no wgpu needed — painter-only code).
+//! W3 unit tests: the Var C grouped section model (Tier B rows), the
+//! neofetch hero rows, the rhythm + responsive grid math, the unified
+//! scroll content height and the headless render guard (no wgpu needed —
+//! painter-only code).
 
 use super::*;
 use eframe::egui::Vec2;
@@ -20,94 +21,117 @@ fn row<'a>(section: &'a LedgerSection, key: &str) -> &'a str {
         .as_str()
 }
 
-/// The mock machine maps onto the four Alt 3 sections in ledger order —
-/// SYSTEM + MEMORY & SWAP paint left, CPU + STORAGE & GPU right (the
-/// balanced SI-2 column pairing).
+/// The mock machine maps onto the four W3 grouped sections in grid order —
+/// HARDWARE + OS & KERNEL paint left, GRAPHICS & DISPLAY + NETWORK &
+/// STORAGE right on wide content (the Var C mock's split).
 #[test]
 fn mock_snapshot_section_titles() {
-    let sections = ledger_sections(&mock_snapshot());
+    let sections = grouped_sections(&mock_snapshot());
     assert_eq!(
         sections.iter().map(|s| s.title).collect::<Vec<_>>(),
-        ["SYSTEM", "MEMORY & SWAP", "CPU", "STORAGE & GPU"]
+        [
+            "HARDWARE",
+            "OS & KERNEL",
+            "GRAPHICS & DISPLAY",
+            "NETWORK & STORAGE"
+        ]
     );
 }
 
-/// SYSTEM grows the SI1 Tier B identity rows (DESKTOP/BOOT MODE/BOARD/BIOS)
-/// behind the v2 core rows, with the content-spec §7 mock contract values.
+/// HARDWARE carries the board/BIOS/boot + processor + memory totals; the
+/// content-spec §7 mock contract values stay untouched by the regrouping.
 #[test]
-fn mock_system_section_rows() {
-    let sections = ledger_sections(&mock_snapshot());
-    assert_eq!(
-        sections[0].rows.len(),
-        8,
-        "SYSTEM: OS/KERNEL/HOSTNAME/UPTIME + 4 Tier B rows"
-    );
-    assert_eq!(row(&sections[0], "OS"), "Ott Linux rolling (mock)");
-    assert_eq!(row(&sections[0], "KERNEL"), "6.9.0-ott-mock");
-    assert_eq!(row(&sections[0], "HOSTNAME"), "ott-demo");
-    assert_eq!(row(&sections[0], "UPTIME"), "3D 04:05:00");
-    assert_eq!(row(&sections[0], "DESKTOP"), "GNOME · WAYLAND");
-    assert_eq!(row(&sections[0], "BOOT MODE"), "UEFI");
+fn mock_hardware_section_rows() {
+    let sections = grouped_sections(&mock_snapshot());
+    assert_eq!(sections[0].rows.len(), 9, "HARDWARE: board→swap totals");
     assert_eq!(row(&sections[0], "BOARD"), "ASUS PRIME X670E-P WIFI");
     assert_eq!(row(&sections[0], "BIOS"), "N3A06APS · 2024-03-12");
-}
-
-/// CPU + MEMORY & SWAP keep their v2 rows and formats untouched.
-#[test]
-fn mock_cpu_and_memory_rows() {
-    let sections = ledger_sections(&mock_snapshot());
+    assert_eq!(row(&sections[0], "BOOT MODE"), "UEFI");
     assert_eq!(
-        row(&sections[2], "CPU MODEL"),
+        row(&sections[0], "CPU MODEL"),
         "OTT Mock Processor @ 3.60GHz"
     );
-    assert_eq!(row(&sections[2], "ARCH"), "x86_64");
-    assert_eq!(row(&sections[2], "CORES"), "4 / 8 THREADS");
-    assert_eq!(row(&sections[2], "MAX FREQUENCY"), "3.60 GHz");
-    assert_eq!(row(&sections[1], "RAM TOTAL"), "16.0 GiB");
-    assert_eq!(row(&sections[1], "SWAP TOTAL"), "4.00 GiB");
+    assert_eq!(row(&sections[0], "ARCH"), "x86_64");
+    assert_eq!(row(&sections[0], "CORES"), "4 / 8 THREADS");
+    assert_eq!(row(&sections[0], "MAX FREQUENCY"), "3.60 GHz");
+    assert_eq!(row(&sections[0], "RAM TOTAL"), "16.0 GiB");
+    assert_eq!(row(&sections[0], "SWAP TOTAL"), "4.00 GiB");
 }
 
-/// STORAGE & GPU grows the Tier B device rows (GPU DRIVER/DISPLAY/LOCAL IP)
-/// ahead of the disk rows.
+/// OS & KERNEL carries the identity rows the old SYSTEM section owned.
 #[test]
-fn mock_storage_and_gpu_rows() {
-    let sections = ledger_sections(&mock_snapshot());
+fn mock_os_kernel_section_rows() {
+    let sections = grouped_sections(&mock_snapshot());
+    assert_eq!(sections[1].rows.len(), 5);
+    assert_eq!(row(&sections[1], "OS"), "Ott Linux rolling (mock)");
+    assert_eq!(row(&sections[1], "KERNEL"), "6.9.0-ott-mock");
+    assert_eq!(row(&sections[1], "HOSTNAME"), "ott-demo");
+    assert_eq!(row(&sections[1], "UPTIME"), "3D 04:05:00");
+    assert_eq!(row(&sections[1], "DESKTOP"), "GNOME · WAYLAND");
+}
+
+/// GRAPHICS & DISPLAY + NETWORK & STORAGE carry the device rows and the
+/// per-disk inventory rows (the Tier B device rows ahead of the disks).
+#[test]
+fn mock_graphics_and_storage_rows() {
+    let sections = grouped_sections(&mock_snapshot());
+    assert_eq!(sections[2].rows.len(), 3, "GPU MODEL/DRIVER/DISPLAY");
+    assert_eq!(row(&sections[2], "GPU MODEL"), "OTT Mock GPU 8G");
+    assert_eq!(row(&sections[2], "GPU DRIVER"), "NVIDIA 550.54");
+    assert_eq!(row(&sections[2], "DISPLAY"), "2560 × 1440");
     assert_eq!(
         sections[3].rows.len(),
-        6,
-        "STORAGE & GPU: 4 device rows + the mock's two disks"
+        3,
+        "NETWORK & STORAGE: LOCAL IP + the mock's two disks"
     );
-    assert_eq!(row(&sections[3], "GPU MODEL"), "OTT Mock GPU 8G");
-    assert_eq!(row(&sections[3], "GPU DRIVER"), "NVIDIA 550.54");
-    assert_eq!(row(&sections[3], "DISPLAY"), "2560 × 1440");
     assert_eq!(row(&sections[3], "LOCAL IP"), "192.168.1.42");
     assert_eq!(row(&sections[3], "SDB2"), "1.8 TB · fuseblk · HDD");
     assert_eq!(row(&sections[3], "NVME0N1P6"), "745.6 GB · ext4 · SSD");
 }
 
-/// The all-unavailable snapshot degrades every row to `Unavailable` — the
-/// ledger keeps its rhythm, no blanks or panics (S2 graceful fallbacks).
-/// Tier B device rows stay present with the placeholder (never dropped).
+/// The all-unavailable snapshot degrades every grid row to `Unavailable` —
+/// the grid keeps its rhythm, no blanks or panics (S2 graceful fallbacks).
 #[test]
 fn unavailable_snapshot_degrades_to_placeholders() {
     let snap = SystemInfoSnapshot::unavailable();
-    let sections = ledger_sections(&snap);
+    let sections = grouped_sections(&snap);
     for section in &sections {
         assert!(!section.rows.is_empty());
         for (key, value) in &section.rows {
             assert_eq!(value, "Unavailable", "{} {key} row", section.title);
         }
     }
-    assert_eq!(sections[0].rows.len(), 8);
     assert_eq!(
-        sections[3].rows.len(),
-        4,
-        "GPU MODEL/GPU DRIVER/DISPLAY/LOCAL IP rows, no disks"
+        sections.iter().map(|s| s.rows.len()).collect::<Vec<_>>(),
+        vec![9, 5, 3, 1],
+        "HARDWARE / OS & KERNEL / GRAPHICS & DISPLAY / NETWORK & STORAGE"
     );
 }
 
-/// The compact ladder drives the Alt 3 modal spec sheet; tall (full
-/// viewport) content rects switch to the roomy D2 alt-2 rhythm.
+/// The neofetch hero rows pull strictly from the mock snapshot — and the
+/// all-unavailable snapshot degrades every one of them to the em-dash
+/// placeholder (never a fabricated value).
+#[test]
+fn hero_rows_mock_and_honest_degradation() {
+    let rows = hero_rows(&mock_snapshot());
+    let map: std::collections::HashMap<&str, &str> =
+        rows.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+    assert_eq!(map["OS"], "Ott Linux rolling (mock)");
+    assert_eq!(map["KERNEL"], "6.9.0-ott-mock");
+    assert_eq!(map["UPTIME"], "3D 04:05:00");
+    assert_eq!(map["CPU"], "OTT Mock Processor @ 3.60GHz");
+    assert_eq!(map["GPU"], "OTT Mock GPU 8G");
+    assert_eq!(map["MEMORY"], "16.0 GiB");
+
+    let dead = hero_rows(&SystemInfoSnapshot::unavailable());
+    assert_eq!(dead.len(), 6);
+    for (key, value) in &dead {
+        assert_eq!(value, "—", "hero {key} row must degrade to the em dash");
+    }
+}
+
+/// The compact ladder drives the modal spec grid; tall (full viewport)
+/// content rects switch to the roomy D2 alt-2 rhythm.
 #[test]
 fn rhythm_follows_content_rect_height() {
     let modal = Rect::from_min_size(Pos2::ZERO, Vec2::new(920.0, 512.0));
@@ -119,25 +143,53 @@ fn rhythm_follows_content_rect_height() {
     assert_eq!(LedgerRhythm::for_rect(boundary), LedgerRhythm::ROOMY);
 }
 
-/// SI2/SI3: the fitted height tracks the real Alt 3 arithmetic — identity
-/// band + section lead + the taller painted column at the compact rhythm
-/// (the balanced SI-2 split lands both columns at 354 with the mock's
-/// two-disk right column) + footer band + Tier C note band; each extra disk
-/// row grows its column by exactly one row pitch, and the fit follows the
-/// disk column once it overtakes the left.
+/// The grid collapses to one stacked column below 760px and keeps two on
+/// wide content (the boundary itself is two).
+#[test]
+fn grid_columns_follow_content_width() {
+    assert_eq!(ledger::grid_columns(1280.0), 2);
+    assert_eq!(ledger::grid_columns(ledger::GRID_TWO_COL_MIN_W), 2);
+    assert_eq!(ledger::grid_columns(ledger::GRID_TWO_COL_MIN_W - 1.0), 1);
+    assert_eq!(ledger::grid_columns(600.0), 1);
+}
+
+/// W3: the unified scroll content is the hero card + gap + grid, and a
+/// starved rect always overflows it (the hero card can scroll away).
+#[test]
+fn scroll_content_carries_the_hero_card_first() {
+    let snap = mock_snapshot();
+    let compact = LedgerRhythm::COMPACT;
+    let sections = grouped_sections(&snap);
+    assert_eq!(
+        ledger::grid_height(&sections, &compact, 2),
+        458.0,
+        "the balanced Var C split lands the hardware column at 458"
+    );
+    let card_h = hero::hero_layout(640.0, 6).card_h;
+    assert_eq!(
+        scroll_content_height(&snap, &compact, 920.0),
+        card_h + HERO_GRID_GAP + 458.0
+    );
+    // Starved rect: the content overflows the scroll viewport, so the hero
+    // card (first content) is reachable by scrolling away.
+    let starved = Rect::from_min_size(Pos2::ZERO, Vec2::new(920.0, 200.0));
+    let viewport_h = starved.height() - FOOTER_BAND - NOTE_BAND;
+    assert!(
+        scroll_content_height(&snap, &compact, starved.width()) > viewport_h,
+        "a starved rect must scroll the hero card off-screen"
+    );
+}
+
+/// W3: the fitted height tracks the real arithmetic — each extra disk row
+/// grows the storage column by one row pitch, and the grid follows it once
+/// the right column overtakes the hardware column.
 #[test]
 fn fitted_height_tracks_sections_and_disk_rows() {
     let snap = mock_snapshot();
     let compact = LedgerRhythm::COMPACT;
-    let sections = ledger_sections(&snap);
-    assert_eq!(columns_height(&sections, &compact), 354.0);
-    let content = content_height(&snap, &compact);
-    assert_eq!(
-        content,
-        IDENTITY_BAND + SECTION_LEAD + 354.0 + FOOTER_BAND + NOTE_BAND
-    );
+    let sections = grouped_sections(&snap);
     let mut busy = snap.clone();
-    for i in 0..5 {
+    for i in 0..9 {
         busy.disks.push(ott_core::DiskSummary {
             name: format!("sd{i}"),
             total_bytes: 1 << 30,
@@ -145,20 +197,20 @@ fn fitted_height_tracks_sections_and_disk_rows() {
             kind: Some("SSD".into()),
         });
     }
-    let busy_sections = ledger_sections(&busy);
+    let busy_sections = grouped_sections(&busy);
     assert_eq!(
-        column_height(&busy_sections[2..4], &compact) - column_height(&sections[2..4], &compact),
-        5.0 * compact.row_pitch,
-        "five more disks add five row pitches to the right column"
+        ledger::column_height(&busy_sections[2..4], &compact)
+            - ledger::column_height(&sections[2..4], &compact),
+        9.0 * compact.row_pitch,
+        "nine more disks add nine row pitches to the storage column"
     );
-    // 354 + 5·26 = 484 > 354 → the fitted height now follows the disk column.
-    assert_eq!(columns_height(&busy_sections, &compact), 484.0);
+    // 250 + 9·26 = 484 > 458 → the grid now follows the disk column.
+    assert_eq!(ledger::grid_height(&busy_sections, &compact, 2), 484.0);
 }
 
 /// SI2/SI3: the value zone clamps per column width so the 640px reference's
 /// ~290px columns keep their keys legible, while roomy columns keep the
-/// rhythm's full zone untouched. (SI-1: the per-row value zone widens past
-/// this floor against the measured key — pinned by the render test below.)
+/// rhythm's full zone untouched.
 #[test]
 fn value_zone_clamps_on_narrow_columns() {
     let compact = LedgerRhythm::COMPACT;
@@ -179,9 +231,10 @@ fn value_zone_clamps_on_narrow_columns() {
     );
 }
 
-/// Headless render guard: both surfaces, a starved rect (the ledger body
-/// scrolls beneath the pinned footer/note) and a degenerate zero rect paint
-/// without panicking on a bare egui context (no wgpu, no widgets).
+/// Headless render guard: both surfaces, a starved rect (the unified scroll
+/// takes the hero card off-screen), a narrow rect (the one-column fallback)
+/// and a degenerate zero rect paint without panicking on a bare egui
+/// context (no wgpu, no widgets).
 #[test]
 fn render_sysinfo_is_panic_free_headless() {
     let ctx = egui::Context::default();
@@ -189,11 +242,11 @@ fn render_sysinfo_is_panic_free_headless() {
     for rect in [
         Rect::from_min_size(Pos2::ZERO, Vec2::new(920.0, 512.0)),
         Rect::from_min_size(Pos2::ZERO, Vec2::new(1400.0, 831.0)),
-        // Alt 3 compact width (the 640px reference surface): narrow columns
-        // exercise the key/value zone truncation.
+        // Alt 3 compact width (the 640px reference surface): the one-column
+        // fallback exercises the stacked grid + narrow hero card.
         Rect::from_min_size(Pos2::ZERO, Vec2::new(600.0, 478.0)),
-        // B6: starved rect — cannot hold the identity band + columns +
-        // footer/note bands, so the scroll branch takes over.
+        // B6: starved rect — cannot hold the hero + grid + footer/note
+        // bands, so the unified scroll takes over.
         Rect::from_min_size(Pos2::ZERO, Vec2::new(920.0, 200.0)),
         Rect::from_min_size(Pos2::ZERO, Vec2::ZERO),
     ] {
@@ -217,7 +270,7 @@ fn display_row_fills_from_viewport() {
     let kept = with_display_res(&snap, &ctx);
     assert_eq!(kept.display_res.as_deref(), Some("2560 × 1440"));
     // A fresh context reports no usable viewport → clean `None` (the row
-    // then degrades to `Unavailable` through `ledger_sections`).
+    // then degrades to `Unavailable` through `grouped_sections`).
     let mut bare = SystemInfoSnapshot::unavailable();
     bare.display_res = None;
     let filled = with_display_res(&bare, &ctx);

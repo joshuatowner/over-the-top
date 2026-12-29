@@ -1610,11 +1610,12 @@ fn export_detail_artifact(harness: &mut Harness<OverTheTopApp>, name: &str) -> i
     img
 }
 
-/// S3: `i` opens the System Info shell at 1440×900 as the centered
+/// S3/W3: `i` opens the System Info shell at 1440×900 as the centered
 /// InlineModal (the black-alpha backdrop dims the corners while the panel
-/// keeps `#242424`); the ledger exposes the four section titles and the
-/// mock identity rows as `Role::Label` nodes; `Esc` closes it. Exports
-/// `artifacts/sysinfo_modal.png` for the VLM self-check.
+/// keeps `#242424`); the Var C surface exposes the hero header + the four
+/// grouped section titles and the mock identity rows as `Role::Label`
+/// nodes; `Esc` closes it. Exports `artifacts/sysinfo_modal.png` for the
+/// VLM self-check.
 #[test]
 fn sysinfo_modal_open_close_and_export() {
     let _gpu = gpu_lock();
@@ -1627,23 +1628,22 @@ fn sysinfo_modal_open_close_and_export() {
         harness.step();
     }
     assert!(
-        !texts_of(&harness).iter().any(|s| s == "MEMORY & SWAP"),
+        !texts_of(&harness).iter().any(|s| s == "NETWORK & STORAGE"),
         "shell must start closed"
     );
 
-    // 1. `i` opens the modal with the full Alt 3 grammar: identity strip +
-    // the four sections carrying the SI1 Tier B identity/device rows.
+    // 1. `i` opens the modal with the full W3 grammar: the neofetch hero
+    // card + the four grouped sections carrying the SI1 Tier B rows.
     key_tap(&mut harness, egui::Key::I);
     harness.step();
     let found = texts_of(&harness);
     for want in [
         "OTT-DEMO",
-        "OTT LINUX · GNOME · WAYLAND",
-        "UEFI · X86_64",
-        "SYSTEM",
-        "CPU",
-        "MEMORY & SWAP",
-        "STORAGE & GPU",
+        "MEMORY",
+        "HARDWARE",
+        "OS & KERNEL",
+        "GRAPHICS & DISPLAY",
+        "NETWORK & STORAGE",
         "OS",
         "KERNEL",
         "HOSTNAME",
@@ -1664,7 +1664,9 @@ fn sysinfo_modal_open_close_and_export() {
         "LOCAL IP",
         "SDB2",
         "NVME0N1P6",
-        "ESC · CLOSE",
+        // The 900px-tall screen's content rect clears the roomy bound, so
+        // the footer carries the roomy hint.
+        "ESC · RETURN TO DASHBOARD",
     ] {
         assert!(
             found.iter().any(|s| s == want),
@@ -1680,9 +1682,9 @@ fn sysinfo_modal_open_close_and_export() {
     };
     // InlineModal discriminator: the dimmed backdrop darkens the screen
     // corners (black-alpha 140 over the dashboard) below plain #242424,
-    // while the centered content-fitted panel (SI2 Alt 3: identity strip +
-    // Tier B ledger columns + pinned footer/note band + shell chrome) keeps
-    // the BG fill at an empty spot below the right column's last row.
+    // while the centered content-fitted panel (W3: hero card + grouped grid
+    // + pinned footer/note band + shell chrome) keeps the BG fill at an
+    // empty spot below the right column's last row.
     let corner = img.get_pixel(10, 10);
     assert!(
         corner.0.iter().sum::<u8>() < 3 * 0x24,
@@ -1698,15 +1700,15 @@ fn sysinfo_modal_open_close_and_export() {
     key_tap(&mut harness, egui::Key::Escape);
     harness.step();
     assert!(
-        !texts_of(&harness).iter().any(|s| s == "MEMORY & SWAP"),
+        !texts_of(&harness).iter().any(|s| s == "NETWORK & STORAGE"),
         "Escape must close the System Info shell"
     );
 }
 
-/// B6: on a short viewport the forced InlineModal caps at `screen − 100`
-/// (the fitted 643px panel does not fit 480px) and the ledger body scrolls
-/// beneath the pinned footer: wheel-scrolling over the ledger moves the
-/// content (the SYSTEM section title scrolls away) while the footer band
+/// B6/W3: on a short viewport the forced InlineModal caps at `screen − 100`
+/// (the fitted panel does not fit 480px) and the unified scroll body moves
+/// beneath the pinned footer: wheel-scrolling moves the content (the hero
+/// card's bold header scrolls away with the body) while the footer band
 /// stays put.
 #[test]
 fn sysinfo_modal_short_screen_caps_panel_and_scrolls_ledger() {
@@ -1727,9 +1729,8 @@ fn sysinfo_modal_short_screen_caps_panel_and_scrolls_ledger() {
     harness.step();
 
     // The capped geometry: 480 − 2·50 = 380 tall, centered (y 50..430);
-    // content rect y 119..410, Alt 3 identity band y 119..197, scroll body
-    // y 209..352 over the 406px columns → 263px of scroll, pinned
-    // footer/note band y 352..410.
+    // content rect y 119..410, unified scroll viewport y 119..352 over the
+    // 684px hero+grid content, pinned footer/note band y 352..410.
     let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::Vec2::new(1200.0, 480.0));
     let snap = ott_core::MockTelemetryProvider::new().system_info();
     let geo = ott_ui::widgets::detail_shell::shell_geometry(
@@ -1745,19 +1746,20 @@ fn sysinfo_modal_short_screen_caps_panel_and_scrolls_ledger() {
     assert_eq!(geo.content.min.y, 119.0);
 
     let before: image::RgbImage = harness.render().expect("wgpu render").convert();
-    // Wheel over the ledger body (below the identity band) — egui only
-    // routes the delta to the scroll viewport under the pointer.
+    // Wheel over the scroll body (the hero card zone) — egui only routes
+    // the delta to the scroll viewport under the pointer.
     harness.hover_at(egui::Pos2::new(600.0, 250.0));
     harness.step();
     harness.event(egui::Event::MouseWheel {
         unit: egui::MouseWheelUnit::Point,
-        delta: egui::vec2(0.0, -200.0),
+        delta: egui::vec2(0.0, -600.0),
         phase: egui::TouchPhase::Move,
         source: egui::MouseWheelSource::Wheel,
         modifiers: egui::Modifiers::NONE,
     });
-    harness.step();
-    harness.step();
+    for _ in 0..60 {
+        harness.step();
+    }
     let after: image::RgbImage = harness.render().expect("wgpu render").convert();
 
     let bright_count = |img: &image::RgbImage, x0: u32, y0: u32, x1: u32, y1: u32| -> usize {
@@ -1766,18 +1768,21 @@ fn sysinfo_modal_short_screen_caps_panel_and_scrolls_ledger() {
             .filter(|p| p.0.iter().all(|&c| c >= 200))
             .count()
     };
-    // 1. Before: the SYSTEM section title sits at the top of the scroll
-    //    body (below the identity band, y 209..226).
+    // 1. Before: the hero card's bold header (white, right column) sits at
+    //    the top of the scroll content (card top y 119, header cy ~146,
+    //    text x ~432–502). The band x 430–520 stays clear of the grid's
+    //    dim keys (x 140–200) and right-aligned values (x ≥ 525) at every
+    //    scroll position.
     assert!(
-        bright_count(&before, 135, 205, 215, 230) > 20,
-        "the ledger must start at the scroll-body top before scrolling"
+        bright_count(&before, 430, 138, 520, 158) > 20,
+        "the hero card must start at the scroll-content top before scrolling"
     );
-    // 2. After the wheel: the title band scrolled away (clipped above the
-    //    viewport) — the ledger moved under the pinned footer/note.
+    // 2. After the wheel: the header scrolled away (clipped above the
+    //    viewport) — the card moved under the pinned footer/note.
     assert_eq!(
-        bright_count(&after, 135, 205, 215, 230),
+        bright_count(&after, 430, 138, 520, 158),
         0,
-        "wheel-scrolling must move the ledger content"
+        "wheel-scrolling must move the hero card off-screen"
     );
     // 3. The pinned footer band (+ the panel's bottom pad) never moves.
     for y in 376..430 {
@@ -1791,9 +1796,9 @@ fn sysinfo_modal_short_screen_caps_panel_and_scrolls_ledger() {
     }
 }
 
-/// S3: at 900×600 `Auto` switches to the full-viewport HUD (whole-screen
+/// S3/W3: at 900×600 `Auto` switches to the full-viewport HUD (whole-screen
 /// `#242424` fill, no dimmed backdrop, roomier header chrome) with the same
-/// ledger; `Esc` closes. Exports `artifacts/sysinfo_full.png`.
+/// Var C surface; `Esc` closes. Exports `artifacts/sysinfo_full.png`.
 #[test]
 fn sysinfo_full_viewport_at_compact_size_and_export() {
     let _gpu = gpu_lock();
@@ -1813,9 +1818,10 @@ fn sysinfo_full_viewport_at_compact_size_and_export() {
     // footer carries the compact hint; the surface discriminator is the
     // whole-screen BG fill probed below.
     for want in [
-        "SYSTEM",
-        "MEMORY & SWAP",
-        "STORAGE & GPU",
+        "HARDWARE",
+        "OS & KERNEL",
+        "GRAPHICS & DISPLAY",
+        "NETWORK & STORAGE",
         "GPU MODEL",
         "ESC · CLOSE",
     ] {
@@ -1990,7 +1996,7 @@ fn detail_surfaces_mutually_exclusive() {
     harness.step();
     let found = texts_of(&harness);
     assert!(
-        found.iter().any(|s| s == "MEMORY & SWAP"),
+        found.iter().any(|s| s == "NETWORK & STORAGE"),
         "`i` must open the System Info shell: {found:?}"
     );
     assert!(
@@ -2014,7 +2020,7 @@ fn detail_surfaces_mutually_exclusive() {
     harness.step();
     let found = texts_of(&harness);
     assert!(
-        found.iter().any(|s| s == "MEMORY & SWAP"),
+        found.iter().any(|s| s == "NETWORK & STORAGE"),
         "`i` must swap back to System Info: {found:?}"
     );
     assert!(

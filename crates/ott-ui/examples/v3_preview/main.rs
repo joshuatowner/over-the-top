@@ -74,6 +74,10 @@
 //! OI2 target: `os_icons_identity` — the OI1 authentic OS icon contact
 //! sheet: nine real identity bands (one per distro mark) at the real 44px
 //! crest size through the real egui texture path.
+//! W3 targets: `w3_sysinfo_varc_{initial,scrolled}_1280x760` — the real app
+//! at 1280×760 with the System Info shell open: the Var C refined surface
+//! (centered neofetch hero card + grouped 2-col grid, all in one unified
+//! scroll) initial and wheel-scrolled (hero card scrolls away).
 //! UN5 targets: `net_hub_{global,ports,diag}_1280x760` — the tabbed
 //! network hub (header + summary band + `[GLOBAL │ PORTS │ DIAG]` bar over
 //! the E15 §6 mock): the shipped GN body, the PORTS census/search/ledger

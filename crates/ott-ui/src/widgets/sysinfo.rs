@@ -1,41 +1,48 @@
-//! S3/SI2: pure System Info ledger view — the Alt 3 compact spec sheet
-//! (`sysinfo_alt3_compact_640x580.png`).
+//! S3/SI2/W3: pure System Info view — the Var C refined surface (U5
+//! `u5_sysinfo_badge` var C + the user's refinement: *"the centered info as
+//! a card, and a nicer side by side diagram a la neofetch; when i scroll,
+//! the card can go away as i scroll down"*).
 //!
 //! A painter-only surface rendered inside the shared
-//! [`crate::widgets::detail_shell`] content rect: an Alt 3 split-header
-//! identity strip ([`identity`]) over a crisp 4-section, two-column ledger
-//! (SYSTEM + MEMORY & SWAP left, CPU + STORAGE & GPU right — the balanced
-//! SI-2 column pairing) with right-aligned values, white section titles
-//! over a `#4D4D4D` rule, `#9A9A9A` keys / `#FFFFFF` values and `#333`
-//! hairlines *between* rows only. The ledger carries the SI1 Tier B
-//! identity rows (DESKTOP / BOOT MODE / BOARD / BIOS / GPU DRIVER /
-//! DISPLAY / LOCAL IP); every value degrades to `Unavailable` so an empty
-//! snapshot renders a calm ledger instead of blanks. A dim Tier C note keeps
-//! the omitted optional rows honest, and the centered footer key hint pins
-//! the bottom.
+//! [`crate::widgets::detail_shell`] content rect as **one unified vertical
+//! scroll** ([`egui::ScrollArea`]): the top centered neofetch hero card
+//! ([`hero`]) — a limited-width (~640px, clamped on narrow viewports)
+//! monochrome framed card with the OS crest left, a vertical hairline
+//! divider and the bold `hostname` header over aligned `KEY   VALUE` rows —
+//! scrolling away naturally as the grouped spec grid
+//! ([`sections::grouped_sections`] + [`ledger::paint_grid`]) moves up
+//! beneath it. The grid is two columns on wide content (HARDWARE + OS &
+//! KERNEL left, GRAPHICS & DISPLAY + NETWORK & STORAGE right) and collapses
+//! to one stacked column below 760px; every value degrades honestly
+//! (`Unavailable` in the grid, the em-dash in the hero — never fabricated).
+//! The dim Tier C note keeps the omitted optional rows honest and the
+//! centered footer key hint pins the bottom; both stay pinned while the
+//! body scrolls.
 //!
-//! The ladder adapts to the surface it is handed: the compact modal rhythm
-//! (26px pitch — the Alt 3 reference's row density, which keeps the whole
-//! spec sheet inside its 640×580 canvas) on small content rects and the
-//! roomy full-viewport rhythm (44px pitch) on tall ones. The modal is content-fitted
-//! ([`needed_panel_height`]); a starved rect scrolls the ledger body
-//! ([`ledger`]) beneath the pinned footer instead of clipping it.
+//! The grid ladder adapts to the surface it is handed: the compact modal
+//! rhythm (26px pitch) on small content rects and the roomy full-viewport
+//! rhythm (44px pitch) on tall ones. The modal is content-fitted
+//! ([`needed_panel_height`]); the unified scroll absorbs any overflow.
 
 use eframe::egui::accesskit;
-use eframe::egui::{self, Align2, Color32, Pos2, Rect};
+use eframe::egui::{self, Align2, Color32, Margin, Pos2, Rect, Sense};
 use ott_core::SystemInfoSnapshot;
 
 use crate::{format, theme};
 
-// SI2: the Alt 3 identity strip and the ledger body painters live in
-// focused sibling modules (line-budget discipline); this file keeps the
+// W3: the hero card, the grouped sections and the ledger body painters live
+// in focused sibling modules (line-budget discipline); this file keeps the
 // data model, the height math and the render orchestration.
+mod hero;
 mod identity;
 mod ledger;
 mod os_icons;
+mod sections;
+pub use hero::{hero_card_width, hero_layout, HeroLayout, HERO_CARD_MAX_W};
 pub use identity::{
     identity_meta, identity_subtitle, identity_title, paint_identity, IDENTITY_BAND,
 };
+pub use sections::{grouped_sections, hero_rows};
 
 /// Section rule under section titles `#4D4D4D` (Alt 3 spec-sheet grammar).
 pub(super) const SECTION_RULE: Color32 = theme::GUIDE_PRIMARY;
@@ -57,8 +64,11 @@ const FOOTER_GAP: f32 = 16.0;
 /// pad). The detail shell fits the modal to `columns_height + FOOTER_BAND`;
 /// a starved rect scrolls the ledger body beneath this pinned footer.
 const FOOTER_BAND: f32 = FOOTER_GAP + FOOTER_TEXT_H + FOOTER_PAD;
-/// Gap between the identity-strip rule and the first section title.
-const SECTION_LEAD: f32 = 12.0;
+/// Gap between the hero card's bottom edge and the grouped grid's top.
+const HERO_GRID_GAP: f32 = 24.0;
+/// Nominal modal content width (960px panel − 2·20 shell pad) — the width
+/// [`needed_panel_height`] assumes when deriving the two-column fit.
+const MODAL_CONTENT_W: f32 = 920.0;
 /// 8px cap line box (the Tier C omission note).
 const NOTE_SIZE: f32 = theme::CAP_SIZE;
 const NOTE_LINE_H: f32 = 12.0;
@@ -145,106 +155,16 @@ pub struct LedgerSection {
     pub rows: Vec<(String, String)>,
 }
 
-/// The four SI2 sections of a [`SystemInfoSnapshot`]: **SYSTEM**, **MEMORY
-/// & SWAP**, **CPU**, **STORAGE & GPU** — ordered so the two-column split
-/// pairs the eight-row identity section with the two-row memory section
-/// (left) and the processor section with the device section (right), the
-/// balanced column split of SI-2. SYSTEM carries the SI1 Tier B identity
-/// rows (DESKTOP / BOOT MODE / BOARD / BIOS) and STORAGE & GPU the device
-/// rows (GPU DRIVER / DISPLAY / LOCAL IP) per the content spec §3.
-/// Unavailable fields degrade to the `Unavailable` placeholder instead of
-/// dropping their row (the temp-orbit graceful-absence precedent keeps the
-/// ledger rhythm intact).
-pub fn ledger_sections(snap: &SystemInfoSnapshot) -> [LedgerSection; 4] {
-    [
-        LedgerSection {
-            title: "SYSTEM",
-            rows: vec![
-                ("OS".into(), or_unavailable(os_label(snap).as_deref())),
-                (
-                    "KERNEL".into(),
-                    or_unavailable(snap.kernel_version.as_deref()),
-                ),
-                ("HOSTNAME".into(), or_unavailable(snap.hostname.as_deref())),
-                ("UPTIME".into(), format::format_uptime(snap.uptime_secs)),
-                (
-                    "DESKTOP".into(),
-                    or_unavailable(snap.desktop_session.as_deref()),
-                ),
-                (
-                    "BOOT MODE".into(),
-                    or_unavailable(snap.boot_mode.as_deref()),
-                ),
-                (
-                    "BOARD".into(),
-                    or_unavailable(snap.board_vendor_model.as_deref()),
-                ),
-                ("BIOS".into(), or_unavailable(snap.bios_version.as_deref())),
-            ],
-        },
-        LedgerSection {
-            title: "MEMORY & SWAP",
-            rows: vec![
-                (
-                    "RAM TOTAL".into(),
-                    bytes_or_unavailable(snap.total_ram_bytes),
-                ),
-                (
-                    "SWAP TOTAL".into(),
-                    bytes_or_unavailable(snap.total_swap_bytes),
-                ),
-            ],
-        },
-        LedgerSection {
-            title: "CPU",
-            rows: vec![
-                (
-                    "CPU MODEL".into(),
-                    or_unavailable(snap.cpu_brand.as_deref()),
-                ),
-                ("ARCH".into(), or_unavailable(snap.cpu_arch.as_deref())),
-                ("CORES".into(), cores_label(snap)),
-                ("MAX FREQUENCY".into(), max_freq_label(snap)),
-            ],
-        },
-        LedgerSection {
-            title: "STORAGE & GPU",
-            rows: storage_rows(snap),
-        },
-    ]
-}
-
-// ── Height math (SI2: identity band + note band join the fit) ────────────
-
-/// Vertical height of the ledger columns for `sections` at `rhythm`: the
-/// taller of the two painted columns — the first two sections (SYSTEM,
-/// MEMORY & SWAP) left, the last two (CPU, STORAGE & GPU) right — matching
-/// [`ledger::paint_column`]'s layout math exactly.
-pub fn columns_height(sections: &[LedgerSection], rhythm: &LedgerRhythm) -> f32 {
-    column_height(&sections[0..2], rhythm).max(column_height(&sections[2..4], rhythm))
-}
-
-/// One column's height: per section, title band + rule gap + rows, plus the
-/// inter-section gap (nothing before the first section).
-fn column_height(sections: &[LedgerSection], rhythm: &LedgerRhythm) -> f32 {
-    let mut h = 0.0;
-    for (i, section) in sections.iter().enumerate() {
-        if i > 0 {
-            h += rhythm.section_gap;
-        }
-        h += rhythm.title_band() + 10.0 + section.rows.len() as f32 * rhythm.row_pitch;
-    }
-    h
-}
+// ── Height math (W3: hero card + grid join the unified scroll) ───────────
 
 /// QW8b/N3: ceiling of the extra row pitch the fitted sheet may stretch to
 /// absorb body slack — the dead charcoal band between the last spec row and
 /// the pinned footer/note bands closes without distorting the rhythm.
 const ROW_STRETCH_CAP: f32 = 6.0;
 
-/// QW8b/N3: per-row pitch growth when `columns_h` of content sits in a
-/// `body_h`-tall body with `rows` key/value rows — absorbs the slack evenly,
-/// capped at [`ROW_STRETCH_CAP`]; exact fit, overflow or no rows → 0.
+/// QW8b/N3: per-row pitch growth when `grid_h` of grid sits in a `body_h`-tall
+/// body with `rows` key/value rows — absorbs the slack evenly, capped at
+/// [`ROW_STRETCH_CAP`]; exact fit, overflow or no rows → 0.
 pub(super) fn row_stretch(columns_h: f32, body_h: f32, rows: usize) -> f32 {
     if rows == 0 {
         return 0.0;
@@ -256,45 +176,38 @@ pub(super) fn row_stretch(columns_h: f32, body_h: f32, rows: usize) -> f32 {
     (slack / rows as f32).min(ROW_STRETCH_CAP)
 }
 
-/// Full content-rect height the Alt 3 surface needs to render without
-/// scrolling: identity band + section lead + columns + footer band + note
-/// band.
-fn content_height_of(sections: &[LedgerSection], rhythm: &LedgerRhythm) -> f32 {
-    IDENTITY_BAND + SECTION_LEAD + columns_height(sections, rhythm) + FOOTER_BAND + NOTE_BAND
+/// Height of the unified scroll's content for `snap` at `rhythm` on a
+/// `width`-wide viewport: hero card + [`HERO_GRID_GAP`] + grouped grid.
+pub fn scroll_content_height(snap: &SystemInfoSnapshot, rhythm: &LedgerRhythm, width: f32) -> f32 {
+    let sections = grouped_sections(snap);
+    let rows = hero_rows(snap);
+    let card_h = hero::hero_layout(hero::hero_card_width(width), rows.len()).card_h;
+    let grid_h = ledger::grid_height(&sections, rhythm, ledger::grid_columns(width));
+    card_h + HERO_GRID_GAP + grid_h
 }
 
-/// Full content-rect height the ledger needs for `snap` at `rhythm`.
-pub fn content_height(snap: &SystemInfoSnapshot, rhythm: &LedgerRhythm) -> f32 {
-    content_height_of(&ledger_sections(snap), rhythm)
-}
-
-/// Modal panel height that fits the Alt 3 surface exactly:
-/// [`content_height_of`] on the compact ladder — re-derived on the roomy
-/// ladder if the compact fit would itself cross [`ROOMY_MIN_HEIGHT`] (a
-/// many-disk snapshot) — plus the [`crate::widgets::detail_shell`] modal
-/// chrome. The shell clamps this to `screen − 2·margin`; below that the
-/// ledger body scrolls beneath the pinned footer + note.
+/// Modal panel height that fits the W3 surface exactly:
+/// [`scroll_content_height`] on the compact ladder at the nominal modal
+/// content width + the pinned footer/note bands + the
+/// [`crate::widgets::detail_shell`] modal chrome. The shell clamps this to
+/// `screen − 2·margin`; below that the unified scroll absorbs the overflow.
 pub fn needed_panel_height(snap: &SystemInfoSnapshot) -> f32 {
-    let sections = ledger_sections(snap);
-    let mut rhythm = LedgerRhythm::COMPACT;
-    let mut content = content_height_of(&sections, &rhythm);
-    if content >= ROOMY_MIN_HEIGHT {
-        rhythm = LedgerRhythm::ROOMY;
-        content = content_height_of(&sections, &rhythm);
-    }
+    let content = scroll_content_height(snap, &LedgerRhythm::COMPACT, MODAL_CONTENT_W)
+        + FOOTER_BAND
+        + NOTE_BAND;
     content + crate::widgets::detail_shell::MODAL_CHROME_HEIGHT
 }
 
 // ── Render orchestration ──────────────────────────────────────────────────
 
-/// Renders the Alt 3 surface inside `rect` (a [`crate::widgets::detail_shell`]
-/// content rect): the identity strip pinned to the top, the two-column ledger
-/// (roomy rhythm on tall rects, compact otherwise), the dim Tier C note and
-/// the centered footer hint pinned to the rect bottom. The detail shell sizes
-/// the modal to [`needed_panel_height`] so everything fits exactly; a starved
-/// rect (the shell's small-screen clamp, or a taller snapshot) scrolls the
-/// ledger body beneath the pinned footer/note instead of clipping it. Pure
-/// painter code — no interactivity.
+/// Renders the W3 Var C surface inside `rect` (a
+/// [`crate::widgets::detail_shell`] content rect) as **one unified vertical
+/// scroll**: the centered neofetch hero card over the grouped spec grid
+/// (two columns on wide content, one stacked column on narrow), with the
+/// dim Tier C note and the centered footer hint pinned to the rect bottom —
+/// always visible while the body scrolls beneath them, and the hero card
+/// scrolling away naturally as the user scrolls down. Pure painter code —
+/// no interactivity.
 pub fn render_sysinfo(ui: &mut egui::Ui, rect: Rect, snap: &SystemInfoSnapshot) {
     if rect.width() <= 0.0 || rect.height() <= 0.0 {
         return;
@@ -303,12 +216,10 @@ pub fn render_sysinfo(ui: &mut egui::Ui, rect: Rect, snap: &SystemInfoSnapshot) 
     // from the active viewport when the provider left it `None`.
     let snap = with_display_res(snap, ui.ctx());
     let rhythm = LedgerRhythm::for_rect(rect);
-    let sections = ledger_sections(&snap);
-    let columns_h = columns_height(&sections, &rhythm);
-    // Alt 3 split-header identity strip pinned to the content top.
-    paint_identity(ui, rect, &snap);
+    let sections = grouped_sections(&snap);
+    let rows = hero_rows(&snap);
     // Footer hint + Tier C note pinned to the content-rect bottom: always
-    // visible, both when the ledger fits and while the body scrolls beneath.
+    // visible, both when the body fits and while it scrolls beneath.
     let ctx = ui.ctx();
     label_node(ctx, rhythm.footer);
     ui.painter().text(
@@ -329,38 +240,69 @@ pub fn render_sysinfo(ui: &mut egui::Ui, rect: Rect, snap: &SystemInfoSnapshot) 
         // from the faintest chrome so the Tier C story stays legible.
         theme::INK_SUB,
     );
-    // Ledger body: below the identity band, above the pinned footer/note.
-    let body_top = rect.min.y + IDENTITY_BAND + SECTION_LEAD;
-    let body_bottom = (rect.max.y - FOOTER_BAND - NOTE_BAND).max(body_top);
-    if columns_h <= body_bottom - body_top {
-        // The ledger fits — the content-fitted modal lands exactly here.
-        // QW8b/N3: on a slack-carrying surface (the fixed 640×580 Alt 3
-        // reference canvas) the row pitch stretches so the sheet fills the
-        // body down to the pinned footer/note bands instead of stranding a
-        // dead charcoal band; the content-fitted modal keeps its natural
-        // rhythm (zero slack, zero stretch).
-        let rows: usize = sections.iter().map(|s| s.rows.len()).sum();
-        let stretch = row_stretch(columns_h, body_bottom - body_top, rows);
-        let rhythm = LedgerRhythm {
-            row_pitch: rhythm.row_pitch + stretch,
-            ..rhythm
-        };
-        ledger::paint_ledger(
-            ui,
-            Pos2::new(rect.min.x, body_top),
-            rect.width(),
-            &sections,
-            &rhythm,
-        );
-    } else {
-        // B6: starved rect — scroll the ledger body beneath the pinned
-        // footer/note instead of clipping it.
-        let body = Rect::from_min_max(
-            Pos2::new(rect.min.x, body_top),
-            Pos2::new(rect.max.x, body_bottom),
-        );
-        ledger::paint_ledger_scrolled(ui, body, columns_h, &sections, &rhythm);
-    }
+    // The unified scroll body: from the content top down to the pinned
+    // footer/note bands.
+    let scroll_bottom = (rect.max.y - FOOTER_BAND - NOTE_BAND).max(rect.min.y);
+    let viewport = Rect::from_min_max(rect.min, Pos2::new(rect.max.x, scroll_bottom));
+    let mut scroll_ui = egui::Ui::new(
+        ui.ctx().clone(),
+        egui::Id::unique("sysinfo_scroll"),
+        egui::UiBuilder::new().max_rect(viewport),
+    );
+    // Zero the layout spacing so the scroll viewport starts exactly at the
+    // viewport edges (the disk-list / process-detail-table pattern).
+    let prev_spacing = scroll_ui.spacing().item_spacing;
+    scroll_ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
+    egui::ScrollArea::vertical()
+        .id_salt("sysinfo_scroll")
+        .content_margin(Margin::ZERO)
+        .show(&mut scroll_ui, |ui| {
+            let width = viewport.width();
+            let card_w = hero::hero_card_width(width);
+            let layout = hero::hero_layout(card_w, rows.len());
+            let columns = ledger::grid_columns(width);
+            let grid_h = ledger::grid_height(&sections, &rhythm, columns);
+            let grid_rows: usize = sections.iter().map(|s| s.rows.len()).sum();
+            // QW8b/N3: on a slack-carrying surface the grid row pitch
+            // stretches so the sheet fills the viewport down to the pinned
+            // bands instead of stranding a dead charcoal band.
+            let stretch = row_stretch(
+                grid_h,
+                viewport.height() - layout.card_h - HERO_GRID_GAP,
+                grid_rows,
+            );
+            let rhythm = LedgerRhythm {
+                row_pitch: rhythm.row_pitch + stretch,
+                ..rhythm
+            };
+            let total = layout.card_h + HERO_GRID_GAP + grid_h + stretch * grid_rows as f32;
+            // One allocation reserves the full scroll extent — painter-only
+            // text never advances the cursor (T25 anchor contract: the rects
+            // anchor at the scroll content origin).
+            ui.allocate_rect(
+                Rect::from_min_size(ui.max_rect().min, egui::Vec2::new(width, total)),
+                Sense::hover(),
+            );
+            // The hero card: centered, first content — it scrolls away with
+            // the body as the user scrolls down.
+            let card = Rect::from_min_size(
+                Pos2::new(ui.max_rect().center().x - card_w / 2.0, ui.max_rect().min.y),
+                egui::Vec2::new(card_w, layout.card_h),
+            );
+            hero::paint_hero(ui, card, &snap, &rows);
+            ledger::paint_grid(
+                ui,
+                Pos2::new(
+                    ui.max_rect().min.x,
+                    ui.max_rect().min.y + layout.card_h + HERO_GRID_GAP,
+                ),
+                width,
+                &sections,
+                &rhythm,
+                columns,
+            );
+        });
+    scroll_ui.spacing_mut().item_spacing = prev_spacing;
 }
 
 // ── Value helpers ─────────────────────────────────────────────────────────
@@ -438,37 +380,6 @@ fn max_freq_label(snap: &SystemInfoSnapshot) -> String {
         Some(ghz) if ghz.is_finite() => format!("{ghz:.2} GHz"),
         _ => "Unavailable".to_owned(),
     }
-}
-
-/// SI1 Tier B device rows (GPU DRIVER / DISPLAY / LOCAL IP) first, then one
-/// row per disk (`NAME → capacity · fs · kind`).
-fn storage_rows(snap: &SystemInfoSnapshot) -> Vec<(String, String)> {
-    let mut rows = vec![
-        (
-            "GPU MODEL".into(),
-            or_unavailable(snap.gpu_model.as_deref()),
-        ),
-        (
-            "GPU DRIVER".into(),
-            or_unavailable(snap.gpu_driver.as_deref()),
-        ),
-        (
-            "DISPLAY".into(),
-            or_unavailable(snap.display_res.as_deref()),
-        ),
-        ("LOCAL IP".into(), or_unavailable(snap.local_ip.as_deref())),
-    ];
-    for disk in &snap.disks {
-        let mut value = format::format_disk_bytes(disk.total_bytes);
-        if !disk.fs_type.is_empty() {
-            value.push_str(&format!(" · {}", disk.fs_type));
-        }
-        if let Some(kind) = &disk.kind {
-            value.push_str(&format!(" · {kind}"));
-        }
-        rows.push((disk.name.to_uppercase(), value));
-    }
-    rows
 }
 
 /// Registers painter-only text as an `accesskit::Role::Label` node so it

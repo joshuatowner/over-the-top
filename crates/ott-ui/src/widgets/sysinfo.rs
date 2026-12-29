@@ -5,12 +5,13 @@
 //!
 //! A painter-only surface rendered inside the shared
 //! [`crate::widgets::detail_shell`] content rect as **one unified vertical
-//! scroll** ([`egui::ScrollArea`]): the top centered neofetch hero card
-//! ([`hero`]) — a sleek limited-width (~500px, clamped on narrow viewports)
-//! Badge 5 plaque: a slightly lighter `#2C2C2C` fill pinned by corner
-//! brackets (zero outline), the ~96px OS crest left, a vertical hairline
-//! divider and the bold `hostname` header over left-aligned `KEY   VALUE`
-//! rows — scrolling away naturally as the grouped spec grid
+//! scroll** ([`egui::ScrollArea`]): the top centered Var 1 hero card
+//! ([`hero`]) — a content-fit plaque (measured around its real content,
+//! clamped to ~500px and to narrow viewports): a `#2B2B2B` raised fill
+//! closed by an ultra-subtle `1px #363636` hairline perimeter (zero
+//! brackets/dividers), the ~90px OS crest over its wide-tracked hostname
+//! left, and bold right-aligned `KEY` / left-aligned white `VALUE` rows
+//! right — scrolling away naturally as the grouped spec grid
 //! ([`sections::grouped_sections`] + [`ledger::paint_grid`]) moves up
 //! beneath it. The grid is two columns on wide content (HARDWARE + OS &
 //! KERNEL left, GRAPHICS & DISPLAY + NETWORK & STORAGE right) and collapses
@@ -39,7 +40,10 @@ mod identity;
 mod ledger;
 mod os_icons;
 mod sections;
-pub use hero::{hero_card_width, hero_layout, HeroLayout, HERO_CARD_MAX_W};
+pub use hero::{
+    hero_card_height, hero_card_width, hero_columns, hero_layout, HeroColumns, HeroLayout,
+    HERO_CARD_MAX_W,
+};
 pub use identity::{
     identity_meta, identity_subtitle, identity_title, paint_identity, IDENTITY_BAND,
 };
@@ -182,7 +186,9 @@ pub(super) fn row_stretch(columns_h: f32, body_h: f32, rows: usize) -> f32 {
 pub fn scroll_content_height(snap: &SystemInfoSnapshot, rhythm: &LedgerRhythm, width: f32) -> f32 {
     let sections = grouped_sections(snap);
     let rows = hero_rows(snap);
-    let card_h = hero::hero_layout(hero::hero_card_width(width), rows.len()).card_h;
+    // The card height is width-independent (the columns sit side by side and
+    // narrow viewports truncate, never wrap), so the fit needs no measurement.
+    let card_h = hero::hero_card_height(rows.len());
     let grid_h = ledger::grid_height(&sections, rhythm, ledger::grid_columns(width));
     card_h + HERO_GRID_GAP + grid_h
 }
@@ -219,6 +225,7 @@ pub fn render_sysinfo(ui: &mut egui::Ui, rect: Rect, snap: &SystemInfoSnapshot) 
     let rhythm = LedgerRhythm::for_rect(rect);
     let sections = grouped_sections(&snap);
     let rows = hero_rows(&snap);
+    let hostname = identity_title(&snap);
     // Footer hint + Tier C note pinned to the content-rect bottom: always
     // visible, both when the body fits and while it scrolls beneath.
     let ctx = ui.ctx();
@@ -259,8 +266,12 @@ pub fn render_sysinfo(ui: &mut egui::Ui, rect: Rect, snap: &SystemInfoSnapshot) 
         .content_margin(Margin::ZERO)
         .show(&mut scroll_ui, |ui| {
             let width = viewport.width();
-            let card_w = hero::hero_card_width(width);
-            let layout = hero::hero_layout(card_w, rows.len());
+            // Var 1: the card is sized around its measured content (crest
+            // column + key column + value column + symmetric pads), clamped
+            // to the plaque max and to the viewport.
+            let cols = hero::hero_columns(ui.ctx(), &rows, &hostname);
+            let card_w = hero::hero_card_width(&cols, width);
+            let layout = hero::hero_layout(card_w, &cols, rows.len());
             let columns = ledger::grid_columns(width);
             let grid_h = ledger::grid_height(&sections, &rhythm, columns);
             let grid_rows: usize = sections.iter().map(|s| s.rows.len()).sum();

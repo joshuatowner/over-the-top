@@ -165,7 +165,7 @@ fn scroll_content_carries_the_hero_card_first() {
         458.0,
         "the balanced Var C split lands the hardware column at 458"
     );
-    let card_h = hero::hero_layout(640.0, 6).card_h;
+    let card_h = hero::hero_card_height(6);
     assert_eq!(
         scroll_content_height(&snap, &compact, 920.0),
         card_h + HERO_GRID_GAP + 458.0

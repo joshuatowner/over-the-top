@@ -1817,7 +1817,7 @@ fn sysinfo_modal_short_screen_caps_panel_and_scrolls_ledger() {
 
     // The capped geometry: 480 − 2·50 = 380 tall, centered (y 50..430);
     // content rect y 119..410, unified scroll viewport y 119..352 over the
-    // 704px hero+grid content (500px Badge 5 card + 24 gap + 458 grid),
+    // 654px hero+grid content (403px Var 1 card + 24 gap + 458 grid),
     // pinned footer/note band y 352..410.
     let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::Vec2::new(1200.0, 480.0));
     let snap = ott_core::MockTelemetryProvider::new().system_info();
@@ -1859,21 +1859,21 @@ fn sysinfo_modal_short_screen_caps_panel_and_scrolls_ledger() {
             .filter(|p| p.0.iter().all(|&c| c >= 200))
             .count()
     };
-    // 1. Before: the hero card's bold header (white, right column) sits at
-    //    the top of the scroll content (500px card centered → x 350–850,
-    //    card top y 119, header cy ~146, text x ~514–588). The band
-    //    x 510–600 stays clear of the grid's right-aligned values after
-    //    the 200px scroll (they end at x ≤ 590 only further down the
-    //    column, outside the band's content rows).
+    // 1. Before: the hero card's white value column (Var 1: values start at
+    //    the hard left edge x ≈ 606, card centered → x 398–802, card top
+    //    y 119, first two rows cy 150/172) sits at the top of the scroll
+    //    content. The band x 610–760 / y 140–184 catches both white rows.
     assert!(
-        bright_count(&before, 510, 138, 600, 158) > 20,
+        bright_count(&before, 610, 140, 760, 184) > 20,
         "the hero card must start at the scroll-content top before scrolling"
     );
-    // 2. After the wheel: the header scrolled away (clipped above the
-    //    viewport) — the band lands on the card-bottom/gap void and the
-    //    card moved under the pinned footer/note.
+    // 2. After the wheel: the card scrolled away (clipped above the
+    //    viewport) — the band lands on the right column's title/rule zone
+    //    (title clears it, the rule is dark #4D4D4D, the keys are dim
+    //    #9A9A9A and the right-aligned values end far right of the band),
+    //    so nothing bright remains.
     assert_eq!(
-        bright_count(&after, 510, 138, 600, 158),
+        bright_count(&after, 610, 140, 760, 184),
         0,
         "wheel-scrolling must move the hero card off-screen"
     );

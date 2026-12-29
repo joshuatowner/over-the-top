@@ -1,108 +1,202 @@
-//! W3 SysInfo Var C refined — the centered neofetch-style hero card, in
-//! the v0134 Badge 5 ("mirror print") grammar with the user's refinement:
-//! *"05 with icon left and text arranged not centered. put it on a slightly
-//! lighter bkg card & increase OS icon slightly"*.
+//! W3 SysInfo **Var 1** (locked Item B) — the clean hairline hero card,
+//! per `refactor/research/v0134_ux/sysinfo_opt2_riffs/var_1_right_aligned_keys`
+//! and the user's lock: *"I definitely prefer 1 over 2 … let's be careful on
+//! spacing and black space to make sure it looks consistent padding."*
 //!
-//! The top of the unified scroll: a sleek limited-width (~500px, clamped
-//! cleanly on narrow viewports) card — a slightly lighter `#2C2C2C` monochrome
-//! fill over the `#242424` canvas pinned by the C2 framing grammar's corner
-//! brackets, **zero harsh outline** — holding the authentic monochrome OS
-//! crest (~96px, vertically centered) in the left column, a clean vertical
-//! hairline divider, and the right column's left-aligned neofetch stack:
-//! bold `user@hostname`-style header over a hairline rule, then crisp
-//! `KEY   VALUE` rows (keys and values both left-aligned on their columns —
-//! never centered). Pure painter code — no interactivity.
+//! The top of the unified scroll: a content-fit card (`#2B2B2B` raised fill
+//! closed by an ultra-subtle `1 px #363636` hairline perimeter — **zero**
+//! corner brackets, crosshairs or internal dividers) holding the left
+//! identity column (the monochrome OS crest, ~90 px, with the wide-tracked
+//! machine hostname centered cleanly below it) and the right spec column
+//! (**bold ALL-CAPS keys right-aligned** to a crisp `18 px` gutter next to
+//! crisp white left-aligned values). The width is measured around the real
+//! content (symmetric outer padding, balanced crest↔key breathing room —
+//! zero lopsided dead black space), clamped to ~500 px and to narrow
+//! viewports. Pure painter code — no interactivity.
 
-use eframe::egui::{self, Align2, Pos2, Rect, Stroke};
+use eframe::egui::{self, Align2, Color32, FontId, Pos2, Rect, Stroke};
 use ott_core::SystemInfoSnapshot;
 
-use crate::{theme, widgets::framing, widgets::processes};
+use crate::{theme, widgets::processes};
 
 use super::label_node;
 use super::os_icons::OsIcon;
 
-/// Hero card maximum width (Badge 5's sleek plaque: ~480–510px band).
-pub const HERO_CARD_MAX_W: f32 = 500.0;
-/// Card inner padding (all four sides).
-pub const HERO_PAD: f32 = 20.0;
-/// OS crest size inside the card (the slightly-increased Badge 5 crest).
-pub const HERO_CREST: f32 = 96.0;
-/// Horizontal padding around the crest column.
-pub const HERO_CREST_PAD: f32 = 16.0;
-/// Gutter between the vertical divider and the right column.
-pub const HERO_COL_GAP: f32 = 16.0;
-/// Vertical pitch of the neofetch key/value rows.
-pub const HERO_ROW_PITCH: f32 = 22.0;
-/// Fixed key-column width — the neofetch alignment anchor.
-pub const HERO_KEY_COL: f32 = 92.0;
-/// Gutter between the key column and the value column.
-pub const HERO_VALUE_GAP: f32 = 12.0;
-/// Gap between the header text and its hairline rule.
-pub const HERO_RULE_GAP: f32 = 6.0;
-/// Gap between the rule and the first row's top edge.
-pub const HERO_ROWS_LEAD: f32 = 8.0;
+/// The Var 1 raised fill `#2B2B2B` — the hairline plaque's slightly-lighter
+/// monochrome surface over the `#242424` canvas.
+const CARD_FILL: Color32 = Color32::from_rgb(0x2B, 0x2B, 0x2B);
+/// The ultra-subtle `#363636` hairline perimeter (1px, zero brackets).
+const CARD_HAIRLINE: Color32 = Color32::from_rgb(0x36, 0x36, 0x36);
 
-/// The card width for `available` px of content width: clamped to
-/// [`HERO_CARD_MAX_W`] so narrow viewports shrink the card cleanly while
-/// wide ones keep the sleek plaque's limited width.
-pub fn hero_card_width(available: f32) -> f32 {
-    available.clamp(0.0, HERO_CARD_MAX_W)
+/// Hero card maximum width (the Var 1 plaque band: ~464–500px, clamped on
+/// narrow viewports).
+pub const HERO_CARD_MAX_W: f32 = 500.0;
+/// Symmetric card inner padding — equal on all four sides (the Var 1
+/// consistent-padding rule).
+pub const HERO_PAD: f32 = 20.0;
+/// OS crest size inside the card (the Var 1 88–92px band).
+pub const HERO_CREST: f32 = 90.0;
+/// Gap between the crest's bottom edge and the hostname line.
+pub const HERO_HOST_GAP: f32 = 12.0;
+/// Line box of the hostname caps (12px bold).
+pub const HERO_HOST_LINE: f32 = 14.0;
+/// Extra tracking between hostname characters (the wide-tracked caps).
+pub const HERO_HOST_TRACK: f32 = 2.0;
+/// Breathing gutter between the crest block and the right-aligned key column.
+pub const HERO_COL_GAP: f32 = 28.0;
+/// Vertical pitch of the spec rows.
+pub const HERO_ROW_PITCH: f32 = 22.0;
+/// The crisp gutter between the right-aligned keys and the left-aligned values.
+pub const HERO_VALUE_GAP: f32 = 18.0;
+
+/// The Var 1 columns measured from the real content (fonts included).
+#[derive(Debug, Clone, PartialEq)]
+pub struct HeroColumns {
+    /// Crest column: max(crest, tracked hostname width).
+    pub crest_col: f32,
+    /// Key column: the widest bold key.
+    pub key_col: f32,
+    /// Value column: the widest value.
+    pub value_col: f32,
 }
 
-/// Pure side-by-side geometry of the hero card at `card_w` for `row_count`
-/// neofetch rows, relative to the card's top-left corner.
+/// Measure the three hero columns from the actual rows + hostname with
+/// `ctx`'s fonts — the content-fit width source.
+pub fn hero_columns(ctx: &egui::Context, rows: &[(String, String)], hostname: &str) -> HeroColumns {
+    let key_font = theme::exo_bold(theme::LABEL_SIZE);
+    let value_font = theme::exo(theme::LABEL_SIZE);
+    let key_col = rows
+        .iter()
+        .map(|(key, _)| processes::measure(ctx, key_font.clone(), key))
+        .fold(0.0, f32::max);
+    let value_col = rows
+        .iter()
+        .map(|(_, value)| processes::measure(ctx, value_font.clone(), value))
+        .fold(0.0, f32::max);
+    let crest_col = HERO_CREST.max(tracked_width(
+        ctx,
+        &theme::exo_bold(theme::LABEL_SIZE),
+        hostname,
+    ));
+    HeroColumns {
+        crest_col,
+        key_col,
+        value_col,
+    }
+}
+
+/// The content-fit card width for `available` px: symmetric [`HERO_PAD`]
+/// around the measured columns + gutters, clamped to [`HERO_CARD_MAX_W`] so
+/// narrow viewports shrink the card cleanly while wide ones keep the sleek
+/// plaque's limited width around its actual content.
+pub fn hero_card_width(cols: &HeroColumns, available: f32) -> f32 {
+    let ideal = 2.0 * HERO_PAD
+        + cols.crest_col
+        + HERO_COL_GAP
+        + cols.key_col
+        + HERO_VALUE_GAP
+        + cols.value_col;
+    ideal.min(available).clamp(0.0, HERO_CARD_MAX_W)
+}
+
+/// The card height for `row_count` spec rows — width-independent (the two
+/// columns sit side by side; narrow viewports truncate, never wrap), so the
+/// modal's content fit never needs the measured width.
+pub fn hero_card_height(row_count: usize) -> f32 {
+    let rows_h = row_count as f32 * HERO_ROW_PITCH;
+    let block_h = HERO_CREST + HERO_HOST_GAP + HERO_HOST_LINE;
+    rows_h.max(block_h) + 2.0 * HERO_PAD
+}
+
+/// Pure side-by-side geometry of the hero card at `card_w` for the measured
+/// `cols` and `row_count` rows, relative to the card's top-left corner.
 #[derive(Debug, Clone, PartialEq)]
 pub struct HeroLayout {
     /// Card width / height.
     pub card_w: f32,
     pub card_h: f32,
-    /// Crest center (vertically centered in the card) + the crest size.
+    /// Crest center (the identity block's top element) + the crest size.
     pub crest_center: Pos2,
     pub crest_size: f32,
-    /// x of the vertical hairline divider between the two columns.
-    pub divider_x: f32,
-    /// `LEFT_CENTER` anchor of the bold header.
-    pub header: Pos2,
-    /// Pixel y of the header's hairline rule.
-    pub rule_y: f32,
-    /// `LEFT_CENTER` x of the neofetch key column.
-    pub key_x: f32,
-    /// `LEFT_CENTER` x of the value column (aligned, à la neofetch).
+    /// `CENTER_CENTER` of the wide-tracked hostname below the crest.
+    pub hostname_center: Pos2,
+    /// x the bold keys RIGHT-align to (the crisp gutter edge).
+    pub key_right_x: f32,
+    /// `LEFT_CENTER` x of the value column (one hard left edge).
     pub value_x: f32,
-    /// `LEFT_CENTER` y of the first row.
+    /// Row centers y: the first row, then [`HERO_ROW_PITCH`] apart.
     pub first_row_cy: f32,
 }
 
-/// The layout math of [`paint_hero`] (pure, unit-tested).
-pub fn hero_layout(card_w: f32, row_count: usize) -> HeroLayout {
-    let crest_col = HERO_CREST + 2.0 * HERO_CREST_PAD;
-    let right_x = HERO_PAD + crest_col + HERO_COL_GAP;
-    let header_cy = HERO_PAD + theme::VALUE_SIZE / 2.0;
-    let rule_y = HERO_PAD + theme::VALUE_SIZE + HERO_RULE_GAP;
-    let first_cy = rule_y + 1.0 + HERO_ROWS_LEAD + HERO_ROW_PITCH / 2.0;
-    let right_h = rule_y + 1.0 + HERO_ROWS_LEAD + row_count as f32 * HERO_ROW_PITCH;
-    // The card is at least as tall as the crest column plus the padding.
-    let card_h = (right_h + HERO_PAD).max(HERO_CREST + 2.0 * HERO_PAD);
+/// The layout math of [`paint_hero`] (pure, unit-tested): the identity block
+/// (crest + hostname) and the spec rows each center vertically in the card,
+/// the value column starts one hard left edge right of the 18px gutter, and
+/// the crest block centers inside its measured column — every pad symmetric.
+pub fn hero_layout(card_w: f32, cols: &HeroColumns, row_count: usize) -> HeroLayout {
+    let card_h = hero_card_height(row_count);
+    // The value column's hard left edge; on a clamped narrow card it stops
+    // at the right pad and the painter truncates the values into what's left.
+    let value_x = (HERO_PAD + cols.crest_col + HERO_COL_GAP + cols.key_col + HERO_VALUE_GAP)
+        .min(card_w - HERO_PAD);
+    let rows_h = row_count as f32 * HERO_ROW_PITCH;
+    let block_h = HERO_CREST + HERO_HOST_GAP + HERO_HOST_LINE;
+    let block_top = (card_h - block_h) / 2.0;
     HeroLayout {
         card_w,
         card_h,
-        crest_center: Pos2::new(HERO_PAD + crest_col / 2.0, card_h / 2.0),
+        crest_center: Pos2::new(
+            HERO_PAD + cols.crest_col / 2.0,
+            block_top + HERO_CREST / 2.0,
+        ),
         crest_size: HERO_CREST,
-        divider_x: HERO_PAD + crest_col,
-        header: Pos2::new(right_x, header_cy),
-        rule_y,
-        key_x: right_x,
-        value_x: right_x + HERO_KEY_COL + HERO_VALUE_GAP,
-        first_row_cy: first_cy,
+        hostname_center: Pos2::new(
+            HERO_PAD + cols.crest_col / 2.0,
+            block_top + HERO_CREST + HERO_HOST_GAP + HERO_HOST_LINE / 2.0,
+        ),
+        key_right_x: value_x - HERO_VALUE_GAP,
+        value_x,
+        first_row_cy: (card_h - rows_h) / 2.0 + HERO_ROW_PITCH / 2.0,
     }
 }
 
-/// Paints the hero card filling `card`: the slightly lighter Badge 5 fill
-/// pinned by the corner brackets (zero outline), the left-column OS crest,
-/// the vertical hairline divider and the right-column neofetch stack
-/// (header + rule + left-aligned key/value rows). Long strings ellipsize
-/// into their column; every text reaches the semantic tree as a
-/// `Role::Label` node.
+/// Width of `text` drawn with [`HERO_HOST_TRACK`] px of extra tracking
+/// between every character pair (the wide-tracked hostname caps).
+fn tracked_width(ctx: &egui::Context, font: &FontId, text: &str) -> f32 {
+    let count = text.chars().count();
+    if count == 0 {
+        return 0.0;
+    }
+    let advances: f32 = text
+        .chars()
+        .map(|c| processes::measure(ctx, font.clone(), &c.to_string()))
+        .sum();
+    advances + HERO_HOST_TRACK * (count as f32 - 1.0)
+}
+
+/// Paints `text` centered on `center` with [`HERO_HOST_TRACK`] px of wide
+/// tracking between characters.
+fn paint_tracked(painter: &egui::Painter, center: Pos2, text: &str, font: &FontId, color: Color32) {
+    let ctx = painter.ctx();
+    let mut x = center.x - tracked_width(ctx, font, text) / 2.0;
+    for c in text.chars() {
+        let glyph = c.to_string();
+        painter.text(
+            Pos2::new(x, center.y),
+            Align2::LEFT_CENTER,
+            &glyph,
+            font.clone(),
+            color,
+        );
+        x += processes::measure(ctx, font.clone(), &glyph) + HERO_HOST_TRACK;
+    }
+}
+
+/// Paints the hero card filling `card`: the `#2B2B2B` raised fill closed by
+/// the ultra-subtle `#363636` hairline perimeter (zero brackets, zero
+/// dividers), the left-column crest over its wide-tracked hostname, and the
+/// right column's right-aligned bold keys / left-aligned white values. Long
+/// strings ellipsize into their column; every text reaches the semantic tree
+/// as a `Role::Label` node.
 pub fn paint_hero(
     ui: &mut egui::Ui,
     card: Rect,
@@ -111,54 +205,51 @@ pub fn paint_hero(
 ) {
     let painter = ui.painter();
     let ctx = ui.ctx();
-    let layout = hero_layout(card.width(), rows.len());
-    // Badge 5 framing: the raised `#2C2C2C` fill over the `#242424` canvas
-    // pinned by the C2 corner brackets — no continuous border, no harsh
-    // outline.
-    painter.rect_filled(card, theme::RADIUS_SHARP, theme::CARD_RAISED);
-    framing::paint_corner_brackets(painter, card);
-    // Left column: the authentic monochrome crest, vertically centered.
+    let hostname = super::identity_title(snap);
+    let cols = hero_columns(ctx, rows, &hostname);
+    let layout = hero_layout(card.width(), &cols, rows.len());
+    // Var 1 framing: the raised `#2B2B2B` fill over the `#242424` canvas
+    // closed by the ultra-subtle 1px `#363636` hairline perimeter — no
+    // corner brackets, no crosshairs, no internal dividers.
+    painter.rect_filled(card, theme::RADIUS_SHARP, CARD_FILL);
+    painter.rect_stroke(
+        card,
+        theme::RADIUS_SHARP,
+        Stroke::new(1.0, CARD_HAIRLINE),
+        egui::StrokeKind::Middle,
+    );
+    // Left identity column: the authentic monochrome crest centered over
+    // the wide-tracked hostname caps, the block vertically centered.
     OsIcon::from_os_name(snap.os_name.as_deref().unwrap_or_default()).paint(
         painter,
         card.min + layout.crest_center.to_vec2(),
         layout.crest_size,
     );
-    // Clean vertical hairline divider between the columns.
-    painter.vline(
-        card.min.x + layout.divider_x,
-        (card.min.y + HERO_PAD)..=(card.max.y - HERO_PAD),
-        Stroke::new(1.0, theme::GUIDE_PRIMARY),
-    );
-    // Right column: bold header, hairline rule, aligned neofetch rows.
-    let right_w = (card.max.x - HERO_PAD - layout.key_x).max(0.0);
-    let header_font = theme::exo_bold(theme::VALUE_SIZE);
-    let header = super::identity_title(snap);
-    let header_shown = processes::truncate(ctx, &header_font, &header, right_w);
-    label_node(ctx, &header_shown);
-    painter.text(
-        card.min + layout.header.to_vec2(),
-        Align2::LEFT_CENTER,
-        &header_shown,
-        header_font,
+    let host_font = theme::exo_bold(theme::LABEL_SIZE);
+    label_node(ctx, &hostname);
+    paint_tracked(
+        painter,
+        card.min + layout.hostname_center.to_vec2(),
+        &hostname,
+        &host_font,
         theme::PRIMARY,
     );
-    painter.hline(
-        (card.min.x + layout.key_x)..=(card.max.x - HERO_PAD),
-        card.min.y + layout.rule_y,
-        Stroke::new(1.0, theme::GUIDE_PRIMARY),
-    );
-    let key_font = theme::exo(theme::LABEL_SIZE);
+    // Right spec column: bold ALL-CAPS keys right-aligned to the crisp
+    // 18px gutter, crisp white values left-aligned on their hard edge.
+    let key_font = theme::exo_bold(theme::LABEL_SIZE);
     let value_font = theme::exo(theme::LABEL_SIZE);
-    let value_w = (card.max.x - HERO_PAD - layout.value_x).max(0.0);
+    let key_w = (layout.key_right_x - HERO_PAD - cols.crest_col - HERO_COL_GAP).max(0.0);
+    let value_w = (layout.card_w - HERO_PAD - layout.value_x).max(0.0);
     for (i, (key, value)) in rows.iter().enumerate() {
         let cy = card.min.y + layout.first_row_cy + i as f32 * HERO_ROW_PITCH;
-        label_node(ctx, key);
+        let key_shown = processes::truncate(ctx, &key_font, key, key_w);
+        label_node(ctx, &key_shown);
         painter.text(
-            Pos2::new(card.min.x + layout.key_x, cy),
-            Align2::LEFT_CENTER,
-            key,
+            Pos2::new(card.min.x + layout.key_right_x, cy),
+            Align2::RIGHT_CENTER,
+            &key_shown,
             key_font.clone(),
-            theme::INK_SUB,
+            theme::PRIMARY,
         );
         let value_shown = processes::truncate(ctx, &value_font, value, value_w);
         label_node(ctx, &value_shown);

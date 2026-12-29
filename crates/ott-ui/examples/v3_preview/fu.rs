@@ -52,14 +52,33 @@ pub(super) fn paint_file_usage(
     ui: &mut egui::Ui,
     state: &mut ott_ui::widgets::file_usage::FileUsageState,
 ) {
+    paint_with_mode(ui, state, ott_core::DetailWindowMode::InlineFull);
+}
+
+/// FU5 target: the same sheet on the inline-modal surface — the expand
+/// button's home. [`run_file_usage_expanded`] clicks it so the shell fills
+/// the display area (the `expanded_modal.png` mock state).
+pub(super) fn paint_file_usage_modal(
+    ui: &mut egui::Ui,
+    state: &mut ott_ui::widgets::file_usage::FileUsageState,
+) {
+    paint_with_mode(ui, state, ott_core::DetailWindowMode::InlineModal);
+}
+
+/// The shared sheet painter: one `detail_shell` surface at the r2 sheet's
+/// 1120×720 panel geometry, `mode` picking full-bleed vs. the inline modal.
+fn paint_with_mode(
+    ui: &mut egui::Ui,
+    state: &mut ott_ui::widgets::file_usage::FileUsageState,
+    mode: ott_core::DetailWindowMode,
+) {
     let spec = ott_ui::widgets::detail_shell::ShellSpec {
-        mode: ott_core::DetailWindowMode::InlineFull,
+        mode,
         title: ott_ui::widgets::file_usage::TITLE,
         meta: "",
         panel_size: egui::Vec2::new(1120.0, 720.0),
         id: "file_usage",
     };
-    let opener = ott_ui::widgets::file_usage::NoopReveal;
     let depths = ott_ui::widgets::file_usage::viz::VizDepths {
         sunburst: ott_core::DEFAULT_SUNBURST_DEPTH,
         treemap: ott_core::DEFAULT_TREEMAP_DEPTH,
@@ -68,8 +87,36 @@ pub(super) fn paint_file_usage(
         ui,
         ui.max_rect(),
         &spec,
-        &mut |ui, rect| ott_ui::widgets::file_usage::render(ui, rect, state, &opener, depths),
+        &mut |ui, rect| ott_ui::widgets::file_usage::render(ui, rect, state, depths),
     );
+}
+
+/// FU5 target: the modal surface with the header expand button clicked
+/// through — the shell fills the display area from the next frame (the
+/// `expanded_modal.png` state at 1440×900).
+pub(super) fn run_file_usage_expanded(harness: &mut Harness<'_, PreviewApp>) {
+    harness.step();
+    let screen = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(1440.0, 900.0));
+    let geo = ott_ui::widgets::detail_shell::shell_geometry(
+        ott_ui::widgets::detail_shell::ResolvedMode::InlineModal,
+        screen,
+        egui::Vec2::new(1120.0, 720.0),
+        false,
+    );
+    let pos = geo.expand.center();
+    harness.hover_at(pos);
+    for pressed in [true, false] {
+        harness.event(egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        });
+    }
+    harness.step();
+    // Park the pointer off-canvas: the deliverable stays cursor-free.
+    harness.hover_at(egui::pos2(2000.0, 2000.0));
+    harness.step();
 }
 
 /// FU4 target: the treemap over the `treemap.png` mock dataset — the
@@ -89,6 +136,14 @@ pub(super) fn build_file_usage_treemap_deep(cc: &mut eframe::CreationContext<'_>
 pub(super) fn build_file_usage_sunburst_deep(cc: &mut eframe::CreationContext<'_>) -> PreviewApp {
     ott_ui::theme::install(cc);
     PreviewApp::FileUsage(Box::new(deep_sunburst_state()))
+}
+
+/// FU5 target: the sunburst_a dataset on the inline-modal surface — the
+/// runner clicks the header expand, so the sheet lands in the mock's
+/// expanded state (the stretched-pitch ledger filling the tall pane).
+pub(super) fn build_file_usage_expanded(cc: &mut eframe::CreationContext<'_>) -> PreviewApp {
+    ott_ui::theme::install(cc);
+    PreviewApp::FileUsageModal(Box::new(deep_sunburst_state()))
 }
 
 /// One synthetic tree row: name, size in decimal-GB tenths, children.

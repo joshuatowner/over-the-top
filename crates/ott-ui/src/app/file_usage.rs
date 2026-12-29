@@ -140,7 +140,6 @@ impl OverTheTopApp {
         let Some(mut overlay) = self.overlays.file_usage.take() else {
             return;
         };
-        let opener = widgets::file_usage::NoopReveal;
         // FU3/FU4: the viz painters read the FU1 config depths (the
         // effective accessors keep a hand-built config inside its band).
         let depths = widgets::file_usage::viz::VizDepths {
@@ -155,7 +154,7 @@ impl OverTheTopApp {
             id: "file_usage",
         };
         let close = widgets::detail_shell::show_detail_shell(ui, screen, &spec, &mut |ui, rect| {
-            widgets::file_usage::render(ui, rect, &mut overlay.state, &opener, depths)
+            widgets::file_usage::render(ui, rect, &mut overlay.state, depths)
         });
         if !close {
             self.overlays.file_usage = Some(overlay);

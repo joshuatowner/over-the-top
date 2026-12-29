@@ -1,22 +1,22 @@
-//! QW8b/N7 line-budget split: the ledger's slack-absorbing row-pitch seam
-//! (the M4 ladder / sysinfo inventory stretch grammar applied to the FU
-//! ledger column). Moved out of [`super::ledger`], re-exported there.
+//! QW8b/N7 line-budget split: the ledger's even-pitch row grammar (the
+//! v0134 mocks' slack-absorbing pitch: fixed 46px rows stretched up to
+//! 62px to fill short panes, capped so rows stay crisp). Moved out of
+//! [`super::ledger`], re-exported there.
 
-use super::ledger::ROW_PITCH;
+/// The natural row pitch (px): the mock's fixed single-line ledger rhythm.
+pub const ROW_PITCH_MIN: f32 = 46.0;
+/// The stretched cap (px): a short list fills the pane up to here and no
+/// further — past it the rows would blur into empty bands.
+pub const ROW_PITCH_MAX: f32 = 62.0;
 
-/// QW8b/N7: extra pitch the ledger may stretch to absorb column slack — a
-/// short child list no longer leaves a ~90px dead band between the SUM
-/// footnote and the pinned footer.
-pub const ROW_PITCH_SLACK: f32 = 12.0;
-
-/// QW8b/N7: the row pitch for `rows` rows in `top..floor` — the natural
-/// [`ROW_PITCH`], stretched (capped at [`ROW_PITCH_SLACK`]) when the column
-/// carries slack so the ledger fills down to its footnotes; an overflowing
-/// list keeps the natural pitch and clips at the floor as before.
-pub fn row_pitch(top: f32, floor: f32, rows: usize) -> f32 {
-    let avail = floor - top;
-    if rows == 0 || avail <= rows as f32 * ROW_PITCH {
-        return ROW_PITCH;
+/// The even row pitch for `rows` rows in `visible` px: the fixed
+/// [`ROW_PITCH_MIN`], stretched (capped at [`ROW_PITCH_MAX`]) while the
+/// viewport carries slack so a short list fills the pane without a dead
+/// band; an overflowing list keeps the floor and reaches its tail rows by
+/// scrolling (the FU5 scroll list — never a truncation note).
+pub fn ledger_pitch(visible: f32, rows: usize) -> f32 {
+    if rows == 0 || visible <= 0.0 {
+        return ROW_PITCH_MIN;
     }
-    ROW_PITCH + ((avail / rows as f32) - ROW_PITCH).min(ROW_PITCH_SLACK)
+    (visible / rows as f32).clamp(ROW_PITCH_MIN, ROW_PITCH_MAX)
 }

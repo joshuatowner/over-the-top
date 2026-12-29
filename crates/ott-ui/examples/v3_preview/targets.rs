@@ -157,6 +157,15 @@ pub(crate) const TARGETS: &[TargetSpec] = &[
         run: fu::run_file_usage,
         build: fu::build_file_usage_treemap_deep,
     },
+    // FU5: the expanded-modal verification shot — the inline-modal surface
+    // with the header expand button clicked through (the `expanded_modal.png`
+    // mock state over the sunburst_a dataset).
+    TargetSpec {
+        name: "file_usage_expanded_1440x900",
+        size: [1440.0, 900.0],
+        run: fu::run_file_usage_expanded,
+        build: fu::build_file_usage_expanded,
+    },
     TargetSpec {
         name: "global_net_2d_map_1280x760",
         size: [1280.0, 760.0],

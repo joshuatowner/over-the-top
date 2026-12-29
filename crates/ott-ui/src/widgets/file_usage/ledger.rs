@@ -1,60 +1,48 @@
-//! FU4 ledger column: the sorted GB-desc folder ledger with `1 SKIPPED` /
-//! `MOUNT-BOUNDARY` chips, proportional luminance bars and the
-//! non-destructive `Reveal` / `Copy path` row actions (E14 §5). FU2 stripped
-//! the r2 cruft (sum-check / hardlink footnotes, drop-guard note, pinned
-//! read-only footer); only the fresh `COPIED · <path>` action feedback
-//! survives ([`super::ledger_foot`]).
+//! FU5 ledger column: the Option A redesign's crisp children list — evenly
+//! pitched single-line rows (`NAME | proportional bar | GiB | %`) inside a
+//! vertical scroll area, a hairline separator under every row, a subtle
+//! hover lift and click-to-drill. The r2 two-line row (name + coverage
+//! chips over an underline bar, GB + count meta, hover Reveal/Copy icons,
+//! copy-feedback footnote) is retired: coverage honesty lives in the viz
+//! (sunburst/treemap chips and boundary stubs), the ledger row stays a
+//! clean aligned grid (v0134 mocks requirement 7). Overflow scrolls — the
+//! old silent row drop is gone.
 
 use eframe::egui::{self, Align2, Color32, Pos2, Rect, Sense, Stroke, StrokeKind, Vec2};
 
-use crate::{
-    theme,
-    widgets::{
-        detail_shell::{chip_rect, ChipTone},
-        processes,
-    },
-};
+use crate::{theme, widgets::processes};
 
-use super::{comma, gb1, label_node, rank_color, FileUsageState, RevealOpener, ScanState};
-// QW8b/N7 line-budget split: the slack-absorbing pitch seam lives in
-// `pitch` (re-exported here so the widget's public surface stays put).
-pub use super::pitch::{row_pitch, ROW_PITCH_SLACK};
-// QW8b line-budget split: the surviving copy-feedback footnote lives in
-// `ledger_foot`.
-use super::ledger_foot::paint_footnotes;
+use super::{comma, gb1, label_node, FileUsageState, ScanState};
+// QW8b/N7 line-budget split: the even-pitch grammar lives in `pitch`
+// (re-exported here so the widget's public surface stays put).
+pub use super::pitch::{ledger_pitch, ROW_PITCH_MAX, ROW_PITCH_MIN};
 
-/// Row pitch (the r2 54px ledger rhythm).
-pub const ROW_PITCH: f32 = 54.0;
 /// Row text inset from the panel left.
 pub const ROW_PAD_X: f32 = 12.0;
-/// Bar height (the r2 4px proportional bar).
+/// Name-lane width (px): the mock's fixed lane before the bar (`px + 190`).
+pub const NAME_LANE: f32 = 190.0;
+/// Proportional bar lane width (px — the mock's fixed 120px lane).
+pub const BAR_W: f32 = 120.0;
+/// Bar height (px).
 pub const BAR_H: f32 = 4.0;
-/// Bar zone width as a fraction of the row width.
-pub const BAR_FRAC: f32 = 0.43;
-/// Right gutter reserved for the hover row actions (Reveal + Copy).
-pub const ACTION_GUTTER: f32 = 44.0;
-/// Action icon square side.
-pub const ICON: f32 = 12.0;
-/// Gap between the two action icons.
-pub const ICON_GAP: f32 = 6.0;
-/// Footnote lead below the last row.
-pub const FOOTNOTE_LEAD: f32 = 12.0;
-/// Footnote line pitch.
-pub const FOOTNOTE_PITCH: f32 = 16.0;
+/// GiB column right anchor inset (the mock's `pw - 78`).
+pub const GIB_INSET: f32 = 78.0;
+/// Clearance kept between the bar lane and the GiB column on narrow panes
+/// (the widest `~1,024.0` bold GB string — the mock's fixed anchors assume
+/// the 556px expanded pane; the clamp only bites below ~460px).
+pub const GIB_GAP: f32 = 64.0;
+/// Scroll-viewport bottom inset (the mock's 3px clip margin).
+pub const VIEW_BOT_INSET: f32 = 3.0;
 /// The sort caption tail (r2: `CHILDREN OF ~ · SORTED GB` + the ▾ mark).
 pub const SORT_CAPTION: &str = "SORTED GB";
 /// Boundary-row count meta (r2: the dashed `— NOT SCANNED` stub).
 pub const NOT_SCANNED: &str = "NOT SCANNED";
+/// The rows scroll viewport's egui id.
+pub const ROWS_SCROLL_ID: &str = "fu_ledger_rows";
 
-/// The whole ledger column: framed panel, caption strip, sorted rows and
-/// the fresh copy-feedback line.
-pub fn paint_ledger(
-    ui: &mut egui::Ui,
-    rect: Rect,
-    state: &mut FileUsageState,
-    opener: &dyn RevealOpener,
-) {
-    let now = ui.ctx().input(|i| i.time);
+/// The whole ledger column: framed panel, caption strip and the scrolling
+/// children list.
+pub fn paint_ledger(ui: &mut egui::Ui, rect: Rect, state: &mut FileUsageState) {
     ui.painter().rect_stroke(
         rect,
         theme::RADIUS_SHARP,
@@ -62,9 +50,85 @@ pub fn paint_ledger(
         StrokeKind::Middle,
     );
     paint_caption(ui, rect, state);
-    let rows_top = rect.min.y + super::chrome::CAP_H;
-    let rows_bottom = paint_rows(ui, rect, rows_top, state, opener);
-    paint_footnotes(ui, rect, rows_bottom, state, now);
+    let kids = state.children();
+    let rows_top = rect.min.y + super::chrome::CAP_H + 1.0;
+    let viewport = Rect::from_min_max(
+        Pos2::new(rect.min.x + 1.0, rows_top),
+        Pos2::new(
+            rect.max.x - 1.0,
+            (rect.max.y - VIEW_BOT_INSET).max(rows_top),
+        ),
+    );
+    // QW8b/N7: the pitch absorbs the column's slack (capped) so a short
+    // list fills the pane; an overflowing list scrolls at the floor pitch.
+    let pitch = ledger_pitch(viewport.height(), kids.len());
+    let max_gb = kids
+        .iter()
+        .filter_map(|&i| state.node(i))
+        .map(|n| n.size_bytes)
+        .max()
+        .unwrap_or(0);
+    let parent_gb = state
+        .node(state.current())
+        .map(|n| n.size_bytes)
+        .unwrap_or(0);
+    // PA5 FU-1: in-flight row totals are the arena snapshot — GB figures `~`.
+    let scanning = matches!(state.state(), ScanState::Scanning);
+    let cols = RowCols {
+        gib_right: rect.max.x - GIB_INSET,
+        pct_right: rect.max.x - ROW_PAD_X,
+    };
+    let mut body = egui::Ui::new(
+        ui.ctx().clone(),
+        egui::Id::unique(ROWS_SCROLL_ID),
+        egui::UiBuilder::new().max_rect(viewport),
+    );
+    // Zero the layout spacing so the scroll viewport starts exactly at the
+    // body edges (the GN-ledger / sysinfo-list pattern).
+    let prev_spacing = body.spacing().item_spacing;
+    body.spacing_mut().item_spacing = Vec2::ZERO;
+    egui::ScrollArea::vertical()
+        .id_salt(ROWS_SCROLL_ID)
+        .content_margin(egui::Margin::ZERO)
+        .show(&mut body, |ui| {
+            let origin = ui.max_rect().min;
+            // One allocation reserves the full row extent — painter-only
+            // text never advances the cursor, so without it the viewport
+            // would size to zero and never scroll (the GN T25 anchor
+            // contract: the rects anchor at the scroll content origin).
+            ui.allocate_rect(
+                Rect::from_min_size(
+                    origin,
+                    Vec2::new(viewport.width(), kids.len() as f32 * pitch),
+                ),
+                Sense::hover(),
+            );
+            for (rank, &idx) in kids.iter().enumerate() {
+                // Cloned so the row painter never holds an arena borrow
+                // across the mutable drill mutation below.
+                let Some(node) = state.node(idx).cloned() else {
+                    continue;
+                };
+                let row = Rect::from_min_size(
+                    Pos2::new(origin.x, origin.y + rank as f32 * pitch),
+                    Vec2::new(viewport.width(), pitch),
+                );
+                paint_row(
+                    ui,
+                    row,
+                    idx,
+                    &node,
+                    &RowValues {
+                        max_gb,
+                        parent_gb,
+                        scanning,
+                        cols,
+                    },
+                    state,
+                );
+            }
+        });
+    body.spacing_mut().item_spacing = prev_spacing;
 }
 
 /// Caption strip: `CHILDREN OF <dir> · SORTED GB ▾` left, `<n> ENTRIES`
@@ -113,206 +177,147 @@ fn paint_caption(ui: &mut egui::Ui, rect: Rect, state: &FileUsageState) {
     );
 }
 
-/// The sorted rows: name + chips + proportional bar + GB + count meta; each
-/// row is a click target that drills in and hover reveals the action icons.
-/// Returns the y below the last drawn row (FU2: the rows fill down to a
-/// one-line reserve for the copy-feedback note; the overflow rows arrive
-/// with the FU5 scroll list).
-fn paint_rows(
-    ui: &mut egui::Ui,
-    rect: Rect,
-    top: f32,
-    state: &mut FileUsageState,
-    opener: &dyn RevealOpener,
-) -> f32 {
-    let kids = state.children();
-    let max_gb = kids
-        .iter()
-        .filter_map(|&i| state.node(i))
-        .map(|n| n.size_bytes)
-        .max()
-        .unwrap_or(0);
-    let bar_zone = rect.width() * BAR_FRAC;
-    let floor = rect.max.y - FOOTNOTE_LEAD - FOOTNOTE_PITCH;
-    // PA5 FU-1: in-flight row totals are the arena snapshot — GB figures `~`.
-    let scanning = matches!(state.state(), ScanState::Scanning);
-    // QW8b/N7: the pitch absorbs the column's slack (capped) so a short list
-    // fills the framed panel down to its footnotes.
-    let pitch = row_pitch(top, floor, kids.len());
-    let mut y = top;
-    for (rank, &idx) in kids.iter().enumerate() {
-        if y + pitch > floor {
-            return y;
-        }
-        // Cloned so the row painter never holds an arena borrow across the
-        // mutable drill mutation below.
-        let Some(node) = state.node(idx).cloned() else {
-            continue;
-        };
-        let row = Rect::from_min_size(Pos2::new(rect.min.x, y), Vec2::new(rect.width(), pitch));
-        paint_row(
-            ui,
-            row,
-            idx,
-            &node,
-            rank,
-            kids.len(),
-            max_gb,
-            bar_zone,
-            scanning,
-            state,
-            opener,
-        );
-        y += pitch;
-    }
-    y
+/// The column scalars the row values need (bundled to keep the painter
+/// under the workspace `too_many_arguments` lint).
+struct RowValues {
+    /// Largest child size — the bar lane's 100% reference.
+    max_gb: u64,
+    /// The current directory's size — the percent column's denominator.
+    parent_gb: u64,
+    /// Whether the walk is still in flight (the `~` GB prefix, E14 §3).
+    scanning: bool,
+    /// The right-anchored value column positions.
+    cols: RowCols,
 }
 
-/// One ledger row: name + chips, proportional bar, GB + count meta, the
-/// drill click target and (on hover) the Reveal/Copy action icons.
+/// The row's right-anchored column positions (frame-derived).
+#[derive(Clone, Copy)]
+struct RowCols {
+    /// Right anchor of the bold GiB column.
+    gib_right: f32,
+    /// Right anchor of the dim percent column.
+    pct_right: f32,
+}
+
+/// One ledger row: the truncated name, the max-normalised proportional bar
+/// on the fixed lane, the bold GiB and the dim share-of-parent percent —
+/// all vertically centred on the row, over a hairline separator. The row
+/// is the drill click target; hover lifts it a step (the pointing hand
+/// claims the pointer).
 #[allow(clippy::too_many_arguments)]
 fn paint_row(
     ui: &mut egui::Ui,
     row: Rect,
     idx: u32,
     node: &ott_core::FileNode,
-    rank: usize,
-    n: usize,
-    max_gb: u64,
-    bar_zone: f32,
-    scanning: bool,
+    vals: &RowValues,
     state: &mut FileUsageState,
-    opener: &dyn RevealOpener,
 ) {
-    let ctx = ui.ctx();
-    let painter = ui.painter();
     let boundary = node.flags.contains(ott_core::NodeFlags::MOUNT_BOUNDARY);
-    let name_cy = row.min.y + 16.0;
-    label_node(ctx, &node.name);
-    let name_font = theme::exo(theme::LABEL_SIZE);
-    painter.text(
-        Pos2::new(row.min.x + ROW_PAD_X, name_cy),
-        Align2::LEFT_CENTER,
-        &node.name,
-        name_font.clone(),
-        theme::PRIMARY,
-    );
-    let name_w = processes::measure(ctx, name_font, &node.name);
-    // Display-only chips (E14 §5: they explain coverage, never gate actions).
-    let mut chip_x = row.min.x + ROW_PAD_X + name_w + 8.0;
-    if node.skipped > 0 {
-        chip_x = paint_chip(ui, chip_x, name_cy, &format!("{} SKIPPED", node.skipped));
-    }
-    if boundary {
-        paint_chip(ui, chip_x, name_cy, "MOUNT-BOUNDARY");
-    }
-    // Proportional bar: luminance rank ladder; the boundary stub is dashed.
-    let bar_w = if max_gb > 0 {
-        bar_zone * (node.size_bytes as f32 / max_gb as f32)
-    } else {
-        0.0
-    };
-    let bar_w = if boundary { bar_w.max(24.0) } else { bar_w };
-    let bar = Rect::from_min_size(
-        Pos2::new(row.min.x + ROW_PAD_X, name_cy + 10.0),
-        Vec2::new(bar_w, BAR_H),
-    );
-    if boundary {
-        painter.extend(egui::Shape::dashed_line(
-            &[bar.min, Pos2::new(bar.max.x, bar.min.y)],
-            Stroke::new(BAR_H, theme::INK_DIM),
-            4.0,
-            3.0,
-        ));
-    } else {
-        painter.rect_filled(bar, theme::RADIUS_SHARP, rank_color(rank, n));
-    }
-    paint_row_values(ui, row, node, scanning);
-    // Row click target: drill in (the r2 `CLICK ROW TO DRILL` grammar).
     let resp = ui
         .allocate_rect(row, Sense::click())
         .on_hover_cursor(egui::CursorIcon::PointingHand);
+    let ctx = ui.ctx();
+    let painter = ui.painter();
+    if resp.hovered() {
+        painter.rect_filled(row, theme::RADIUS_SHARP, theme::GUIDE_TERTIARY);
+    }
+    let cy = row.center().y;
+    // Columns on the mock's anchors: name lane left, fixed bar lane, then
+    // the two right-anchored value columns. A narrow pane clamps the bar
+    // lane (with a GiB-string clearance) so the columns never collide.
+    let bar_x = (row.min.x + NAME_LANE).min(vals.cols.gib_right - BAR_W - GIB_GAP);
+    let name_font = theme::exo(theme::LABEL_SIZE);
+    let name_w = (bar_x - row.min.x - ROW_PAD_X - 8.0).max(24.0);
+    let name = processes::truncate(ctx, &name_font, &node.name, name_w);
+    label_node(ctx, &node.name);
+    painter.text(
+        Pos2::new(row.min.x + ROW_PAD_X, cy),
+        Align2::LEFT_CENTER,
+        &name,
+        name_font,
+        theme::PRIMARY,
+    );
+    // Proportional bar: a quiet track lane with the max-normalised fill
+    // (the mock's lane grammar — uniform ink, never the rank ladder).
+    let bar = Rect::from_min_size(Pos2::new(bar_x, cy - BAR_H / 2.0), Vec2::new(BAR_W, BAR_H));
+    painter.rect_filled(bar, theme::RADIUS_SHARP, theme::GUIDE_SECONDARY);
+    let fill = if boundary || vals.max_gb == 0 {
+        0.0
+    } else {
+        bar.width() * (node.size_bytes as f32 / vals.max_gb as f32)
+    };
+    if fill > 0.0 {
+        painter.rect_filled(
+            Rect::from_min_size(bar.min, Vec2::new(fill, BAR_H)),
+            theme::RADIUS_SHARP,
+            theme::INK_SUB,
+        );
+    }
+    paint_row_values(ui, row, node, boundary, vals);
+    // The hairline separator under every row (the mock's crisp rhythm);
+    // the scroll clip trims the tail row's like any other. (Re-acquired
+    // here: the earlier `painter` handle must not stay live across the
+    // mutable row-values call — the house painter idiom.)
+    ui.painter().hline(
+        (row.min.x + 1.0)..=(row.max.x - 1.0),
+        row.max.y,
+        Stroke::new(1.0, theme::HAIRLINE),
+    );
     if resp.clicked() {
         state.drill_into(idx);
     }
-    // Action icons: always allocated (the two-pass click harness resolves
-    // hits against the previous pass's rects), painted only on row hover.
-    paint_action_icons(
-        ui,
-        row,
-        state,
-        opener,
-        IconTarget {
-            idx,
-            hovered: resp.hovered(),
-        },
-    );
 }
 
-/// The row's right-value block: bold decimal-GB GB + the dim count meta,
-/// right-aligned inside the action gutter (the boundary stub degrades GB to
-/// `—`; [`row_meta`] carries `NOT SCANNED`).
-fn paint_row_values(ui: &mut egui::Ui, row: Rect, node: &ott_core::FileNode, scanning: bool) {
-    let boundary = node.flags.contains(ott_core::NodeFlags::MOUNT_BOUNDARY);
-    let meta_cy = row.min.y + 18.0;
-    let meta_right = row.max.x - ACTION_GUTTER;
+/// The row's right value block: bold decimal GB (a scanning walk keeps its
+/// `~` prefix) + the dim share-of-parent percent, right-anchored on the
+/// mock's columns. The boundary stub and a zero-total parent degrade both
+/// to `—` (per-field honesty — never a fake share).
+fn paint_row_values(
+    ui: &mut egui::Ui,
+    row: Rect,
+    node: &ott_core::FileNode,
+    boundary: bool,
+    vals: &RowValues,
+) {
+    let ctx = ui.ctx();
+    let cy = row.center().y;
     let gb = if boundary {
         "—".to_owned()
-    } else if scanning {
+    } else if vals.scanning {
         format!("~{}", gb1(node.size_bytes))
     } else {
         gb1(node.size_bytes)
     };
-    // r2 order: bold GB left of the dim count meta, meta rightmost.
-    let meta = row_meta(node);
-    let meta_font = theme::exo(theme::MICRO_SIZE);
-    let meta_w = processes::measure(ui.ctx(), meta_font.clone(), &meta);
-    label_node(ui.ctx(), &meta);
+    label_node(ctx, &gb);
     ui.painter().text(
-        Pos2::new(meta_right, meta_cy),
-        Align2::RIGHT_CENTER,
-        &meta,
-        meta_font,
-        theme::INK_DIM,
-    );
-    let gb_font = theme::exo_bold(theme::LABEL_SIZE);
-    label_node(ui.ctx(), &gb);
-    ui.painter().text(
-        Pos2::new(meta_right - meta_w - 8.0, meta_cy),
+        Pos2::new(vals.cols.gib_right, cy),
         Align2::RIGHT_CENTER,
         &gb,
-        gb_font,
+        theme::exo_bold(theme::LABEL_SIZE),
         theme::PRIMARY,
     );
-}
-
-/// What the hover action icons need: the row's arena index + hover state
-/// (bundled to keep the painter under the workspace `too_many_arguments`).
-struct IconTarget {
-    /// The row's arena index.
-    idx: u32,
-    /// Whether the row is hovered this frame.
-    hovered: bool,
-}
-
-/// A quiet annunciator chip anchored at `x` on the name centerline; returns
-/// the x after it (the next chip chains off it). Read-only: the chips are
-/// display-only (E14 §5).
-fn paint_chip(ui: &egui::Ui, x: f32, cy: f32, label: &str) -> f32 {
-    let rect = chip_rect(ui.ctx(), Pos2::new(x, cy - 8.0), label, false);
-    crate::widgets::detail_shell::paint_annunciator_chip(
-        ui.painter(),
-        rect,
-        label,
-        ChipTone::Quiet,
-        false,
+    let pct = if boundary || vals.parent_gb == 0 {
+        "—".to_owned()
+    } else {
+        format!(
+            "{:.1}%",
+            node.size_bytes as f32 / vals.parent_gb as f32 * 100.0
+        )
+    };
+    label_node(ctx, &pct);
+    ui.painter().text(
+        Pos2::new(vals.cols.pct_right, cy),
+        Align2::RIGHT_CENTER,
+        &pct,
+        theme::exo(theme::MICRO_SIZE),
+        theme::INK_DIM,
     );
-    label_node(ui.ctx(), label);
-    rect.max.x + 8.0
 }
 
 /// Row count meta: `<files> F · <dirs> D`, `—` for file-less dirs, the
-/// boundary story for the mount stub (r2 grammar).
+/// boundary story for the mount stub (r2 grammar). Still the viz tooltip's
+/// coverage line (the ledger row itself no longer paints it).
 pub fn row_meta(node: &ott_core::FileNode) -> String {
     if node.flags.contains(ott_core::NodeFlags::MOUNT_BOUNDARY) {
         return NOT_SCANNED.to_owned();
@@ -321,63 +326,5 @@ pub fn row_meta(node: &ott_core::FileNode) -> String {
         (0, _) => "—".to_owned(),
         (f, d) if d > 1 => format!("{} F · {} D", comma(f), comma(d)),
         (f, _) => format!("{} F", comma(f)),
-    }
-}
-
-/// The two hover action icons in the row's right gutter: `Reveal` (platform
-/// opener via the injected [`RevealOpener`]) and `Copy path` (clipboard +
-/// fresh footer note). Both are vector frames — Exo lacks glyph icons.
-fn paint_action_icons(
-    ui: &mut egui::Ui,
-    row: Rect,
-    state: &mut FileUsageState,
-    opener: &dyn RevealOpener,
-    target: IconTarget,
-) {
-    let IconTarget {
-        idx,
-        hovered: row_hovered,
-    } = target;
-    let cy = row.min.y + 18.0;
-    let copy = Rect::from_min_size(
-        Pos2::new(row.max.x - ROW_PAD_X - ICON, cy - ICON / 2.0),
-        Vec2::splat(ICON),
-    );
-    let reveal = Rect::from_min_size(
-        Pos2::new(copy.min.x - ICON_GAP - ICON, cy - ICON / 2.0),
-        Vec2::splat(ICON),
-    );
-    for (rect, kind) in [(reveal, "REVEAL"), (copy, "COPY")] {
-        // Allocate first, borrow the painter after: the click widgets and
-        // the paint stay borrow-clean (the house painter idiom).
-        let resp = ui
-            .allocate_rect(rect, Sense::click())
-            .on_hover_cursor(egui::CursorIcon::PointingHand);
-        if row_hovered {
-            let ctx = ui.ctx();
-            let painter = ui.painter();
-            let ink = if resp.hovered() {
-                theme::PRIMARY
-            } else {
-                theme::INK_SUB
-            };
-            painter.rect_stroke(
-                rect,
-                theme::RADIUS_SHARP,
-                Stroke::new(1.0, ink),
-                StrokeKind::Middle,
-            );
-            label_node(ctx, kind);
-        }
-        if resp.clicked() {
-            let ctx = ui.ctx();
-            let path = state.path(idx);
-            if kind == "COPY" {
-                ctx.copy_text(path.clone());
-                state.note_copy(&path, ctx.input(|i| i.time));
-            } else {
-                opener.reveal(&path);
-            }
-        }
     }
 }

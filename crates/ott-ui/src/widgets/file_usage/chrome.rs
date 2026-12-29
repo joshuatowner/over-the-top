@@ -459,9 +459,3 @@ pub fn paint_viz_frame(ui: &mut egui::Ui, rect: Rect) {
         StrokeKind::Middle,
     );
 }
-
-/// Copy-feedback line for the ledger footnotes (`COPIED · <path>` while
-/// fresh), else `None`.
-pub fn copy_note_line(state: &FileUsageState, now: f64) -> Option<String> {
-    state.copy_fresh(now).map(|p| format!("COPIED · {p}"))
-}

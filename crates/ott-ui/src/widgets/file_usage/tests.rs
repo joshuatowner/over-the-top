@@ -17,34 +17,19 @@ use crate::widgets::{
         comma, elapsed_s, gb1, ledger,
         ledger::row_meta,
         partition::partition_pct,
-        rank_color, FileUsageState, RevealOpener, ScanState, VizMode, COPY_PATH_FRESH_S, TITLE,
+        rank_color, FileUsageState, ScanState, VizMode, TITLE,
     },
     testutil::{click_at, cursor_icon_at},
 };
 
-/// Recording opener: pins that `Reveal` routes through the injected seam.
-#[derive(Default)]
-struct RecordingReveal(std::sync::Mutex<Vec<String>>);
-
-impl RevealOpener for RecordingReveal {
-    fn reveal(&self, path: &str) {
-        self.0.lock().unwrap().push(path.to_owned());
-    }
-}
-
 /// Render seam pinned to the contract depths (FU3/FU4) — the chrome tests
 /// pin the surface grammar, not the ring/nest counts.
-fn render_at_depth(
-    ui: &mut egui::Ui,
-    rect: Rect,
-    state: &mut FileUsageState,
-    opener: &dyn RevealOpener,
-) {
+fn render_at_depth(ui: &mut egui::Ui, rect: Rect, state: &mut FileUsageState) {
     let depths = crate::widgets::file_usage::viz::VizDepths {
         sunburst: ott_core::DEFAULT_SUNBURST_DEPTH,
         treemap: ott_core::DEFAULT_TREEMAP_DEPTH,
     };
-    crate::widgets::file_usage::render(ui, rect, state, opener, depths)
+    crate::widgets::file_usage::render(ui, rect, state, depths)
 }
 
 /// The mock contract's arena indices (E12 §9 pre-order).
@@ -243,13 +228,11 @@ fn header_meta_degrades_without_volume() {
     assert_eq!(TITLE, "FILE USAGE");
 }
 
-/// Copy feedback freshness window + one-shot cancel request.
+/// The one-shot cancel request (FU5: the copy-feedback footnote retired
+/// with the row actions).
 #[test]
-fn copy_note_and_cancel_are_one_shot() {
+fn cancel_request_is_one_shot() {
     let mut state = FileUsageState::mock_completed();
-    state.note_copy("~/Videos/ubuntu.iso", 0.0);
-    assert_eq!(state.copy_fresh(1.9), Some("~/Videos/ubuntu.iso"));
-    assert_eq!(state.copy_fresh(COPY_PATH_FRESH_S + 0.1), None);
     assert!(!state.take_cancel_request());
     state.request_cancel();
     assert!(state.take_cancel_request());
@@ -272,14 +255,16 @@ fn mode_toggle_maps_cells() {
 }
 
 /// Painted chrome: the header-band toggle cell click flips the mode, the
-/// ledger row click drills in, row hover shows the pointing hand, and the
-/// hover action icons route Reveal/Copy non-destructively.
+/// ledger row click drills in and row hover shows the pointing hand (FU5:
+/// the rows live in the scroll list — the click rides the row rect at the
+/// scroll content origin).
 #[test]
 fn painted_chrome_interacts() {
     let rect = content();
     let screen = Rect::from_min_size(Pos2::ZERO, egui::vec2(1120.0, 720.0));
     // Derived chrome geometry: the toggle is right-anchored in the actions
-    // slot; ledger rows start below stats + breadcrumb + caption.
+    // slot; ledger rows start below stats + breadcrumb + caption (+1px
+    // hairline gap, FU5).
     let slots = header_slots(header_band_above(rect), ACTIONS_W);
     let toggle_x = slots.actions.max.x - TOGGLE_W;
     let rows_top = rect.min.y
@@ -287,20 +272,15 @@ fn painted_chrome_interacts() {
         + chrome::STATS_H
         + chrome::BREAD_H
         + 1.0
-        + chrome::CAP_H;
+        + chrome::CAP_H
+        + 1.0;
     let split = (rect.width() - chrome::COL_GAP) * chrome::LEFT_COL_FRAC;
-    let right_max = rect.max.x;
-    let copy_cx = right_max - ledger::ROW_PAD_X - ledger::ICON / 2.0;
-    let reveal_cx = copy_cx - ledger::ICON - ledger::ICON_GAP;
     // Toggle cell 1 (TREEMAP) flips the mode.
     let mut state = FileUsageState::mock_completed();
     click_at(
         screen,
         Pos2::new(toggle_x + TOGGLE_W * 0.75, slots.cy),
-        |ui| {
-            let opener = RecordingReveal::default();
-            render_at_depth(ui, rect, &mut state, &opener)
-        },
+        |ui| render_at_depth(ui, rect, &mut state),
     );
     assert_eq!(state.mode(), VizMode::Treemap);
     // Ledger row 0 (Projects) click drills in.
@@ -308,10 +288,7 @@ fn painted_chrome_interacts() {
     click_at(
         screen,
         Pos2::new(rect.min.x + split + 24.0, rows_top + 16.0),
-        |ui| {
-            let opener = RecordingReveal::default();
-            render_at_depth(ui, rect, &mut state, &opener)
-        },
+        |ui| render_at_depth(ui, rect, &mut state),
     );
     assert_eq!(state.current(), IDX_PROJECTS);
     // Row hover: the pointing-hand cursor claims the pointer.
@@ -320,62 +297,30 @@ fn painted_chrome_interacts() {
         Pos2::new(rect.min.x + split + 24.0, rows_top + 16.0),
         |ui| {
             let mut state = FileUsageState::mock_completed();
-            let opener = RecordingReveal::default();
-            render_at_depth(ui, rect, &mut state, &opener)
+            render_at_depth(ui, rect, &mut state)
         },
     );
     assert_eq!(cursor, egui::CursorIcon::PointingHand);
-    // COPY path: clipboard feedback on the row (headless clock = 0).
-    let mut state = FileUsageState::mock_completed();
-    click_at(screen, Pos2::new(copy_cx, rows_top + 18.0), |ui| {
-        let opener = RecordingReveal::default();
-        render_at_depth(ui, rect, &mut state, &opener)
-    });
-    assert_eq!(state.copy_fresh(0.5), Some("~/Projects"));
-    // REVEAL: routed through the injected opener, zero destructive paths.
-    let mut state = FileUsageState::mock_completed();
-    let opener = RecordingReveal::default();
-    click_at(screen, Pos2::new(reveal_cx, rows_top + 18.0), |ui| {
-        render_at_depth(ui, rect, &mut state, &opener)
-    });
-    assert_eq!(*opener.0.lock().unwrap(), vec!["~/Projects".to_owned()]);
-    // The drilled state did not survive the copy frame (no drill side effect).
-    assert!(state.drill().is_empty());
 }
 
-/// QW8b/N7: the ledger row pitch stretches (capped at [`ledger::ROW_PITCH_SLACK`])
-/// to absorb the column's slack so a short child list fills the framed panel
-/// down to its footnotes; an exact fit or an overflowing list keeps the
-/// natural rhythm.
+/// FU5: the ledger's even-pitch grammar — fixed 46px rows stretched (capped
+/// at 62px) to fill a short pane without a dead band; an overflowing list
+/// keeps the floor pitch and reaches its tail rows by scrolling.
 #[test]
-fn row_pitch_stretches_within_the_cap() {
-    // 7 rows in 468px: natural 378, slack 90 → +12.86 capped at +12.
-    assert_eq!(
-        crate::widgets::file_usage::ledger::row_pitch(0.0, 468.0, 7),
-        crate::widgets::file_usage::ledger::ROW_PITCH
-            + crate::widgets::file_usage::ledger::ROW_PITCH_SLACK
-    );
-    // A partial slack stretches proportionally.
-    let partial = crate::widgets::file_usage::ledger::row_pitch(0.0, 420.0, 7);
+fn ledger_pitch_stretches_within_the_cap() {
+    // 12 rows in 552px: exactly the natural 46px rhythm.
+    assert_eq!(ledger::ledger_pitch(552.0, 12), ledger::ROW_PITCH_MIN);
+    // 12 rows in 744px: the stretched cap fills the expanded pane.
+    assert_eq!(ledger::ledger_pitch(744.0, 12), ledger::ROW_PITCH_MAX);
+    // Partial slack stretches proportionally, under the cap.
+    let partial = ledger::ledger_pitch(400.0, 7);
     assert!(
-        partial > crate::widgets::file_usage::ledger::ROW_PITCH
-            && partial
-                < crate::widgets::file_usage::ledger::ROW_PITCH
-                    + crate::widgets::file_usage::ledger::ROW_PITCH_SLACK,
+        partial > ledger::ROW_PITCH_MIN && partial < ledger::ROW_PITCH_MAX,
         "partial slack stretches under the cap"
     );
-    // Exact fit and overflow keep the natural rhythm.
-    assert_eq!(
-        crate::widgets::file_usage::ledger::row_pitch(0.0, 378.0, 7),
-        crate::widgets::file_usage::ledger::ROW_PITCH
-    );
-    assert_eq!(
-        crate::widgets::file_usage::ledger::row_pitch(0.0, 200.0, 7),
-        crate::widgets::file_usage::ledger::ROW_PITCH
-    );
-    // No rows: nothing to distribute.
-    assert_eq!(
-        crate::widgets::file_usage::ledger::row_pitch(0.0, 468.0, 0),
-        crate::widgets::file_usage::ledger::ROW_PITCH
-    );
+    // An overflowing list keeps the floor (the scroll list carries the tail).
+    assert_eq!(ledger::ledger_pitch(200.0, 7), ledger::ROW_PITCH_MIN);
+    // No rows / degenerate viewport: nothing to distribute.
+    assert_eq!(ledger::ledger_pitch(468.0, 0), ledger::ROW_PITCH_MIN);
+    assert_eq!(ledger::ledger_pitch(0.0, 7), ledger::ROW_PITCH_MIN);
 }

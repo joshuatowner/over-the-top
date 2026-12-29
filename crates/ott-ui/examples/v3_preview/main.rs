@@ -142,6 +142,10 @@ pub(crate) enum PreviewApp {
     /// FU4: the File Usage frame — the mock-completed (or indeterminate
     /// scanning) state painted through the real `detail_shell`.
     FileUsage(Box<ott_ui::widgets::file_usage::FileUsageState>),
+    /// FU5: the File Usage sheet on the inline-modal surface (the expand
+    /// button's home) — the runner clicks the header expand so the shell
+    /// fills the display area (the `expanded_modal.png` mock state).
+    FileUsageModal(Box<ott_ui::widgets::file_usage::FileUsageState>),
     /// GN3: the Global Network ledger sheet — the QW5e showcase table
     /// (all 14 centroids) over the real `detail_shell` at the reference's
     /// 1280×760.
@@ -171,6 +175,7 @@ impl PreviewApp {
             | PreviewApp::DiskDetail(_)
             | PreviewApp::DiskDetailLive
             | PreviewApp::FileUsage(_)
+            | PreviewApp::FileUsageModal(_)
             | PreviewApp::GlobalNet(_)
             | PreviewApp::GlobalNetMini(_)
             | PreviewApp::NetHub(_)
@@ -190,6 +195,7 @@ impl eframe::App for PreviewApp {
             PreviewApp::DiskDetail(name) => dd::paint_disk_detail(ui, name),
             PreviewApp::DiskDetailLive => dd::paint_disk_detail_live(ui),
             PreviewApp::FileUsage(state) => fu::paint_file_usage(ui, state),
+            PreviewApp::FileUsageModal(state) => fu::paint_file_usage_modal(ui, state),
             PreviewApp::GlobalNet(state) => net::paint_global_net(ui, state),
             PreviewApp::GlobalNetMini(state) => net::paint_global_net_mini(ui, state),
             PreviewApp::NetHub(state) => hub::paint_net_hub(ui, state),

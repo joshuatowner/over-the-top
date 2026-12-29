@@ -1,9 +1,8 @@
-//! FU4: File Usage Calculator frame — the `detail_shell` chrome around the
+//! FU5: File Usage Calculator frame — the `detail_shell` chrome around the
 //! visualization: the `[SUNBURST │ TREEMAP]` mode toggle in the header band,
-//! the stats band, the breadcrumb drill bar and the sorted GB-desc folder
-//! ledger with `1 SKIPPED` / `MOUNT-BOUNDARY` chips, the indeterminate
-//! `SCANNING` treatment and the non-destructive `Reveal` / `Copy path` row
-//! actions (`05_file_usage_r2` chrome grammar, E14 §3–§5).
+//! the stats band, the breadcrumb drill bar and the crisp evenly-pitched
+//! scrolling children ledger (`NAME | bar | GiB | %`, v0134 mocks
+//! requirement 7), plus the indeterminate `SCANNING` treatment (E14 §3).
 //!
 //! Scope split per TASKS FU4/FU5: this surface owns everything *around* the
 //! graphic (chrome, state, ledger); the viz body is painted by [`viz`] (the
@@ -19,11 +18,10 @@
 //! readout and their chips (`COMPLETED` / `CANCELLED` / `PARTIAL` / `ERROR`).
 //!
 //! Red discipline: `#c40606` never fires in this feature (no ≥90% / critical
-//! / firing state — the r2 palette note); the ledger bars ride the
-//! white→`#383838` luminance rank ladder ([`rank_color`]) — the sunburst's
-//! FU3 Option A branch hues ([`viz::palette`]) are the one approved colour
-//! exception. Row actions are the only per-row affordances, strictly
-//! non-destructive (E14 §5: Reveal + Copy path; zero delete/move/rename).
+//! / firing state — the r2 palette note); the treemap blocks ride the
+//! white→`#383838` luminance rank ladder ([`rank_color`]) and the ledger
+//! bars a quiet uniform ink — the sunburst's FU3 Option A branch hues
+//! ([`viz::palette`]) are the one approved colour exception.
 
 pub mod chrome;
 pub mod ledger;
@@ -31,7 +29,6 @@ pub mod partition;
 pub mod viz;
 
 mod fmt;
-mod ledger_foot;
 mod pitch;
 pub use fmt::{comma, elapsed_s, gb1, rank_color};
 pub use partition::PartitionInfo;
@@ -80,22 +77,6 @@ pub enum ScanState {
     Failed(String),
 }
 
-/// `Reveal` action seam (E14 §5): the platform opener is injected by the
-/// app layer (`xdg-open` parent dir etc.); the widget stays zero-shell.
-pub trait RevealOpener {
-    /// Hand `path` to the platform file manager (mutates nothing).
-    fn reveal(&self, path: &str);
-}
-
-/// Default opener: records nothing — the widget itself spawns no process
-/// (zero-shell grammar); the real opener lands with the app trigger.
-#[derive(Debug, Default, Clone, Copy)]
-pub struct NoopReveal;
-
-impl RevealOpener for NoopReveal {
-    fn reveal(&self, _path: &str) {}
-}
-
 /// One file-usage frame's owned state: the accumulated arena, the drill
 /// stack, the mode and the scan phase. The shell/ledger painters are pure
 /// over this; interaction mutates it in place.
@@ -113,7 +94,6 @@ pub struct FileUsageState {
     progress: Option<Progress>,
     state: ScanState,
     cancel_requested: bool,
-    copy_note: Option<(String, f64)>,
 }
 
 impl FileUsageState {
@@ -402,22 +382,7 @@ impl FileUsageState {
     pub fn take_cancel_request(&mut self) -> bool {
         std::mem::take(&mut self.cancel_requested)
     }
-
-    /// Record a `Copy path` action at egui time `now` (footer feedback).
-    pub fn note_copy(&mut self, path: &str, now: f64) {
-        self.copy_note = Some((path.to_owned(), now));
-    }
-
-    /// The copy feedback while fresh (`COPY_PATH_FRESH_S` window), else
-    /// `None`.
-    pub fn copy_fresh(&self, now: f64) -> Option<&str> {
-        let (path, t) = self.copy_note.as_ref()?;
-        (now - t < COPY_PATH_FRESH_S).then_some(path.as_str())
-    }
 }
-
-/// Seconds a `Copy path` footer note stays visible.
-pub const COPY_PATH_FRESH_S: f64 = 2.0;
 
 /// The shell title (r2 title-bar grammar: `FILE USAGE`).
 pub const TITLE: &str = "FILE USAGE";
@@ -451,15 +416,9 @@ fn empty_node() -> FileNode {
 /// header-band extras (meta + mode toggle) → FU2 partition band → stats
 /// band → breadcrumb bar → body (viz frame left, ledger right).
 /// `depths` carries the FU1 config depths the viz painters read.
-/// Interaction (toggle, breadcrumb, drill, row actions) is owned
-/// here; the painters stay pure over [`FileUsageState`].
-pub fn render(
-    ui: &mut egui::Ui,
-    rect: Rect,
-    state: &mut FileUsageState,
-    opener: &dyn RevealOpener,
-    depths: viz::VizDepths,
-) {
+/// Interaction (toggle, breadcrumb, drill) is owned here; the painters
+/// stay pure over [`FileUsageState`].
+pub fn render(ui: &mut egui::Ui, rect: Rect, state: &mut FileUsageState, depths: viz::VizDepths) {
     chrome::paint_header_band(ui, rect, state);
     let part_rect = Rect::from_min_size(
         rect.min,
@@ -491,7 +450,7 @@ pub fn render(
     );
     chrome::paint_viz_frame(ui, left);
     viz::paint(ui, left, state, depths);
-    ledger::paint_ledger(ui, right, state, opener);
+    ledger::paint_ledger(ui, right, state);
 }
 
 #[cfg(test)]

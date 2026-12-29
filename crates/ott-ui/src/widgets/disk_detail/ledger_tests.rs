@@ -289,6 +289,79 @@ fn io_summary_line_reads_the_newest_rates_or_degrades() {
     );
 }
 
+#[test]
+fn subview_summary_restates_the_health_story() {
+    // DD4 top-bar summary: `<VERDICT> · <TEMP> · <LIFETIME>` — the nvme
+    // story reads `GOOD · 38 °C · 97%` (the §6 mock's typed log).
+    let (d, s, u) = (
+        disk("nvme0n1"),
+        smart("nvme0n1"),
+        mock_partition_usage("nvme0n1"),
+    );
+    let view = DiskDetailView {
+        disk: &d,
+        smart: &s,
+        usage: &u,
+        io: &[],
+    };
+    assert_eq!(
+        super::smart_view::subview_summary(&view),
+        "GOOD · 38 °C · 97%"
+    );
+    // Per-field degrade: a missing temp + lifetime read as `—`, never
+    // fabricated (E10 §5 rule 1).
+    let mut s = smart("sda");
+    s.temp_c = None;
+    s.percentage_used = None;
+    let view = DiskDetailView {
+        disk: &d,
+        smart: &s,
+        usage: &u,
+        io: &[],
+    };
+    assert!(super::smart_view::subview_summary(&view).ends_with("· — · —"));
+}
+
+#[test]
+fn content_height_covers_every_stories_painted_bottom() {
+    // The three stories each anchor a positive scroll extent (the sub-view
+    // never clips): the collapsed story keeps the natural inventory rhythm
+    // (no stretch slack), and the ATA story's extent grows with its table
+    // rows at the r2's fixed pitch.
+    let height = |name: &str| {
+        let (d, s, u) = (disk(name), smart(name), mock_partition_usage(name));
+        let view = DiskDetailView {
+            disk: &d,
+            smart: &s,
+            usage: &u,
+            io: &[],
+        };
+        ledger::content_height(&view)
+    };
+    let (nvme, sda, sdb) = (height("nvme0n1"), height("sda"), height("sdb"));
+    assert!(nvme > 0.0 && sda > 0.0 && sdb > 0.0);
+    // The collapsed natural bottom: header rule + inventory block (the
+    // `inventory_natural` reference the painter's stretch keys off).
+    let natural = super::ledger_collapsed::inventory_natural(5, false);
+    assert!((sdb - (ledger::HEADER_RULE_Y + natural + 24.0)).abs() < 1e-6);
+    // Six more attribute rows grow the ATA extent by six row pitches
+    // (the ledger's 38 px rhythm — the sub-view never clips a taller table).
+    let (d, u) = (disk("sda"), mock_partition_usage("sda"));
+    let mut s = smart("sda");
+    let proto = s.attributes[0].clone();
+    for _ in 0..6 {
+        s.attributes.push(proto.clone());
+    }
+    let view = DiskDetailView {
+        disk: &d,
+        smart: &s,
+        usage: &u,
+        io: &[],
+    };
+    let taller = ledger::content_height(&view);
+    assert!((taller - sda - 6.0 * 38.0).abs() < 1e-6);
+}
+
 /// QW8b/N8: the collapsed column's inventory pitch absorbs the column's
 /// slack (capped at twice the natural rhythm) so the sysfs ledger fills
 /// the column down to its bottom instead of stranding a dead charcoal

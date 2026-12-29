@@ -1,97 +1,92 @@
-//! DD4 partition map — the sharp usage-bar ledger under the stat row
-//! (`disk_detail_*_1120x720.png` left column).
+//! DD2 Space Map — the interactive horizontal partition map that replaces
+//! the old repeated vertical usage-bar ledger (`comp_a1_tab_merge.png`).
 //!
-//! One row per [`ott_core::DiskPartition`] (DD1 geometry, ordered by
-//! LBA start), joined by name to the [`ott_core::PartitionUsage`]
-//! mount/usage story: `<short> · <mount>` over `<size> · <fs>`, a
-//! 116×8px sharp track with the usage fill, and the right-aligned
-//! percent. Red discipline: the fill + label fire [`theme::ERROR`] at
-//! or above [`super::CRITICAL_USAGE_PCT`] (the r2 `sda2 91%` story);
-//! unmounted partitions render the empty track + dim `—` (never a
-//! blank hole). The filter note pins the bottom: `LOOP*/DM*/MD*` are
-//! dropped per the v1 rules (E09 allow-list).
+//! This module is the **pure contract**: the tile model, the water-filling
+//! min-floor allocator and the selection/label resolvers; the painter lives
+//! in [`super::spacemap`].
 //!
-//! QW3: under a tight body the section drop-guards through
-//! [`section_plan`] — rows whose rule clears the rect all draw, the
-//! filter note joins only when its slot clears, and a clipped stack
-//! announces itself with the honest `+N MORE PARTITIONS` note. Nothing
-//! ever paints past the section rect into the I/O band or footer.
+//! Water-filling: every tile (each partition + the optional `FREE` tail when
+//! the disk carries more than [`FREE_MIN_BYTES`] unallocated) gets a
+//! proportional width over the band with [`TILE_GAP`] px gutters, floored at
+//! [`MIN_TILE_W`] px: tiles that fall under the floor are pinned to it and
+//! the remaining width is redistributed proportionally over the unfloored
+//! set, iteratively until stable. When the floor cannot fit at all the map
+//! degrades to pure proportional — honest, never overflowing the rect.
 //!
-//! FU6 (E14 T1): the section header carries the `ANALYZE USAGE`
-//! trigger — a sharp right-anchored chip scoped to the disk's primary
-//! mount ([`analyze_target`]); its click hands the mount point back to
-//! [`super::render`], which launches the File Usage shell.
+//! Red discipline: [`theme::ERROR`] fires only on tiles whose joined usage
+//! crosses [`super::CRITICAL_USAGE_PCT`]; everything else stays strictly
+//! monochrome. Every missing field degrades per-field to `—` (E09 §5 rule
+//! 1) — never fabricated.
 
-use eframe::egui::{self, Align2, Color32, Pos2, Rect, Sense, Stroke, StrokeKind, Vec2};
+use eframe::egui::{Color32, Pos2, Rect};
+
 use ott_core::{DiskPartition, PartitionUsage, PhysicalDisk};
 
-use crate::{format, theme, widgets::processes};
+use crate::theme;
 
-use super::{label_node, DiskDetailView, CRITICAL_USAGE_PCT};
+use super::CRITICAL_USAGE_PCT;
 
-/// Section-header baseline + rule inside the body rect.
-const HEADER_CY: f32 = 16.0;
-const HEADER_RULE_Y: f32 = 28.0;
-/// First row center below the header rule, then the row pitch (the
-/// r2's 44px row rhythm).
-const ROWS_LEAD: f32 = 20.0;
-const ROW_CY_LEAD: f32 = 18.0;
-pub const ROW_PITCH: f32 = 44.0;
-/// Row hairline offset below the row center.
-const ROW_RULE_DY: f32 = 18.0;
-/// Footnote offset below the last row hairline + the footnote text
-/// half-height (the section's bottom edge, for the DD5 body split).
-const FOOTNOTE_DY: f32 = 24.0;
-const FOOTNOTE_HALF: f32 = 8.0;
-/// Column x offsets inside the left column (the r2's 24/240/420/588
-/// grid, content-relative).
-const META_X: f32 = 216.0;
-const BAR_X: f32 = 396.0;
-pub const BAR_W: f32 = 116.0;
-const PCT_X: f32 = 564.0;
-/// Usage-bar track height.
-const BAR_H: f32 = 8.0;
-/// Left-column width at or above which the bar + percent columns
-/// paint (narrower rects keep name + meta only).
-const MIN_BARRED_WIDTH: f32 = BAR_X + BAR_W + 40.0;
-/// The partition-map filter-disclosure note (allow-list, verbatim).
-const FILTER_NOTE: &str = "NO OTHER PARTITIONS · LOOP*/DM*/MD* FILTERED OUT";
-/// QW3: the bottom note slot below the last drawn row rule (footnote
-/// offset + text half-height) — the section's bottom chrome, shared by
-/// the plan resolver and the painter.
-const NOTE_SLOT: f32 = FOOTNOTE_DY + FOOTNOTE_HALF;
-/// Header rule → first row rule lead (the section chrome above the row
-/// stack: rule + lead + row-center inset + row rule offset).
-const ROW_RULE_BASE: f32 = HEADER_RULE_Y + ROWS_LEAD + ROW_CY_LEAD + ROW_RULE_DY;
-/// Degenerate rects below this draw nothing at all (QW3).
-const MIN_SECTION_H: f32 = 40.0;
-/// QW3: the row drop guard's honest note — the ledger `+N MORE ROWS`
-/// grammar scoped to the partition map.
-pub const PARTS_DROPPED: &str = "MORE PARTITIONS — TALLER VIEWPORT";
-/// FU6 trigger chip height (the P0.1 annunciator grammar).
-pub const ANALYZE_CHIP_H: f32 = 18.0;
-/// FU6 trigger chip side padding (the P0.1 grammar).
-const ANALYZE_CHIP_PAD_X: f32 = 8.0;
+/// Minimum tile width the allocator floors at (the A1 mock's
+/// `MIN TILE 66 PX (≈ FLOORED)`).
+pub const MIN_TILE_W: f32 = 66.0;
+/// Gap between tiles (the mock's 4 px gutters).
+pub const TILE_GAP: f32 = 4.0;
+/// Tile height (the mock's ~78 px tile band).
+pub const TILE_H: f32 = 78.0;
+/// Tiles narrower than this paint the compact small-tile grammar; wider
+/// tiles carry the full `pN · mount` / percent / size · fs / bar layout.
+pub const SMALL_TILE_W: f32 = 110.0;
+/// Unallocated space above this earns the `FREE` tail tile (1 MiB).
+pub const FREE_MIN_BYTES: u64 = 1_048_576;
+/// Header baseline inside the map band.
+pub const HEADER_CY: f32 = 14.0;
+/// Tile top below the band top.
+pub const TILE_TOP: f32 = 30.0;
+/// Breathing room below the tiles: the band bottom is where the Selected
+/// Partition Inspector's top rule lands (DD3) — the selected tile's fill
+/// extends flush down to it (the A1 seamless tab merge).
+pub const BAND_LEAD: f32 = 12.0;
+/// The whole map band height (header + tiles + lead).
+pub const MAP_BAND_H: f32 = TILE_TOP + TILE_H + BAND_LEAD;
+/// Header left title (mock verbatim).
+pub const HEADER_TITLE: &str = "SPACE MAP · CLICK PARTITION TO INSPECT";
+/// The floor indicator glyph (≈ floored, the mock's grammar).
+pub const FLOOR_MARK: &str = "≈";
 
-/// One resolved partition-map row (pure data — unit-testable).
+/// One Space Map tile: a partition (or the `FREE` tail) with its joined
+/// mount/fs/usage story (pure data — the allocator + painter stay dumb).
 #[derive(Debug, Clone, PartialEq)]
-pub struct PartitionRow {
-    /// Short partition label (`p1` for the NVMe `p<N>` family, the
-    /// full `sda1` otherwise — the r2's name grammar).
-    pub short: String,
-    /// Mount point, or `—` when unmounted/unknown.
-    pub mount: String,
-    /// `<size> · <fs>` meta line (`—` for a missing field).
-    pub meta: String,
-    /// Joined usage percent (clamped 0..=100); `None` = no story.
+pub struct SpaceTile {
+    /// Partition device name — the join key + selection key (`""` for FREE).
+    pub name: String,
+    /// Short display label (`EFI`, `MSR`, `SWAP`, `pN`, `FREE`).
+    pub label: String,
+    /// Capacity in bytes (the water-fill weight).
+    pub size_bytes: u64,
+    /// Mount point (`None` = unmounted/unreadable).
+    pub mount: Option<String>,
+    /// Filesystem type (`None` = unknown).
+    pub fs: Option<String>,
+    /// Joined used percent (clamped 0..=100); `None` = no story.
     pub usage_pct: Option<f32>,
-    /// `true` paints the fill + label [`theme::ERROR`] (≥ 90%).
+    /// `true` paints the usage ink [`theme::ERROR`] (≥ 90 %).
     pub critical: bool,
+    /// `true` for the unallocated `FREE` tail tile (never selectable).
+    pub is_free: bool,
+}
+
+/// One allocated tile slot from [`water_fill`] (pure data — unit-testable).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct TileSlot {
+    /// Allocated tile width in px.
+    pub width: f32,
+    /// `true` when the tile hit the [`MIN_TILE_W`] floor (≈ floored).
+    pub floored: bool,
 }
 
 /// Partition display name: the NVMe/`mmcblk` `p<N>` suffix stays
 /// (`nvme0n1p1` → `p1`), every other family keeps its full name
-/// (`sda1` → `sda1`) — the r2's partition-name grammar.
+/// (`sda1` → `sda1`) — the r2 partition-name grammar.
 pub fn short_name(disk: &PhysicalDisk, part: &DiskPartition) -> String {
     match part.name.strip_prefix(disk.name.as_str()) {
         Some(rest)
@@ -105,122 +100,205 @@ pub fn short_name(disk: &PhysicalDisk, part: &DiskPartition) -> String {
     }
 }
 
-/// Joins the DD1 partition geometry to the DD4 usage rows by name;
-/// every missing field degrades to `—`/empty-track (E09 §5 rule 1).
-pub fn partition_rows(disk: &PhysicalDisk, usage: &[PartitionUsage]) -> Vec<PartitionRow> {
-    disk.partitions
+/// The joined usage row for one partition, or `None` when the host join
+/// carries no row for it (per-field degrade, E09 §5 rule 1).
+fn usage_row<'a>(usage: &'a [PartitionUsage], part: &DiskPartition) -> Option<&'a PartitionUsage> {
+    usage.iter().find(|u| u.name == part.name)
+}
+
+/// Trimmed non-empty field of a joined row (`None` when missing/blank).
+fn field(value: Option<&str>) -> Option<&str> {
+    value.map(str::trim).filter(|t| !t.is_empty())
+}
+
+/// The small-tile label grammar: the reported fields name the tile
+/// honestly — `/boot/efi` → `EFI`, `msftres` → `MSR`, `swap` → `SWAP` —
+/// anything else keeps the partition's short name (`pN` / `sdaN`).
+pub fn tile_label(
+    disk: &PhysicalDisk,
+    part: &DiskPartition,
+    usage: Option<&PartitionUsage>,
+) -> String {
+    let mount = field(usage.and_then(|u| u.mount.as_deref()));
+    let fs = field(usage.and_then(|u| u.fs_type.as_deref()));
+    match (mount, fs) {
+        (Some("/boot/efi"), _) => "EFI".to_owned(),
+        (_, Some("msftres")) => "MSR".to_owned(),
+        (_, Some("swap")) | (Some("[SWAP]"), _) => "SWAP".to_owned(),
+        _ => short_name(disk, part),
+    }
+}
+
+/// The Space Map tiles for one disk: every partition in LBA order plus the
+/// `FREE` unallocated tail when the disk carries more than
+/// [`FREE_MIN_BYTES`] of it (the mock's right-hand hatched tile).
+pub fn space_tiles(disk: &PhysicalDisk, usage: &[PartitionUsage]) -> Vec<SpaceTile> {
+    let mut tiles: Vec<SpaceTile> = disk
+        .partitions
         .iter()
         .map(|part| {
-            let row = usage.iter().find(|u| u.name == part.name);
+            let row = usage_row(usage, part);
             let usage_pct = row
                 .and_then(|u| u.usage_pct)
                 .filter(|p| p.is_finite())
                 .map(|p| p.clamp(0.0, 100.0));
-            PartitionRow {
-                short: short_name(disk, part),
-                mount: or_dash(row.and_then(|u| u.mount.as_deref())),
-                meta: format!(
-                    "{} · {}",
-                    format::format_binary_bytes(part.size_bytes),
-                    or_dash(row.and_then(|u| u.fs_type.as_deref()))
-                ),
+            SpaceTile {
+                name: part.name.clone(),
+                label: tile_label(disk, part, row),
+                size_bytes: part.size_bytes,
+                mount: row
+                    .and_then(|u| field(u.mount.as_deref()))
+                    .map(str::to_owned),
+                fs: row
+                    .and_then(|u| field(u.fs_type.as_deref()))
+                    .map(str::to_owned),
                 usage_pct,
                 critical: usage_pct.is_some_and(|p| p >= CRITICAL_USAGE_PCT),
+                is_free: false,
             }
+        })
+        .collect();
+    let (_, unallocated) = allocated_and_free(disk);
+    if unallocated > FREE_MIN_BYTES {
+        tiles.push(SpaceTile {
+            name: String::new(),
+            label: "FREE".to_owned(),
+            size_bytes: unallocated,
+            mount: None,
+            fs: None,
+            usage_pct: None,
+            critical: false,
+            is_free: true,
+        });
+    }
+    tiles
+}
+
+/// `(allocated, unallocated)` bytes of the disk: the partition sum and the
+/// honest remainder (saturating — a bogus geometry never underflows).
+pub fn allocated_and_free(disk: &PhysicalDisk) -> (u64, u64) {
+    let allocated: u64 = disk.partitions.iter().map(|p| p.size_bytes).sum();
+    (allocated, disk.size_bytes.saturating_sub(allocated))
+}
+
+/// The water-filling min-floor allocator: `weights` share `available` px
+/// proportionally with `gap` gutters, each tile floored at `min_w`; tiles
+/// under the floor are pinned to it and the rest redistributed over the
+/// unfloored set until stable. Widths sum to `available − gaps` exactly
+/// (pure — the painter and the tests share this one math). When the floor
+/// cannot fit (or the weights are empty/zero), the map degrades to pure
+/// proportional — honest, never overflowing.
+pub fn water_fill(available: f32, weights: &[f64], min_w: f32, gap: f32) -> Vec<TileSlot> {
+    let n = weights.len();
+    if n == 0 {
+        return Vec::new();
+    }
+    let remaining = (available - (n - 1) as f32 * gap).max(0.0);
+    let total: f64 = weights.iter().sum();
+    if remaining <= 0.0 || total <= 0.0 || min_w as f64 * n as f64 > remaining as f64 {
+        // Degrade: pure proportional (the floor cannot hold — never spill).
+        return weights
+            .iter()
+            .map(|w| {
+                let width = if remaining > 0.0 && total > 0.0 {
+                    remaining as f64 * w / total
+                } else {
+                    0.0
+                };
+                TileSlot {
+                    width: width as f32,
+                    floored: false,
+                }
+            })
+            .collect();
+    }
+    let mut floored = vec![false; n];
+    let mut widths = vec![0.0f64; n];
+    loop {
+        let pool = (remaining as f64
+            - min_w as f64 * floored.iter().filter(|f| **f).count() as f64)
+            .max(0.0);
+        let rem_w: f64 = weights
+            .iter()
+            .zip(&floored)
+            .filter(|(_, f)| !**f)
+            .map(|(w, _)| *w)
+            .sum();
+        let mut violator = false;
+        for (i, (w, f)) in weights.iter().zip(&floored).enumerate() {
+            if *f {
+                widths[i] = min_w as f64;
+                continue;
+            }
+            widths[i] = if rem_w > 0.0 { pool * w / rem_w } else { 0.0 };
+            violator |= widths[i] < min_w as f64;
+        }
+        if !violator {
+            break;
+        }
+        for (i, f) in floored.iter_mut().enumerate() {
+            if widths[i] < min_w as f64 {
+                *f = true;
+            }
+        }
+    }
+    widths
+        .into_iter()
+        .zip(floored)
+        .map(|(w, floored)| TileSlot {
+            width: w as f32,
+            floored,
         })
         .collect()
 }
 
-/// `Some(text)` → owned `text`; `None`/empty → the `—` placeholder.
-fn or_dash(text: Option<&str>) -> String {
-    match text.map(str::trim).filter(|t| !t.is_empty()) {
-        Some(t) => t.to_owned(),
-        None => format::em_dashes(),
+/// The default selection: the **highest-usage mounted** partition (ties →
+/// the first in LBA order); a mounted partition without a usage story still
+/// outranks the unmounted, and a disk with nothing mounted falls back to its
+/// first partition (`None` only when it has none).
+pub fn default_selection(disk: &PhysicalDisk, usage: &[PartitionUsage]) -> Option<String> {
+    let mut best: Option<(&str, f32)> = None;
+    let mut first_mounted: Option<&str> = None;
+    for part in &disk.partitions {
+        let row = usage_row(usage, part);
+        if field(row.and_then(|u| u.mount.as_deref())).is_none() {
+            continue;
+        }
+        first_mounted.get_or_insert(part.name.as_str());
+        if let Some(p) = row.and_then(|u| u.usage_pct).filter(|p| p.is_finite()) {
+            if best.is_none_or(|(_, bp)| p > bp) {
+                best = Some((part.name.as_str(), p));
+            }
+        }
     }
+    best.map(|(name, _)| name.to_owned())
+        .or_else(|| first_mounted.map(str::to_owned))
+        .or_else(|| disk.partitions.first().map(|p| p.name.clone()))
 }
 
-/// The partition section's bottom edge below the body top: header rule +
-/// rows + the filter footnote (the DD5 body split stacks the I/O band
-/// right beneath it, so the split and the painter share this one math).
-pub fn section_height(row_count: usize) -> f32 {
-    let last_rule = match row_count {
-        0 => HEADER_RULE_Y,
-        n => HEADER_RULE_Y + ROWS_LEAD + ROW_CY_LEAD + (n - 1) as f32 * ROW_PITCH + ROW_RULE_DY,
-    };
-    last_rule + FOOTNOTE_DY + FOOTNOTE_HALF
+/// The painter's selection: the pinned `selected` when this disk still
+/// claims it, else the [`default_selection`] (a stale pin degrades, never
+/// leaves the map without a selected tile).
+pub fn resolve_selection(
+    disk: &PhysicalDisk,
+    usage: &[PartitionUsage],
+    selected: Option<&str>,
+) -> Option<String> {
+    if let Some(name) = selected {
+        if disk.partitions.iter().any(|p| p.name == name) {
+            return Some(name.to_owned());
+        }
+    }
+    default_selection(disk, usage)
 }
 
-/// QW3: the partition section's draw plan for one body rect — how many
-/// rows draw, which bottom note draws, and the section's drawn bottom.
-/// Every element the painter draws stays at or above `rect_h`, so the I/O
-/// band below (and the pinned footer) can never collide with the row
-/// stack or its footnotes.
-#[derive(Debug, Clone, PartialEq)]
-pub struct SectionPlan {
-    /// Rows drawn (drop-guarded, `0..=row_count`).
-    pub rows: usize,
-    /// The bottom note: the filter disclosure, the `+N MORE PARTITIONS`
-    /// drop guard, or `None` when its slot does not clear the rect.
-    pub note: Option<String>,
-    /// The lowest painted y (last drawn row rule or note bottom),
-    /// `<= rect_h` for every input the resolver accepts.
-    pub drawn_bottom: f32,
-}
-
-/// QW3: resolves the section's draw plan for a `rect_h`-tall rect holding
-/// `row_count` rows (pure — the painter and the tests share this one math).
-/// Rows whose rule clears the rect all draw; the filter note joins only
-/// when its slot clears too; otherwise the row stack drop-guards with the
-/// honest `+N MORE PARTITIONS` note (the ledger grammar).
-pub fn section_plan(rect_h: f32, row_count: usize) -> SectionPlan {
-    // Degenerate rects draw nothing at all (never spill into the band below).
-    if rect_h < MIN_SECTION_H {
-        return SectionPlan {
-            rows: 0,
-            note: None,
-            drawn_bottom: 0.0,
-        };
-    }
-    if row_count == 0 {
-        let note = (HEADER_RULE_Y + NOTE_SLOT <= rect_h).then(|| FILTER_NOTE.to_owned());
-        return SectionPlan {
-            rows: 0,
-            drawn_bottom: HEADER_RULE_Y + usize::from(note.is_some()) as f32 * NOTE_SLOT,
-            note,
-        };
-    }
-    let last_rule = ROW_RULE_BASE + (row_count as f32 - 1.0) * ROW_PITCH;
-    // Every row's rule clears the rect: draw them all; the filter note
-    // joins iff its slot clears too (space degrades per-field, never
-    // silently clips a row that fits — QW3).
-    if last_rule <= rect_h {
-        let note = (last_rule + NOTE_SLOT <= rect_h).then(|| FILTER_NOTE.to_owned());
-        return SectionPlan {
-            rows: row_count,
-            drawn_bottom: last_rule + usize::from(note.is_some()) as f32 * NOTE_SLOT,
-            note,
-        };
-    }
-    // Drop guard: rows whose rule + note slot clear the rect, then the
-    // honest `+N MORE PARTITIONS` note (the ledger `+N MORE ROWS` grammar).
-    let avail = rect_h - NOTE_SLOT - ROW_RULE_BASE;
-    let vis = if avail < 0.0 {
-        0
-    } else {
-        (avail / ROW_PITCH).floor() as usize + 1
-    };
-    let dropped = row_count - vis;
-    let note = (vis > 0 || rect_h >= HEADER_RULE_Y + NOTE_SLOT)
-        .then(|| format!("+{dropped} {PARTS_DROPPED}"));
-    let rule = if vis > 0 {
-        ROW_RULE_BASE + (vis as f32 - 1.0) * ROW_PITCH
-    } else {
-        HEADER_RULE_Y
-    };
-    SectionPlan {
-        rows: vis,
-        drawn_bottom: rule + usize::from(note.is_some()) as f32 * NOTE_SLOT,
-        note,
+/// Usage ink: [`theme::ERROR`] at or above [`CRITICAL_USAGE_PCT`], white
+/// with a story, dim `—` without (the r2 red discipline).
+pub fn usage_ink(pct: Option<f32>) -> Color32 {
+    match pct {
+        Some(p) if p >= CRITICAL_USAGE_PCT => theme::ERROR,
+        Some(_) => theme::PRIMARY,
+        None => theme::INK_DIM,
     }
 }
 
@@ -229,238 +307,74 @@ pub fn bar_fill_width(pct: f32, track_w: f32) -> f32 {
     track_w * (pct.clamp(0.0, 100.0) / 100.0)
 }
 
-/// The row's fill + label ink: [`theme::ERROR`] at or above
-/// [`CRITICAL_USAGE_PCT`], white otherwise (the r2 red discipline).
-pub fn row_ink(row: &PartitionRow) -> Color32 {
-    if row.critical {
-        theme::ERROR
-    } else {
-        theme::PRIMARY
+/// The compact small-tile size grammar (`512M`, `16M`, `16G`, `54.5G`):
+/// binary units with single-letter suffixes; ≥ 100 reads whole, below it
+/// keeps one decimal (trailing zero stripped) — the mock's tile captions.
+pub fn compact_size(bytes: u64) -> String {
+    const UNITS: [&str; 5] = ["B", "K", "M", "G", "T"];
+    let mut value = bytes as f64;
+    let mut unit = 0;
+    while value >= 1024.0 && unit + 1 < UNITS.len() {
+        value /= 1024.0;
+        unit += 1;
     }
+    let num = if value >= 100.0 {
+        format!("{value:.0}")
+    } else {
+        format!("{value:.1}")
+            .trim_end_matches('0')
+            .trim_end_matches('.')
+            .to_owned()
+    };
+    format!("{num}{}", UNITS[unit])
 }
 
-// ── FU6: the `ANALYZE USAGE` trigger (E14 T1) ─────────────────────────────
-
-/// The disk's primary mount: the **largest** mounted partition (ties →
-/// the first in LBA order), the "where did the space go" target of the
-/// `ANALYZE USAGE` trigger — scan root = that mount point (E14 §2 T1).
-/// `None` when no partition is mounted: the chip hides and the disk
-/// degrades per-field, never blocks (E14 §2).
-pub fn analyze_target<'a>(
-    disk: &'a PhysicalDisk,
-    usage: &'a [PartitionUsage],
-) -> Option<(&'a str, &'a str)> {
-    let mut best: Option<(&DiskPartition, &str)> = None;
+/// The header's right line: `<used> / <total> USED · MIN TILE 66 PX
+/// (≈ FLOORED)` — used = Σ size × joined pct over the partitions, total =
+/// the map's denominator (partitions + the `FREE` tail), both in one honest
+/// binary unit chosen by the total.
+pub fn map_header_right(disk: &PhysicalDisk, usage: &[PartitionUsage]) -> String {
+    let (allocated, unallocated) = allocated_and_free(disk);
+    let mut used: f64 = 0.0;
     for part in &disk.partitions {
-        let Some(mount) = usage
-            .iter()
-            .find(|u| u.name == part.name)
-            .and_then(|u| u.mount.as_deref())
-            .map(str::trim)
-            .filter(|m| !m.is_empty())
-        else {
-            continue;
-        };
-        if best.is_none_or(|(b, _)| part.size_bytes > b.size_bytes) {
-            best = Some((part, mount));
+        if let Some(p) = usage_row(usage, part)
+            .and_then(|u| u.usage_pct)
+            .filter(|p| p.is_finite())
+        {
+            used += part.size_bytes as f64 * (p.clamp(0.0, 100.0) as f64) / 100.0;
         }
     }
-    best.map(|(part, mount)| (part.name.as_str(), mount))
-}
-
-/// The chip label: `ANALYZE USAGE · <MOUNT>` in upper-case micro-caps
-/// (the r2 chrome grammar). PA5 DD-2: the root mount renders as the word
-/// `ROOT` — a trailing `· /` read as a truncated key hint at 1:1.
-pub fn analyze_chip_label(mount: &str) -> String {
-    if mount == "/" {
-        return "ANALYZE USAGE · ROOT".to_owned();
-    }
-    format!("ANALYZE USAGE · {}", mount.to_uppercase())
-}
-
-/// The chip rect: right-anchored at `right_x`, centered on `cy`
-/// (measure-then-paint; shared by the painter and the tests).
-pub fn analyze_chip_rect(ctx: &egui::Context, right_x: f32, cy: f32, label: &str) -> Rect {
-    let text_w = processes::measure(ctx, theme::exo(theme::MICRO_SIZE), label);
-    let w = ANALYZE_CHIP_PAD_X * 2.0 + text_w;
-    Rect::from_min_max(
-        Pos2::new(right_x - w, cy - ANALYZE_CHIP_H / 2.0),
-        Pos2::new(right_x, cy + ANALYZE_CHIP_H / 2.0),
+    let total = allocated as f64 + unallocated as f64;
+    let (div, unit) = if total >= 1024.0f64.powi(4) {
+        (1024.0f64.powi(4), "TiB")
+    } else if total >= 1024.0f64.powi(3) {
+        (1024.0f64.powi(3), "GiB")
+    } else if total >= 1024.0f64.powi(2) {
+        (1024.0f64.powi(2), "MiB")
+    } else {
+        (1.0, "B")
+    };
+    format!(
+        "{:.2} / {:.2} {unit} USED · MIN TILE {:.0} PX ({FLOOR_MARK} FLOORED)",
+        used / div,
+        total / div,
+        MIN_TILE_W as f64
     )
 }
 
-/// FU6: the trigger chip's resolved rect + the mount point it scans, for
-/// a section `rect` — right-anchored in the header band on the percent
-/// column grid (the painter and the interaction tests share this one
-/// math). `None` when nothing is mounted or the chip does not fit the
-/// header (narrow viewports degrade, never block — E14 §2).
-pub fn analyze_chip_for(
-    ctx: &egui::Context,
-    rect: Rect,
-    disk: &PhysicalDisk,
-    usage: &[PartitionUsage],
-) -> Option<(Rect, String)> {
-    let (_, mount) = analyze_target(disk, usage)?;
-    let label = analyze_chip_label(mount);
-    let anchor = (rect.min.x + PCT_X).min(rect.max.x);
-    let chip = analyze_chip_rect(ctx, anchor, rect.min.y + HEADER_CY, &label);
-    (chip.min.x >= rect.min.x).then_some((chip, mount.to_owned()))
-}
-
-/// Paints the partition-map section into the body `rect` and returns the
-/// `ANALYZE USAGE` trigger's clicked mount point (FU6 / E14 T1 — the only
-/// interactive element of the section; the rows stay pure painter code).
-pub fn paint_partitions(
-    ui: &mut egui::Ui,
-    rect: Rect,
-    view: &DiskDetailView<'_>,
-) -> Option<String> {
-    let left = rect.min.x;
-
-    // Section header + rule.
-    {
-        let ctx = ui.ctx();
-        let painter = ui.painter();
-        label_node(ctx, "PARTITIONS");
-        painter.text(
-            Pos2::new(left, rect.min.y + HEADER_CY),
-            Align2::LEFT_CENTER,
-            "PARTITIONS",
-            theme::exo_bold(theme::TAG_SIZE),
-            theme::INK_DIM,
-        );
-        painter.hline(
-            (left)..=(rect.max.x),
-            rect.min.y + HEADER_RULE_Y,
-            Stroke::new(1.0, theme::HAIRLINE),
-        );
-    }
-    // FU6: the `ANALYZE USAGE` trigger — right-anchored in the header,
-    // scoped to the disk's primary mount; hidden when nothing is mounted
-    // or the header is too narrow to fit the chip (degrade, never block).
-    // The click sense is allocated before the ctx/painter re-acquire (the
-    // house borrow-clean idiom: allocate first, paint after).
-    let mut analyzed = None;
-    if let Some((chip, mount)) = analyze_chip_for(ui.ctx(), rect, view.disk, view.usage) {
-        let label = analyze_chip_label(&mount);
-        let resp = ui
-            .allocate_rect(chip, Sense::click())
-            .on_hover_cursor(egui::CursorIcon::PointingHand);
-        let ink = if resp.hovered() {
-            theme::PRIMARY
-        } else {
-            theme::INK_SUB
-        };
-        let ctx = ui.ctx();
-        let painter = ui.painter();
-        painter.rect_stroke(
-            chip,
-            theme::RADIUS_SHARP,
-            Stroke::new(1.0, ink),
-            StrokeKind::Middle,
-        );
-        label_node(ctx, &label);
-        painter.text(
-            chip.center(),
-            Align2::CENTER_CENTER,
-            &label,
-            theme::exo(theme::MICRO_SIZE),
-            ink,
-        );
-        if resp.clicked() {
-            analyzed = Some(mount);
+/// 45° hatch segments inside `rect` (the house exact clip: every line
+/// `x + y = c` intersected with the rect) — the subtle floor/hatched-tile
+/// fill, pure and unit-testable.
+pub fn hatch_45(rect: Rect, spacing: f32) -> Vec<[Pos2; 2]> {
+    let mut out = Vec::new();
+    let mut c = rect.min.x + rect.min.y;
+    while c <= rect.max.x + rect.max.y {
+        let xa = (rect.min.x).max(c - rect.max.y);
+        let xb = (rect.max.x).min(c - rect.min.y);
+        if xb > xa {
+            out.push([Pos2::new(xa, c - xa), Pos2::new(xb, c - xb)]);
         }
+        c += spacing;
     }
-
-    let painter = ui.painter();
-    // Rows: name · mount, size · fs, usage track + percent — drop-guarded
-    // by the section plan (QW3: nothing paints past the section rect).
-    let rows = partition_rows(view.disk, view.usage);
-    let plan = section_plan(rect.height(), rows.len());
-    let rows_top = rect.min.y + HEADER_RULE_Y + ROWS_LEAD;
-    let barred = rect.width() >= MIN_BARRED_WIDTH;
-    let mut last_rule_y = rect.min.y + HEADER_RULE_Y;
-    for (i, row) in rows.iter().take(plan.rows).enumerate() {
-        let cy = rows_top + ROW_CY_LEAD + i as f32 * ROW_PITCH;
-        paint_row(ui, rect, row, cy, barred);
-        last_rule_y = cy + ROW_RULE_DY;
-        painter.hline(
-            (left)..=(left + PCT_X),
-            last_rule_y,
-            Stroke::new(1.0, theme::HAIRLINE),
-        );
-    }
-
-    // Bottom note slot: the filter disclosure or the `+N MORE PARTITIONS`
-    // drop guard (the plan picks one; `None` = its slot does not clear).
-    if let Some(note) = &plan.note {
-        label_node(ui.ctx(), note);
-        painter.text(
-            Pos2::new(left, last_rule_y + FOOTNOTE_DY),
-            Align2::LEFT_CENTER,
-            note,
-            theme::exo(theme::TAG_SIZE),
-            theme::INK_DIM,
-        );
-    }
-    analyzed
-}
-
-/// One partition row: the two text columns, the sharp usage track and
-/// the right-aligned percent label.
-fn paint_row(ui: &egui::Ui, rect: Rect, row: &PartitionRow, cy: f32, barred: bool) {
-    let painter = ui.painter();
-    let ctx = ui.ctx();
-    let left = rect.min.x;
-    // `<short> · <mount>` — the r2 row-name grammar.
-    let name = format!("{} · {}", row.short, row.mount);
-    label_node(ctx, &name);
-    painter.text(
-        Pos2::new(left, cy),
-        Align2::LEFT_CENTER,
-        &name,
-        theme::exo_medium(theme::VALUE_SIZE),
-        theme::PRIMARY,
-    );
-    // `<size> · <fs>` meta column.
-    label_node(ctx, &row.meta);
-    painter.text(
-        Pos2::new(left + META_X, cy),
-        Align2::LEFT_CENTER,
-        &row.meta,
-        theme::exo(theme::LABEL_SIZE),
-        theme::INK_SUB,
-    );
-    if !barred {
-        return;
-    }
-    // Sharp usage track: `#333333` body, white (or `#c40606`) fill.
-    let track = Rect::from_min_size(
-        Pos2::new(left + BAR_X, cy - BAR_H / 2.0),
-        Vec2::new(BAR_W, BAR_H),
-    );
-    painter.rect_filled(track, theme::RADIUS_SHARP, theme::HAIRLINE);
-    let ink = row_ink(row);
-    if let Some(pct) = row.usage_pct {
-        let fill = Rect::from_min_size(track.min, Vec2::new(bar_fill_width(pct, BAR_W), BAR_H));
-        painter.rect_filled(fill, theme::RADIUS_SHARP, ink);
-    }
-    // Right-aligned percent label (dim `—` without a usage story).
-    let label = row
-        .usage_pct
-        .map(|p| format!("{:.0}%", p))
-        .unwrap_or_else(format::em_dashes);
-    let label_ink = if row.usage_pct.is_some() {
-        ink
-    } else {
-        theme::INK_DIM
-    };
-    label_node(ctx, &label);
-    painter.text(
-        Pos2::new(left + PCT_X, cy),
-        Align2::RIGHT_CENTER,
-        &label,
-        theme::exo(theme::LABEL_SIZE),
-        label_ink,
-    );
+    out
 }

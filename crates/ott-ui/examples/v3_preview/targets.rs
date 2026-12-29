@@ -122,6 +122,24 @@ pub(crate) const TARGETS: &[TargetSpec] = &[
         build: dd::build_disk_detail_sdb,
     },
     TargetSpec {
+        name: "disk_detail_smart_nvme0n1_1120x720",
+        size: [1120.0, 720.0],
+        run: dd::run_disk_detail,
+        build: dd::build_disk_detail_smart_nvme,
+    },
+    TargetSpec {
+        name: "disk_detail_smart_sda_1120x720",
+        size: [1120.0, 720.0],
+        run: dd::run_disk_detail,
+        build: dd::build_disk_detail_smart_sda,
+    },
+    TargetSpec {
+        name: "disk_detail_smart_sdb_1120x720",
+        size: [1120.0, 720.0],
+        run: dd::run_disk_detail,
+        build: dd::build_disk_detail_smart_sdb,
+    },
+    TargetSpec {
         name: "disk_detail_live_1120x720",
         size: [1120.0, 720.0],
         run: dd::run_disk_detail,

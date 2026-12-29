@@ -76,8 +76,9 @@ fn dash() -> String {
 /// The honest per-reason gap phrase (DF2 §3.1): a degraded cell never
 /// claims a blanket "SMART UNAVAILABLE" when the real story is this
 /// build's missing client (or a stopped daemon) — the wording matches
-/// what the hero meta + ledger status lines say.
-fn gap_phrase(smart: &SmartSnapshot) -> &'static str {
+/// what the hero meta + ledger status lines say. Shared with the DD1
+/// top band's temperature-cell degrade ([`super::hero::temp_cell`]).
+pub fn gap_phrase(smart: &SmartSnapshot) -> &'static str {
     match smart.status {
         SmartHealth::Unavailable(SmartUnavailableReason::NoClient) => "NO SMART CLIENT IN BUILD",
         SmartHealth::Unavailable(SmartUnavailableReason::NoUdisks) => "UDISKSD NOT RUNNING",

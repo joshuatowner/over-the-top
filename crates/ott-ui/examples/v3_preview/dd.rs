@@ -26,6 +26,30 @@ pub fn paint_disk_detail(ui: &mut egui::Ui, name: &str) {
     paint_disk_detail_sheet(ui, &disk, &smart, &usage, &io);
 }
 
+/// DD4 target: the deep-dive sheet with the dedicated `SMART ↗` sub-view
+/// preset open — the UI state is egui temp data, so the first frame stores
+/// the flag before the shell paints (the S2 trigger's destination).
+pub fn paint_disk_detail_smart(ui: &mut egui::Ui, name: &str) {
+    let mut inventory = ott_core::MockDiskInventory::standard();
+    let mut backend = ott_core::MockSmartBackend::standard();
+    let Some(disk) = inventory.scan_disks().into_iter().find(|d| d.name == name) else {
+        return;
+    };
+    let smart = backend.smart_for(&disk.name).unwrap_or_else(|| {
+        ott_core::SmartSnapshot::unavailable(&disk.name, ott_core::SmartUnavailableReason::NoClient)
+    });
+    let usage = ott_core::mock_partition_usage(&disk.name);
+    let io = super::io::io_samples(&disk.name, super::bat::unix_now_s());
+    ott_ui::widgets::disk_detail::store_ui_state(
+        ui.ctx(),
+        &ott_ui::widgets::disk_detail::DiskDetailUiState {
+            selected_partition: None,
+            smart_subview: true,
+        },
+    );
+    paint_disk_detail_sheet(ui, &disk, &smart, &usage, &io);
+}
+
 /// DF1 target: the **real** host — the first disk of the live sysfs
 /// inventory through the real `SysinfoProvider` (live `/proc/self/mounts`
 /// usage join + the SA1 UDisks2 SMART backend on Linux + `udisks`, the
@@ -92,6 +116,22 @@ pub fn build_disk_detail_sda(cc: &mut eframe::CreationContext<'_>) -> PreviewApp
 pub fn build_disk_detail_sdb(cc: &mut eframe::CreationContext<'_>) -> PreviewApp {
     ott_ui::theme::install(cc);
     PreviewApp::DiskDetail("sdb".to_owned())
+}
+
+/// DD4 targets: the three §6 stories with the SMART sub-view open.
+pub fn build_disk_detail_smart_nvme(cc: &mut eframe::CreationContext<'_>) -> PreviewApp {
+    ott_ui::theme::install(cc);
+    PreviewApp::DiskDetailSmart("nvme0n1".to_owned())
+}
+
+pub fn build_disk_detail_smart_sda(cc: &mut eframe::CreationContext<'_>) -> PreviewApp {
+    ott_ui::theme::install(cc);
+    PreviewApp::DiskDetailSmart("sda".to_owned())
+}
+
+pub fn build_disk_detail_smart_sdb(cc: &mut eframe::CreationContext<'_>) -> PreviewApp {
+    ott_ui::theme::install(cc);
+    PreviewApp::DiskDetailSmart("sdb".to_owned())
 }
 
 /// DF1 target: the live host sheet (the real provider, no mocks).

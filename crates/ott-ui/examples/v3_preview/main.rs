@@ -135,6 +135,10 @@ pub(crate) enum PreviewApp {
     /// DD4: the Disk Deep-Dive sheet — one §6 mock disk rendered
     /// through the real `detail_shell` at the reference's 1120×720.
     DiskDetail(String),
+    /// DD4: the Disk Deep-Dive sheet with the dedicated `SMART ↗`
+    /// sub-view preset open (the persisted UI state stored before the
+    /// first frame).
+    DiskDetailSmart(String),
     /// DF1: the live host Disk Deep-Dive sheet — the first disk of the
     /// real sysfs inventory with the live `/proc/self/mounts` usage join
     /// (the blank-partition regression shot), no mocks anywhere.
@@ -173,6 +177,7 @@ impl PreviewApp {
             | PreviewApp::OsIcons(_)
             | PreviewApp::BatteryCard(_)
             | PreviewApp::DiskDetail(_)
+            | PreviewApp::DiskDetailSmart(_)
             | PreviewApp::DiskDetailLive
             | PreviewApp::FileUsage(_)
             | PreviewApp::FileUsageModal(_)
@@ -193,6 +198,7 @@ impl eframe::App for PreviewApp {
             PreviewApp::OsIcons(snaps) => icons::paint_os_icons_sheet(ui, snaps),
             PreviewApp::BatteryCard(card) => bat::paint_battery_card(ui, &card.0, &card.1),
             PreviewApp::DiskDetail(name) => dd::paint_disk_detail(ui, name),
+            PreviewApp::DiskDetailSmart(name) => dd::paint_disk_detail_smart(ui, name),
             PreviewApp::DiskDetailLive => dd::paint_disk_detail_live(ui),
             PreviewApp::FileUsage(state) => fu::paint_file_usage(ui, state),
             PreviewApp::FileUsageModal(state) => fu::paint_file_usage_modal(ui, state),

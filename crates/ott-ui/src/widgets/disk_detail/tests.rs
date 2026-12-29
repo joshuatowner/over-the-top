@@ -3,6 +3,7 @@
 //! join, bar geometry and the footer source lines), pinned against the
 //! E09/E10 §6 three-disk mock stories.
 
+use eframe::egui;
 use ott_core::{
     mock_partition_usage, Bus, DiskClass, DiskInventoryProvider, MockDiskInventory,
     MockSmartBackend, PartitionUsage, PhysicalDisk, SmartBackend, SmartHealth, SmartSnapshot,
@@ -103,42 +104,119 @@ fn hero_chip_treatments_are_status_first() {
     assert_eq!(unavailable.1.led, None);
 }
 
+/// A theme-installed context for the measure-then-paint link geometry.
+fn themed_ctx() -> egui::Context {
+    let ctx = egui::Context::default();
+    ctx.set_fonts(crate::theme::font_definitions());
+    ctx
+}
+
 #[test]
-fn hero_meta_priority_space_crit_reason_source() {
-    // sda: the ≥90% partition story wins the right-meta slot (red).
-    let (d, s, u) = fixtures("sda");
-    let view = DiskDetailView {
-        disk: &d,
-        smart: &s,
-        usage: &u,
-        io: &[],
-    };
-    let (meta, ink) = hero::hero_meta(&view);
-    assert_eq!(meta, "SPACE CRIT · SDA2 91% (≥90%)");
-    assert_eq!(ink, crate::theme::ERROR);
-    // nvme0n1: no critical partition + live SMART → source line.
-    let (d, s, u) = fixtures("nvme0n1");
-    let view = DiskDetailView {
-        disk: &d,
-        smart: &s,
-        usage: &u,
-        io: &[],
-    };
-    let (meta, ink) = hero::hero_meta(&view);
-    assert_eq!(meta, "SMART VIA UDISKS2 · CACHED ≥60 S");
+fn health_verdict_red_only_on_failing() {
+    // The red discipline: `#c40606` fires ONLY on `SmartHealth::Failing`.
+    assert_eq!(hero::health_verdict(&SmartHealth::Good).0, "GOOD");
+    assert_eq!(
+        hero::health_verdict(&SmartHealth::Good).1,
+        crate::theme::PRIMARY
+    );
+    assert_eq!(hero::health_verdict(&SmartHealth::Caution).0, "CAUTION");
+    assert_eq!(
+        hero::health_verdict(&SmartHealth::Caution).1,
+        crate::theme::INK_SUB
+    );
+    assert_eq!(hero::health_verdict(&SmartHealth::Failing).0, "FAILING");
+    assert_eq!(
+        hero::health_verdict(&SmartHealth::Failing).1,
+        crate::theme::ERROR
+    );
+    // No SMART story: the dim N/A verdict (the sub-line says UNAVAILABLE).
+    let (word, ink) =
+        hero::health_verdict(&SmartHealth::Unavailable(SmartUnavailableReason::NoUdisks));
+    assert_eq!(word, "N/A");
     assert_eq!(ink, crate::theme::INK_DIM);
-    // sdb: no SMART story → the honest §3.1 status line (DF3: never
-    // `REASON: … — SEE SMART PANEL`, never a blame-the-daemon plea).
-    let (d, s, u) = fixtures("sdb");
-    let view = DiskDetailView {
+}
+
+/// One frame's three health KPI cells over the §6 mock fixtures.
+fn cells_of(name: &str) -> [hero::HealthCell; 3] {
+    let (d, s, _) = fixtures(name);
+    hero::health_cells(&DiskDetailView {
         disk: &d,
         smart: &s,
-        usage: &u,
+        usage: &[],
         io: &[],
-    };
-    let (meta, ink) = hero::hero_meta(&view);
-    assert_eq!(meta, "SMART: UDISKSD NOT RUNNING — START UDISKS2");
-    assert_eq!(ink, crate::theme::INK_DIM);
+    })
+}
+
+#[test]
+fn health_cells_nvme_carries_the_a1_kpi_story() {
+    // nvme0n1: GOOD · 0 media errors · 38 °C · 97 % left (3 % used,
+    // 14,203 h) — the A1 mock's KPI band.
+    let cells = cells_of("nvme0n1");
+    assert_eq!(cells[0].label, "HEALTH");
+    assert_eq!(cells[0].value, "GOOD");
+    assert_eq!(cells[0].value_ink, crate::theme::PRIMARY);
+    assert_eq!(cells[0].sub, "0 ERRORS");
+    assert_eq!(cells[1].label, "TEMPERATURE");
+    assert_eq!(cells[1].value, "38 °C");
+    assert_eq!(cells[1].sub, "COMPOSITE · LIMIT 70 °C");
+    assert_eq!(cells[2].label, "LIFETIME LEFT");
+    assert_eq!(cells[2].value, "97%");
+    assert_eq!(cells[2].sub, "3% USED · 14,203 H");
+}
+
+#[test]
+fn health_cells_ata_degrades_the_lifetime_field() {
+    // sda: the ATA story — bad-sector sum (never mislabeled errors),
+    // no `Percentage Used` → a dim `—` lifetime with the POH-only sub.
+    let cells = cells_of("sda");
+    assert_eq!(cells[0].value, "GOOD");
+    assert_eq!(cells[0].sub, "0 BAD SECTORS");
+    assert_eq!(cells[1].value, "34 °C");
+    assert_eq!(cells[2].value, "—");
+    assert_eq!(cells[2].value_ink, crate::theme::INK_DIM);
+    assert_eq!(cells[2].sub, "28,411 H");
+}
+
+#[test]
+fn health_cells_unavailable_says_na_with_a_live_link() {
+    // sdb: no SMART story — N/A + the honest UNAVAILABLE sub-line (the
+    // `SMART ↗` link stays clickable so the reason stays inspectable).
+    let cells = cells_of("sdb");
+    assert_eq!(cells[0].value, "N/A");
+    assert_eq!(cells[0].value_ink, crate::theme::INK_DIM);
+    assert_eq!(cells[0].sub, "UNAVAILABLE");
+    assert_eq!(cells[0].sub_ink, crate::theme::INK_DIM);
+    assert_eq!(cells[1].value, "—");
+    assert_eq!(cells[1].sub, "UDISKSD NOT RUNNING");
+    assert_eq!(cells[2].value, "—");
+    assert_eq!(cells[2].sub, "—");
+}
+
+#[test]
+fn health_errors_degrade_per_field() {
+    let (d, mut s, _) = fixtures("nvme0n1");
+    assert_eq!(hero::health_errors(&s, &d), "0 ERRORS");
+    s.media_errors = None;
+    assert_eq!(hero::health_errors(&s, &d), "—");
+    s.media_errors = Some(1);
+    assert_eq!(hero::health_errors(&s, &d), "1 ERROR");
+    s.media_errors = Some(1_234);
+    assert_eq!(hero::health_errors(&s, &d), "1,234 ERRORS");
+    // An unavailable snapshot says UNAVAILABLE (never a fake count).
+    let s = SmartSnapshot::unavailable("nvme0n1", SmartUnavailableReason::NeedRoot);
+    assert_eq!(hero::health_errors(&s, &d), "UNAVAILABLE");
+}
+
+#[test]
+fn smart_link_layout_sits_after_the_prefix() {
+    let ctx = themed_ctx();
+    let layout = hero::smart_link_layout(&ctx, "0 ERRORS · ", 100.0, 69.0);
+    assert!(layout.prefix_w > 0.0, "prefix measured");
+    assert!(layout.link_w > 0.0, "link measured");
+    // The click target hugs the glyphs right after the prefix.
+    assert!(layout.rect.min.x > 100.0 + layout.prefix_w - 4.0);
+    assert!(layout.rect.max.x > layout.rect.min.x, "non-degenerate");
+    assert!(layout.rect.max.y > layout.rect.min.y, "non-degenerate");
 }
 
 #[test]
@@ -306,46 +384,6 @@ fn short_name_follows_the_r2_grammar() {
     assert_eq!(partitions::short_name(&sda, &sda.partitions[0]), "sda1");
     let sdb = disk("sdb");
     assert_eq!(partitions::short_name(&sdb, &sdb.partitions[0]), "sdb1");
-}
-
-#[test]
-fn partition_rows_nvme_join() {
-    let (d, _, u) = fixtures("nvme0n1");
-    let rows = partitions::partition_rows(&d, &u);
-    assert_eq!(rows.len(), 3);
-    assert_eq!(rows[0].short, "p1");
-    assert_eq!(rows[0].mount, "/boot/efi");
-    assert_eq!(rows[0].meta, "512.0 MiB · vfat");
-    assert_eq!(rows[0].usage_pct, Some(34.0));
-    assert!(!rows[0].critical);
-    // p2: unmounted msftres — empty track, dim `—`, never a guess.
-    assert_eq!(rows[1].mount, "—");
-    assert_eq!(rows[1].meta, "16.0 MiB · msftres");
-    assert_eq!(rows[1].usage_pct, None);
-    assert!(!rows[1].critical);
-    assert_eq!(rows[2].usage_pct, Some(62.0));
-}
-
-#[test]
-fn partition_rows_sda_critical_story() {
-    let (d, _, u) = fixtures("sda");
-    let rows = partitions::partition_rows(&d, &u);
-    // sda2: the §6 red-usage story (91 % ≥ 90 → `#c40606`).
-    assert!(rows[1].critical);
-    assert_eq!(rows[1].usage_pct, Some(91.0));
-    assert_eq!(partitions::row_ink(&rows[1]), crate::theme::ERROR);
-    assert_eq!(partitions::row_ink(&rows[0]), crate::theme::PRIMARY);
-}
-
-#[test]
-fn partition_rows_degrade_without_usage() {
-    let d = disk("sdb");
-    let rows = partitions::partition_rows(&d, &[]);
-    assert_eq!(rows.len(), 1);
-    assert_eq!(rows[0].mount, "—");
-    assert_eq!(rows[0].meta, "465.8 GiB · —");
-    assert_eq!(rows[0].usage_pct, None);
-    assert!(!rows[0].critical);
 }
 
 #[test]

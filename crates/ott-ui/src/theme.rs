@@ -20,6 +20,10 @@ pub const FEATURE_BG: Color32 = Color32::from_rgb(0x33, 0x33, 0x33);
 /// slightly-lighter monochrome surface over the `#242424` canvas — the fill
 /// replaces a harsh outline (the C2 corner brackets pin the card instead).
 pub const CARD_RAISED: Color32 = Color32::from_rgb(0x2C, 0x2C, 0x2C);
+/// Selected-surface card fill `#282828` (A1 mock): the selected space-map
+/// tile and the Selected Partition Inspector share this fill over the
+/// `#242424` canvas — the tab-merge reads as one continuous surface.
+pub const CARD_SELECTED: Color32 = Color32::from_rgb(0x28, 0x28, 0x28);
 /// CPU divider `#808080` (v1 `.cpu-divider` / history inner background).
 pub const CPU_DIVIDER: Color32 = Color32::from_rgb(0x80, 0x80, 0x80);
 /// Primary guide `#4D4D4D`: inactive speed bar, outer compass guides.
@@ -67,6 +71,10 @@ pub const RADIUS_SHARP: f32 = 0.0;
 /// chips may soften up to here; nothing may exceed it.
 pub const RADIUS_MAX: f32 = 2.0;
 
+/// Bundled last-resort fallbacks for the named Exo families (egui defaults):
+/// the Exo subset lacks arrows (`↗`), Ubuntu-Light lacks them too — Hack
+/// closes the chain instead of tofu.
+const EXO_FALLBACKS: [&str; 2] = ["Ubuntu-Light", "Hack"];
 /// Exo Regular (weight 400) — the default proportional face.
 const EXO_REGULAR: &[u8] = include_bytes!("../fonts/Exo-Regular.ttf");
 /// Exo Light (weight 300) — center CPU number (`.cpu-overall`).
@@ -138,10 +146,13 @@ pub fn font_definitions() -> FontDefinitions {
         fonts
             .font_data
             .insert(name.to_owned(), Arc::new(FontData::from_static(bytes)));
-        // `FontFamily::Name(..)` resolves through the families map.
-        fonts
-            .families
-            .insert(FontFamily::Name(name.into()), vec![name.to_owned()]);
+        // `FontFamily::Name(..)` resolves through the families map. The
+        // Exo subset lacks arrows (`↗` U+2197 in the S2 `SMART ↗`
+        // micro-link) and Ubuntu-Light lacks them too, so Hack closes the
+        // chain (tofu/panic otherwise under egui_kittest).
+        let mut chain = vec![name.to_owned()];
+        chain.extend(EXO_FALLBACKS.iter().map(|f| (*f).to_owned()));
+        fonts.families.insert(FontFamily::Name(name.into()), chain);
     }
 
     let proportional = fonts

@@ -1,36 +1,37 @@
-//! DD4/DD5: the Disk Deep-Dive detail surface — status-first hero,
-//! honest-% stat row, sharp partition map, the 60 s dual R/W I/O band and
-//! the SMART ledger column of the `04_disk_deep_dive_r2`
-//! `disk_detail_*_1120x720.png` references.
+//! DD1–DD4: the Disk Deep-Dive detail surface, redesigned on the approved
+//! `comp_a1_tab_merge.png` (Option A1 seamless tab merge) +
+//! `opt_a1_smart_triggers.png` row `S2` (inline `SMART ↗`) mocks.
 //!
-//! One painter-only surface rendered inside the shared
-//! [`crate::widgets::detail_shell`] content rect (the DD5 trigger opens
-//! it through the shell): a status-first hero band
-//! ([`hero`] — disk name + identity subtitle + the `GOOD`/`CAUTION`/
-//! `FAILING`/`UNAVAILABLE` chip with its right-meta line), a 5-cell
-//! stat row ([`stats`] — every percentage carries its heuristic
-//! provenance, every missing field degrades to `—` per-field and
-//! never per-view), then the two-column body: the partition map
-//! ([`partitions`] — sharp usage bars, `≥90%` in `#c40606`) over the
-//! live I/O band ([`io`] — 60 s dual R/W sparklines) on the left, and the
-//! SMART ledger ([`ledger`] — NVMe health log / ATA attribute table /
-//! collapsed honest status row) on the right; the footer pins the bottom
-//! with the per-drive source line and the standing health-% heuristic
-//! warning.
+//! One surface rendered inside the shared [`crate::widgets::detail_shell`]
+//! content rect: a single 84 px top disk-level band ([`hero`] — three
+//! health KPI cells, the HEALTH cell carrying the S2 underlined
+//! `SMART ↗` micro-link, + the compact 60 s dual-trace `LIVE I/O`
+//! sparkline, [`io_compact`]), then the scrollable overview body — the
+//! full-width interactive Space Map ([`spacemap`] over the [`partitions`]
+//! water-filling contract: clickable min-floor tiles, `≥90%` in `#c40606`,
+//! the A1 seamless tab merge for the selected tile), the Selected
+//! Partition Inspector ([`inspector`] — tab-merged flush under the selected
+//! tile, `FILE USAGE ↗` action chip) and the `DRIVE HARDWARE` KV fold
+//! ([`hardware`]) below it — then the pinned single-line provenance footer.
+//! The per-frame UI state (the selected partition + the SMART sub-view flag)
+//! persists in egui memory through [`DiskDetailUiState`]; while
+//! [`DiskDetailUiState::smart_subview`] is set, [`smart_view`] takes the
+//! content rect in place of the overview body — a 44 px `← BACK TO
+//! OVERVIEW` top bar over the full-width scrollable [`ledger`]. Every
+//! missing field degrades to `—` per-field, never per-view (E10 §5 rule 1).
 //!
 //! Red discipline: `#c40606` fires only on `≥90%` partition usage and
-//! its `SPACE CRIT` hero hint — the SMART chip itself stays monochrome
-//! except [`SmartHealth::Failing`] (E10 §2: "the drive predicts
-//! failure — `#c40606` territory"). The I/O band and the ledger stay
-//! strictly monochrome.
+//! [`SmartHealth::Failing`] (E10 §2: "the drive predicts failure —
+//! `#c40606` territory"). The I/O band and the ledger stay strictly
+//! monochrome.
 //!
-//! FU6 (E14 T1): the partition-section header carries the `ANALYZE
-//! USAGE` trigger chip — [`partitions::analyze_target`] scopes it to
-//! the disk's primary mount, and [`render`] hands the clicked mount
-//! point back to the app layer, which launches the File Usage shell.
+//! FU6 (E14 T1): the File Usage trigger retires with the old partition
+//! list and returns in DD3 as the inspector's `FILE USAGE ↗` action —
+//! [`render`] still hands the clicked mount point back to the app layer,
+//! which launches the File Usage shell.
 
 use eframe::egui::accesskit;
-use eframe::egui::{self, Align2, Color32, Pos2, Rect, Stroke, Vec2};
+use eframe::egui::{self, Align2, Color32, Pos2, Rect, Sense, Stroke, Vec2};
 use ott_core::{
     DiskIoSample, PartitionUsage, PhysicalDisk, SmartHealth, SmartSnapshot, SmartUnavailableReason,
 };
@@ -40,37 +41,39 @@ use crate::theme;
 // DD4/DD5 focused sibling painters (line-budget discipline): the hero
 // band, the 5-cell stat row, the partition map, the I/O band and the
 // SMART ledger live in their own modules.
+pub mod hardware;
 pub mod hero;
+// DD5: the status-chip grammar (line-budget split of `hero`; re-exported
+// through it so `hero::hero_chip` stays the one path).
+pub mod hero_chip;
+pub mod inspector;
 pub mod io;
+// DD1: the compact 60 s dual-trace `LIVE I/O` sparkline of the top band
+// (line-budget sibling of `io`, the A1 mock's `compact_io_spark`).
+pub mod io_compact;
 pub mod ledger;
 // DD5: the collapsed-`SMART UNAVAILABLE` story painter (line-budget split
 // of `ledger`; dispatched from `ledger::paint_ledger`).
 mod ledger_collapsed;
+// DD4: the ATA attribute-table story painter (line-budget split of
+// `ledger`; dispatched from `ledger::paint_ledger`).
+mod ledger_ata;
 pub mod partitions;
+// DD4: the dedicated `SMART ↗` sub-view (top bar + full-width scrollable
+// ledger; takes the content rect while `smart_subview` is set).
+mod smart_view;
+pub mod spacemap;
 pub mod stats;
 
 /// Partition usage at or above which the map bar + label + hero hint
 /// fire [`theme::ERROR`] (the r2 `sda2 91%` red-usage story).
 pub const CRITICAL_USAGE_PCT: f32 = 90.0;
 
-/// Hero band height (name + subtitle + chip + right meta + rule).
-pub const HERO_BAND_H: f32 = 96.0;
-/// Stat-row band height (label/value/source/note + rule).
-pub const STATS_BAND_H: f32 = 112.0;
-/// Footer band pinned to the content-rect bottom (rule + two lines).
-pub const FOOTER_BAND_H: f32 = 60.0;
-/// Body column divider x offset from the content left (the r2's
-/// 612.5/1120 split; the DD5 SMART ledger column starts right of it).
-const COLUMN_DIVIDER_X: f32 = 588.5;
-/// Ledger column inset right of the divider (the r2's 636/612.5 gap).
-const LEDGER_INSET: f32 = 24.0;
-/// Content width at or above which the column divider paints.
-const MIN_COLUMNED_WIDTH: f32 = 700.0;
-
-/// Standing footer warning: health % is a vendor-supplied estimate —
-/// the status chip carries the per-disk verdict.
-const HEURISTIC_NOTE: &str = "HEALTH % IS A VENDOR ESTIMATE — THE STATUS CHIP IS THE CALL";
-/// Footer right-column chrome lines.
+/// Top disk-level band height (the A1 mock's 84 px KPI + I/O strip).
+pub const HERO_BAND_H: f32 = 84.0;
+/// Footer band pinned to the content-rect bottom (rule + one quiet line).
+pub const FOOTER_BAND_H: f32 = 40.0;
+/// Footer chrome: the brand · close hint on the single provenance line.
 const FOOTER_BRAND: &str = "OVER-THE-TOP";
 const FOOTER_CLOSE: &str = "ESC CLOSE";
 
@@ -97,6 +100,40 @@ pub struct DiskDetailView<'a> {
 /// `STORAGE · DISK DEEP-DIVE · <DISK>`).
 pub fn shell_title(disk_name: &str) -> String {
     format!("STORAGE · DISK DEEP-DIVE · {}", disk_name.to_uppercase())
+}
+
+// ── DD1: the persisted per-surface UI state ────────────────────────────────
+
+/// DD1: the deep-dive surface's per-frame UI state, persisted across
+/// frames in egui memory (the `detail_shell` expand-toggle idiom —
+/// `egui::Id`-keyed temp data, so the app layer needs no state plumbing):
+/// which partition the inspector pins to (DD2/DD3) and whether the S2
+/// `SMART ↗` trigger opened the dedicated sub-view (DD4).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct DiskDetailUiState {
+    /// Partition name the inspector is pinned to (`None` = the painter
+    /// auto-selects the highest-usage mounted partition until a click
+    /// pins one).
+    pub selected_partition: Option<String>,
+    /// `true` while the dedicated `SMART ↗` sub-view is open (DD4).
+    pub smart_subview: bool,
+}
+
+/// DD1: egui-memory key of the persisted deep-dive UI state (the
+/// `detail_shell` expand-toggle idiom: `Id::unique` over a fixed salt).
+fn ui_state_id() -> egui::Id {
+    egui::Id::unique(("ott_disk_detail_ui_state", 0u8))
+}
+
+/// DD1: the persisted state for this frame (`Default` until first painted).
+pub fn load_ui_state(ctx: &egui::Context) -> DiskDetailUiState {
+    ctx.data(|d| d.get_temp::<DiskDetailUiState>(ui_state_id()))
+        .unwrap_or_default()
+}
+
+/// DD1: persists the state for the next frame.
+pub fn store_ui_state(ctx: &egui::Context, state: &DiskDetailUiState) {
+    ctx.data_mut(|d| d.insert_temp(ui_state_id(), state.clone()));
 }
 
 /// `SmartUnavailableReason` → the display word (camelCase verbatim:
@@ -150,127 +187,111 @@ pub fn source_line(view: &DiskDetailView<'_>) -> String {
 }
 
 /// Renders the whole deep-dive surface into the shell content `rect`:
-/// hero band → stat row → body (partition map left, DD5 ledger column
-/// reserved right) → pinned footer. Returns the FU6 `ANALYZE USAGE`
-/// trigger's clicked mount point (E14 T1 — the app layer launches the
-/// File Usage shell from it); `None` when nothing was clicked.
+/// 84 px top band (health KPI cells + compact `LIVE I/O`) → scrollable
+/// overview body (DD3: Space Map → tab-merged Selected Partition Inspector
+/// → `DRIVE HARDWARE` fold) → pinned single-line provenance footer. While
+/// [`DiskDetailUiState::smart_subview`] is set, DD4's [`smart_view`]
+/// takes the content rect instead (44 px `← BACK TO OVERVIEW` top bar +
+/// full-width scrollable SMART ledger). Returns the inspector's
+/// `FILE USAGE ↗` clicked mount point (E14 T1 — the app layer launches the
+/// File Usage shell from it; `None` in the sub-view). The per-frame UI
+/// state (selected partition, SMART sub-view flag) round-trips through
+/// egui memory ([`load_ui_state`] / [`store_ui_state`]); the S2 `SMART ↗`
+/// click sets [`DiskDetailUiState::smart_subview`].
 pub fn render(ui: &mut egui::Ui, rect: Rect, view: &DiskDetailView<'_>) -> Option<String> {
-    hero::paint_hero(ui, rect, view);
-    let stats_top = rect.min.y + HERO_BAND_H;
-    hline(ui, rect, stats_top, theme::GUIDE_PRIMARY);
-    stats::paint_stats(
-        ui,
-        Rect::from_min_size(
-            Pos2::new(rect.min.x, stats_top),
-            Vec2::new(rect.width(), STATS_BAND_H),
-        ),
-        view,
-    );
-    let body_top = stats_top + STATS_BAND_H;
-    hline(ui, rect, body_top, theme::GUIDE_PRIMARY);
-    // Body: the two-column split — the partition map over the live I/O
-    // band owns the left column, the SMART ledger the right column
-    // (narrow rects drop the ledger + divider and keep the left column).
-    let body = Rect::from_min_size(
-        Pos2::new(rect.min.x, body_top),
-        Vec2::new(
-            rect.width(),
-            (rect.max.y - FOOTER_BAND_H - body_top).max(0.0),
-        ),
-    );
-    let columned = rect.width() >= MIN_COLUMNED_WIDTH;
-    let left_w = if columned {
-        COLUMN_DIVIDER_X
+    // The state borrows are statement-scoped (`ui.ctx()` borrows the ui):
+    // load → paint → store, never held across a mutable paint call.
+    let mut state = load_ui_state(ui.ctx());
+    let mut opened_mount: Option<String> = None;
+    if state.smart_subview {
+        // DD4: the dedicated `SMART ↗` sub-view takes the content rect in
+        // place of the overview body (the hero band yields; its KPI story
+        // restates once in the sub-view's top-bar summary).
+        smart_view::paint_smart_subview(ui, rect, view, &mut state);
     } else {
-        rect.width()
-    };
-    let rows = partitions::partition_rows(view.disk, view.usage);
-    // QW3: the body split reserves the I/O band's minimum legible height
-    // (the partition section drop-guards inside the remainder), so neither
-    // column's chrome ever spills into the pinned footer below.
-    let (part_h, io_h) = body_split(body.height(), rows.len());
-    let analyzed = partitions::paint_partitions(
-        ui,
-        Rect::from_min_size(body.min, Vec2::new(left_w, part_h)),
-        view,
-    );
-    io::paint_io(
-        ui,
-        Rect::from_min_size(
-            Pos2::new(body.min.x, body.min.y + part_h),
-            Vec2::new(left_w, io_h),
-        ),
-        view.io,
-    );
-    if columned {
-        let ledger_x = rect.min.x + COLUMN_DIVIDER_X + LEDGER_INSET;
-        ledger::paint_ledger(
-            ui,
-            Rect::from_min_size(
-                Pos2::new(ledger_x, body.min.y),
-                Vec2::new((rect.max.x - ledger_x).max(0.0), body.height()),
-            ),
-            view,
+        hero::paint_hero(ui, rect, view, &mut state);
+        let body_top = rect.min.y + HERO_BAND_H;
+        hline(ui, rect, body_top, theme::GUIDE_PRIMARY);
+        // DD3: the overview body scrolls cleanly on narrow/short viewports
+        // (the sysinfo scroll idiom): map → inspector → hardware in one
+        // content column, the selected tile tab-merged into the inspector.
+        let viewport = Rect::from_min_max(
+            Pos2::new(rect.min.x, body_top),
+            Pos2::new(rect.max.x, (rect.max.y - FOOTER_BAND_H).max(body_top)),
         );
-        ui.painter().vline(
-            rect.min.x + COLUMN_DIVIDER_X,
-            body.min.y..=body.max.y,
-            Stroke::new(1.0, theme::HAIRLINE),
+        let mut scroll_ui = egui::Ui::new(
+            ui.ctx().clone(),
+            egui::Id::unique("disk_detail_scroll"),
+            egui::UiBuilder::new().max_rect(viewport),
         );
+        scroll_ui.spacing_mut().item_spacing = Vec2::ZERO;
+        egui::ScrollArea::vertical()
+            .id_salt("disk_detail_scroll")
+            .content_margin(egui::Margin::ZERO)
+            .show(&mut scroll_ui, |ui| {
+                let width = viewport.width();
+                let total = partitions::MAP_BAND_H
+                    + inspector::INSPECTOR_H
+                    + hardware::GAP
+                    + hardware::HARDWARE_H;
+                // One allocation reserves the full scroll extent — painter-only
+                // text never advances the cursor (the T25 anchor contract: the
+                // rects anchor at the scroll content origin).
+                ui.allocate_rect(
+                    Rect::from_min_size(ui.max_rect().min, Vec2::new(width, total)),
+                    Sense::hover(),
+                );
+                let left = ui.max_rect().min.x;
+                let top = ui.max_rect().min.y;
+                let map_rect = Rect::from_min_size(
+                    Pos2::new(left, top),
+                    Vec2::new(width, partitions::MAP_BAND_H),
+                );
+                let selected_span = spacemap::paint_space_map(ui, map_rect, view, &mut state);
+                let insp_rect = Rect::from_min_size(
+                    Pos2::new(left, top + partitions::MAP_BAND_H),
+                    Vec2::new(width, inspector::INSPECTOR_H),
+                );
+                if let Some(model) = inspector::inspector_model(
+                    view.disk,
+                    view.usage,
+                    state.selected_partition.as_deref(),
+                ) {
+                    if let Some(mount) =
+                        inspector::paint_inspector(ui, insp_rect, &model, selected_span)
+                    {
+                        opened_mount = Some(mount);
+                    }
+                }
+                let hw_rect = Rect::from_min_size(
+                    Pos2::new(left, insp_rect.max.y + hardware::GAP),
+                    Vec2::new(width, hardware::HARDWARE_H),
+                );
+                hardware::paint_hardware(ui, hw_rect, view);
+            });
     }
     paint_footer(ui, rect, view);
-    analyzed
+    store_ui_state(ui.ctx(), &state);
+    opened_mount
 }
 
-/// QW3: the pure body split — the partition-section height and the I/O
-/// band height for a `body_h`-tall body holding `row_count` partition
-/// rows. The I/O band keeps [`io::MIN_BAND_H`] whenever the body can
-/// afford it (the partition section drop-guards inside the remainder via
-/// [`partitions::section_plan`]), and the two never sum past `body_h`, so
-/// the pinned footer below the body stays clear of both.
-pub fn body_split(body_h: f32, row_count: usize) -> (f32, f32) {
-    let part_full = partitions::section_height(row_count);
-    if part_full + io::MIN_BAND_H <= body_h {
-        (part_full, body_h - part_full)
-    } else {
-        let io_h = body_h.min(io::MIN_BAND_H);
-        (body_h - io_h, io_h)
-    }
-}
-
-/// Footer band pinned to the content bottom: per-drive source line +
-/// the standing heuristic warning left, brand + close hint right.
+/// Footer band pinned to the content bottom: one quiet per-drive
+/// provenance line left (stated once — zero repeated heuristic/AI cruft,
+/// DD3), brand · close hint right.
 fn paint_footer(ui: &mut egui::Ui, rect: Rect, view: &DiskDetailView<'_>) {
     let painter = ui.painter();
     let ctx = ui.ctx();
     hline(ui, rect, rect.max.y - FOOTER_BAND_H, theme::GUIDE_PRIMARY);
-    let line1_cy = rect.max.y - 42.0;
-    let line2_cy = rect.max.y - 22.0;
+    let cy = rect.max.y - 20.0;
     let font = theme::exo(theme::TAG_SIZE);
-    for (text, x, align, cy) in [
-        (source_line(view), rect.min.x, Align2::LEFT_CENTER, line1_cy),
-        (
-            HEURISTIC_NOTE.to_owned(),
-            rect.min.x,
-            Align2::LEFT_CENTER,
-            line2_cy,
-        ),
-        (
-            FOOTER_BRAND.to_owned(),
-            rect.max.x,
-            Align2::RIGHT_CENTER,
-            line1_cy,
-        ),
-        (
-            FOOTER_CLOSE.to_owned(),
-            rect.max.x,
-            Align2::RIGHT_CENTER,
-            line2_cy,
-        ),
+    let brand = format!("{FOOTER_BRAND} · {FOOTER_CLOSE}");
+    for (text, x, align) in [
+        (source_line(view), rect.min.x, Align2::LEFT_CENTER),
+        (brand, rect.max.x, Align2::RIGHT_CENTER),
     ] {
         label_node(ctx, &text);
-        // PA5 DD-5: the footer source/heuristic lines sat at the contrast
-        // floor — one ink tier up (`#9A9A9A`) keeps them legible.
+        // PA5 DD-5: the footer provenance line sat at the contrast floor —
+        // one ink tier up (`#9A9A9A`) keeps it legible.
         painter.text(Pos2::new(x, cy), align, &text, font.clone(), theme::INK_SUB);
     }
 }
@@ -292,12 +313,16 @@ pub(crate) fn label_node(ctx: &egui::Context, text: &str) {
 }
 
 #[cfg(test)]
-mod analyze_tests;
-#[cfg(test)]
 mod io_tests;
+// DD5: the painted click-chain pins (small tile → inspector → FILE
+// USAGE target; S2 `SMART ↗` → sub-view → `← BACK TO OVERVIEW`).
 #[cfg(test)]
-mod layout_tests;
+mod interact_tests;
 #[cfg(test)]
 mod ledger_tests;
+// DD2: the Space Map contract tests (water-filling allocator, tile model,
+// selection + click pinning).
+#[cfg(test)]
+mod map_tests;
 #[cfg(test)]
 mod tests;

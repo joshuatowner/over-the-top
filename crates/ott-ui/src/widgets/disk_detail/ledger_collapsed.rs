@@ -50,8 +50,8 @@ const INV_TITLE: &str = "LIVE SYSFS INVENTORY";
 
 /// The collapsed column's natural content bottom below the section header
 /// rule (QW8b/N8: the stretch's reference — inventory block + the optional
-/// I/O summary row).
-fn inventory_natural(rows: usize, has_io: bool) -> f32 {
+/// I/O summary row; DD4: the sub-view scroll extent anchors here).
+pub(super) fn inventory_natural(rows: usize, has_io: bool) -> f32 {
     let inv_rule = INV_TITLE_DY + INV_RULE_DY;
     let mut bottom =
         inv_rule + INV_ROW_LEAD + rows.saturating_sub(1) as f32 * INV_PITCH + INV_RULE_DY2;

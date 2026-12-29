@@ -69,16 +69,18 @@ pub enum Panel {
     GlobalNet,
 }
 
-/// P0.2: the top app-bar reservation height in points — the 28–32px HUD bar
-/// band (the middle keeps the bar slim on short viewports). The bar itself is
-/// Phase AL4's concern; this is the layout slot it reserves.
+/// P0.2/T9: the title-bar reservation height in points — the 30px chrome
+/// band the unified title bar (wordmark + session strip + alerts chip +
+/// shell cluster) occupies. The rail itself is `widgets::header`'s concern;
+/// this is the layout slot it reserves.
 pub const TOP_BAR_HEIGHT: f32 = 30.0;
 
-/// P0.2: the `TopBarReservation` — the vertical band the toggleable top app
-/// bar occupies: exactly `0.0` when the bar is OFF (zero-gap identity — the
-/// bar-free layout is bit-for-bit unchanged) and [`TOP_BAR_HEIGHT`] when ON.
-/// The var_c recipe reflows into `viewport height − reservation` and every
-/// emitted rect lands below the band, so the chrome never overlaps the bar.
+/// P0.2/T9: the `TopBarReservation` — the vertical band the unified title
+/// bar occupies: exactly `0.0` when the chrome gate is OFF (zero-gap
+/// identity — the bar-free layout is bit-for-bit unchanged) and
+/// [`TOP_BAR_HEIGHT`] when ON. The var_c recipe reflows into
+/// `viewport height − reservation` and every emitted rect lands below the
+/// band, so the chrome never overlaps the panels.
 pub fn top_bar_reservation(enabled: bool) -> f32 {
     if enabled {
         TOP_BAR_HEIGHT
@@ -99,7 +101,7 @@ pub struct LayoutOptions {
     /// the battery band, a desktop reserves exactly 0px (the layout is then
     /// byte-identical to the battery-off recipe).
     pub battery_enabled: bool,
-    /// P0.2: the toggleable top app bar — when true,
+    /// P0.2/T9: the unified title-bar chrome gate — when true,
     /// [`top_bar_reservation`] px are reserved at the top of the viewport and
     /// the var_c recipe reflows every panel below the band (zero overlap).
     /// Off ⇒ exactly 0px reservation. Only the active recipe consumes this;

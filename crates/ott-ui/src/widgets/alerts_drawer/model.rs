@@ -1,5 +1,5 @@
-//! AL5: the alerts drawer's per-frame model — the app owns every string
-//! (the E19 §12 text grammar, like [`super::super::alerts_bar`]); this
+//! AL5/T9: the alerts drawer's per-frame model — the app owns every string
+//! (the E19 §12 text grammar, like [`super::super::header`]); this
 //! module only defines the shapes the painter lays out and hits.
 
 /// One ACTIVE-column row's ink treatment — the refined bar tones plus the
@@ -15,6 +15,9 @@ pub enum ActiveKind {
     FiringWarn,
     /// Firing + acknowledged — quiet frame, sub LED, dim `ACKD` chip.
     FiringAcked,
+    /// T9: snoozed — the instance still fires in the engine but the user
+    /// suppressed it for the window: quiet row + `SNOOZED m:ss` readout.
+    Snoozed,
     /// Cooldown — hollow white LED row + re-fire suppression readout.
     Cooldown,
     /// Dormant — dim row, "never fires" story (sensorless metric).
@@ -90,6 +93,8 @@ pub struct RuleRow {
 /// + notifier; the widget lays out, paints and reports hits).
 #[derive(Debug, Clone)]
 pub struct DrawerFrame<'a> {
+    /// T9: the visible (non-snoozed) firing count — the header's count box.
+    pub count: usize,
     /// The header right meta (`ENGINE OK · 5 RULES · SINK: NONE`).
     pub engine_meta: &'a str,
     /// ACTIVE rows: firing (crit first) → cooldown → dormant.
@@ -119,6 +124,9 @@ pub enum DrawerHit {
     Close,
     /// An ACK button on firing row `i` (index into [`DrawerFrame::active`]).
     Ack(usize),
+    /// T9: the SNOOZE chip on firing row `i` — the app suppresses the
+    /// instance for its window (the chip count + the firing stack yield).
+    Snooze(usize),
     /// The on/off toggle on quick-rule row `i` (index into
     /// [`DrawerFrame::rules`]) — instant `set_enabled`.
     RuleToggle(usize),

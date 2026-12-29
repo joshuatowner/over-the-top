@@ -145,12 +145,14 @@ pub struct Config {
     /// v1-era TOML files loading with auto.
     #[serde(default)]
     pub ui_scale: f32,
-    /// AL4: the toggleable global alerts bar (E19 — the refined 28–32px
-    /// top band). Default `false` so existing dashboard snapshots stay
-    /// untouched (the P0.2 `TopBarReservation` reserves exactly 0px while
-    /// off); `Alt+A` / the corner chip flips it and persists it here.
-    /// `#[serde(default)]` keeps partial v1-era TOML files loading with the
-    /// bar off.
+    /// T9/AL4: the unified title-bar chrome gate — the 30px top band the
+    /// rail (wordmark + session strip + alerts chip + shell cluster) and
+    /// its dropdown drawer occupy. Default `false` so existing dashboard
+    /// snapshots stay untouched (the P0.2 `TopBarReservation` reserves
+    /// exactly 0px while off); `Alt+A` / the `×` / corner chip flips it and
+    /// persists it here. The field keeps its AL4 name for config
+    /// compatibility; `#[serde(default)]` keeps partial v1-era TOML files
+    /// loading with the chrome off.
     #[serde(default)]
     pub alerts_bar_enabled: bool,
 }
@@ -173,9 +175,9 @@ impl Default for Config {
             gpu_poll_interval_ms: DEFAULT_GPU_POLL_INTERVAL_MS,
             detail_window_mode: DetailWindowMode::Auto,
             ui_scale: DEFAULT_UI_SCALE,
-            // AL4: the alerts bar starts hidden — the dashboard's default
-            // chrome stays bar-free until the user opts in (Alt+A / corner
-            // chip), and existing snapshots remain untouched.
+            // T9/AL4: the title-bar chrome starts hidden — the dashboard's
+            // default layout stays bar-free until the user opts in (Alt+A /
+            // corner chip), and existing snapshots remain untouched.
             alerts_bar_enabled: false,
         }
     }

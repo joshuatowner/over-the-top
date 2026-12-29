@@ -42,7 +42,7 @@ pub(super) fn paint_active_column(
                 paint_firing_card(painter, layout, row, y, &fonts);
                 last_bottom = y + CARD_H;
             }
-            _ => {
+            ActiveKind::Snoozed | ActiveKind::Cooldown | ActiveKind::Dormant => {
                 paint_quiet_row(painter, layout, row, y, &fonts);
                 last_bottom = y + ROW_H;
             }
@@ -160,21 +160,44 @@ fn paint_firing_card(
             theme::INK_SUB,
         );
     }
-    paint_ack_chip(painter, card, acked, &fonts.body);
+    paint_chip_pair(painter, card, acked, &fonts.body);
 }
 
-/// The ACK chip (firing, unacked — the click target) or the dim ACKD chip
-/// (acked — paint-only). Its rect matches [`DrawerLayout::ack_rects`]
-/// exactly (same formula), so the painted chip and the click target never
-/// diverge.
-fn paint_ack_chip(painter: &egui::Painter, card: Rect, acked: bool, body_font: &egui::FontId) {
-    let ctx = painter.ctx();
-    let label = if acked { ACKD_TEXT } else { "ACK" };
-    let w = processes::measure(ctx, body_font.clone(), label) + 24.0;
-    let chip = Rect::from_min_size(
-        Pos2::new(card.left() + 12.0, card.top() + 68.0),
-        Vec2::new(w, 18.0),
+/// T9: the ACK (or dim ACKD) + SNOOZE chip pair, seated at the layout's
+/// chip rects (same width formula — paint and click never diverge).
+fn paint_chip_pair(painter: &egui::Painter, card: Rect, acked: bool, body_font: &egui::FontId) {
+    let ack_label = if acked { ACKD_TEXT } else { "ACK" };
+    let ack_ink = if acked {
+        theme::INK_DIM
+    } else {
+        theme::INK_PRIMARY
+    };
+    let ack_w = paint_action_chip(
+        painter,
+        card.min + Vec2::new(12.0, 68.0),
+        ack_label,
+        ack_ink,
+        body_font,
     );
+    paint_action_chip(
+        painter,
+        card.min + Vec2::new(18.0 + ack_w, 68.0),
+        "SNOOZE",
+        theme::INK_PRIMARY,
+        body_font,
+    );
+}
+
+/// One sharp action chip (ACK / ACKD / SNOOZE); returns its painted width.
+fn paint_action_chip(
+    painter: &egui::Painter,
+    min: Pos2,
+    label: &str,
+    ink: Color32,
+    body_font: &egui::FontId,
+) -> f32 {
+    let w = processes::measure(painter.ctx(), body_font.clone(), label) + 24.0;
+    let chip = Rect::from_min_size(min, Vec2::new(w, 18.0));
     painter.rect_stroke(
         chip,
         theme::RADIUS_SHARP,
@@ -186,12 +209,9 @@ fn paint_ack_chip(painter: &egui::Painter, card: Rect, acked: bool, body_font: &
         Align2::CENTER_CENTER,
         label,
         body_font.clone(),
-        if acked {
-            theme::INK_DIM
-        } else {
-            theme::INK_PRIMARY
-        },
+        ink,
     );
+    w
 }
 
 /// One cooldown/dormant row: the hollow LED + the dim row story.
@@ -203,8 +223,11 @@ fn paint_quiet_row(
     fonts: &RowFonts,
 ) {
     let dormant = row.kind == ActiveKind::Dormant;
+    let snoozed = row.kind == ActiveKind::Snoozed;
     let ink = if dormant {
         theme::INK_DIM
+    } else if snoozed {
+        theme::INK_SUB
     } else {
         theme::INK_PRIMARY
     };
@@ -213,9 +236,11 @@ fn paint_quiet_row(
     } else {
         theme::INK_SUB
     };
-    // The hollow 4px LED (white = cooldown, dim = dormant).
+    // The hollow 4px LED (white = cooldown, sub = snoozed, dim = dormant).
     let led_ink = if dormant {
         theme::INK_DIM
+    } else if snoozed {
+        theme::INK_SUB
     } else {
         theme::INK_PRIMARY
     };
@@ -241,9 +266,8 @@ fn paint_quiet_row(
         fonts.body.clone(),
         sub_ink,
     );
-    // The status line rides the CAP tier (the r2 dim-small status tier):
-    // the cooldown's `RE-FIRE SUPPRESSED` story is the longest quiet string
-    // and must never ellipsize at the reference width.
+    // The status line rides the CAP tier: the cooldown's `RE-FIRE SUPPRESSED`
+    // story is the longest quiet string — never ellipsized at the ref width.
     let status_font = theme::exo(theme::CAP_SIZE);
     painter.text(
         Pos2::new(layout.col_x[0] + 12.0, y + 42.0),
@@ -274,8 +298,7 @@ pub(super) fn paint_history_column(
             stamp_font.clone(),
             theme::INK_DIM,
         );
-        // The glyph: a sharp 4px square (filled red = fired crit, filled
-        // sub = fired warn, hollow = resolved) — never a font glyph.
+        // The glyph: sharp 4px square (red = fired crit, sub = warn, hollow = resolved).
         let glyph =
             Rect::from_min_size(Pos2::new(layout.col_x[1] + 46.0, y + 7.0), Vec2::splat(4.0));
         match row.glyph {
@@ -437,9 +460,8 @@ fn paint_action_band(painter: &egui::Painter, layout: &DrawerLayout, body_font: 
     }
 }
 
-/// The sharp 24×12 on/off toggle: the `#333333` track + the 8px knob square
-/// (right + white = on, left + dim = off — the r2 pill is squared off per
-/// P0.1).
+/// The sharp 24×12 on/off toggle: `#333333` track + 8px knob square
+/// (right + white = on, left + dim = off — the r2 pill, squared per P0.1).
 fn paint_toggle(painter: &egui::Painter, rect: Rect, enabled: bool) {
     painter.rect_filled(rect, theme::RADIUS_SHARP, theme::FEATURE_BG);
     painter.rect_stroke(

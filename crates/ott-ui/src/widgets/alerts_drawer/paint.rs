@@ -13,7 +13,7 @@ use super::{
     layout_for, DrawerFrame, DrawerHit, DrawerLayout, COL_HDR_BASELINE, EDITOR_LINK_TEXT,
     HDR_HLINE_Y, NOTE_LINE_H, PAD, SEP_TOP, TITLE_BASELINE,
 };
-use crate::theme;
+use crate::{theme, widgets::processes};
 
 /// Paints the drawer into `ui` (the full screen rect — the drawer anchors
 /// itself right-anchored under the bar band, its left edge seating on the
@@ -33,28 +33,9 @@ pub fn paint_drawer(
     let close = ui
         .allocate_rect(layout.close, Sense::click())
         .on_hover_cursor(CursorIcon::PointingHand);
-    let mut ack_clicked: Option<usize> = None;
-    for (i, rect) in layout.ack_rects.iter().enumerate() {
-        if let Some(rect) = rect {
-            let resp = ui
-                .allocate_rect(*rect, Sense::click())
-                .on_hover_cursor(CursorIcon::PointingHand);
-            if resp.clicked() {
-                ack_clicked = Some(i);
-            }
-        }
-    }
-    let mut toggle_clicked: Option<usize> = None;
-    for (i, rect) in layout.rule_toggles.iter().enumerate() {
-        if let Some(rect) = rect {
-            let resp = ui
-                .allocate_rect(*rect, Sense::click())
-                .on_hover_cursor(CursorIcon::PointingHand);
-            if resp.clicked() {
-                toggle_clicked = Some(i);
-            }
-        }
-    }
+    let ack_clicked = clicked_index(&layout.ack_rects, ui);
+    let snooze_clicked = clicked_index(&layout.snooze_rects, ui);
+    let toggle_clicked = clicked_index(&layout.rule_toggles, ui);
     let test = ui
         .allocate_rect(layout.test_rect, Sense::click())
         .on_hover_cursor(CursorIcon::PointingHand);
@@ -65,7 +46,7 @@ pub fn paint_drawer(
         .allocate_rect(layout.editor_link, Sense::click())
         .on_hover_cursor(CursorIcon::PointingHand);
     let painter = ui.painter();
-    paint_chrome(painter, &layout, frame.engine_meta);
+    paint_chrome(painter, &layout, frame);
     paint_active_column(painter, &layout, frame);
     paint_history_column(painter, &ctx, &layout, frame);
     paint_rules_column(painter, &ctx, &layout, frame);
@@ -76,6 +57,8 @@ pub fn paint_drawer(
         hit = Some(DrawerHit::Close);
     } else if let Some(i) = ack_clicked {
         hit = Some(DrawerHit::Ack(i));
+    } else if let Some(i) = snooze_clicked {
+        hit = Some(DrawerHit::Snooze(i));
     } else if let Some(i) = toggle_clicked {
         hit = Some(DrawerHit::RuleToggle(i));
     } else if test.clicked() {
@@ -88,11 +71,27 @@ pub fn paint_drawer(
     hit
 }
 
+/// The first clicked index among the layout's hit rects (the two-pass
+/// pattern: the senses are allocated here, the paint pass follows).
+fn clicked_index(rects: &[Option<Rect>], ui: &mut egui::Ui) -> Option<usize> {
+    for (i, rect) in rects.iter().enumerate() {
+        if let Some(rect) = rect {
+            let resp = ui
+                .allocate_rect(*rect, Sense::click())
+                .on_hover_cursor(CursorIcon::PointingHand);
+            if resp.clicked() {
+                return Some(i);
+            }
+        }
+    }
+    None
+}
+
 /// The drawer chrome: the sharp drop shadow, the BG fill + 1px frame, the
-/// header band (title + engine meta + `×`), the hairline, the column
-/// headers and the separators (trimmed before the footer hairline — the
-/// r2 defect).
-fn paint_chrome(painter: &egui::Painter, layout: &DrawerLayout, engine_meta: &str) {
+/// header band (the opt1 `ALERTS` title + count box + engine meta + `×`),
+/// the hairline, the column headers and the separators (trimmed before the
+/// footer hairline — the r2 defect).
+fn paint_chrome(painter: &egui::Painter, layout: &DrawerLayout, frame: &DrawerFrame<'_>) {
     let d = layout.drawer;
     // The shadow: the r2 +4/+4 offset rect, black 28% — sharp (P0.1).
     painter.rect_filled(
@@ -108,19 +107,27 @@ fn paint_chrome(painter: &egui::Painter, layout: &DrawerLayout, engine_meta: &st
         Stroke::new(1.0, theme::GUIDE_PRIMARY),
         StrokeKind::Middle,
     );
-    // Header: the title + the engine meta + the close cross.
+    // Header (the opt1 dropdown grammar): the `ALERTS` title + the live
+    // count box + the engine meta + the close cross.
     let title_y = d.top() + TITLE_BASELINE - 4.0;
+    let title_font = theme::exo_medium(theme::TAG_SIZE);
     painter.text(
         Pos2::new(d.left() + PAD, title_y),
         Align2::LEFT_CENTER,
-        "ALERTS & RULES",
-        theme::exo_medium(theme::TAG_SIZE),
+        "ALERTS",
+        title_font.clone(),
         theme::INK_PRIMARY,
+    );
+    let title_w = processes::measure(painter.ctx(), title_font, "ALERTS");
+    paint_count_box(
+        painter,
+        Pos2::new(d.left() + PAD + title_w + 10.0, title_y - 9.0),
+        frame.count,
     );
     painter.text(
         Pos2::new(d.right() - 40.0, title_y),
         Align2::RIGHT_CENTER,
-        engine_meta,
+        frame.engine_meta,
         theme::exo(theme::CAP_SIZE),
         theme::INK_DIM,
     );
@@ -193,6 +200,25 @@ fn paint_footer(painter: &egui::Painter, layout: &DrawerLayout, frame: &DrawerFr
         ),
         theme::exo(theme::CAP_SIZE),
         theme::INK_DIM,
+    );
+}
+
+/// The header's live count box (T9 opt1): the 1px-framed 22×18 box with the
+/// centred visible-firing count.
+fn paint_count_box(painter: &egui::Painter, min: Pos2, count: usize) {
+    let box_ = Rect::from_min_size(min, Vec2::new(22.0, 18.0));
+    painter.rect_stroke(
+        box_,
+        theme::RADIUS_SHARP,
+        Stroke::new(1.0, theme::GUIDE_PRIMARY),
+        StrokeKind::Middle,
+    );
+    painter.text(
+        box_.center(),
+        Align2::CENTER_CENTER,
+        count.to_string(),
+        theme::exo(theme::TAG_SIZE),
+        theme::INK_PRIMARY,
     );
 }
 

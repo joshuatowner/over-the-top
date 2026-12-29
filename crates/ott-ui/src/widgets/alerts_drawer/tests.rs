@@ -1,6 +1,6 @@
-//! AL5 drawer tests: the layout flow (fit/overflow, hit rects inside the
+//! AL5/T9 drawer tests: the layout flow (fit/overflow, hit rects inside the
 //! clamped drawer) and the headless click dispatch for every interactive
-//! target (the same two-pass pattern as [`crate::widgets::alerts_bar`]).
+//! target (the same two-pass pattern as [`crate::widgets::header`]).
 
 use eframe::egui::{self, Pos2, Rect, Vec2};
 
@@ -36,6 +36,7 @@ fn sample_frame<'a>(
     rules: &'a [RuleRow],
 ) -> DrawerFrame<'a> {
     DrawerFrame {
+        count: 1,
         engine_meta: "ENGINE OK · 4 RULES · SINK: NONE",
         active,
         active_note: "DESKTOP SINK: NONE — IN-APP ONLY\n1 NOTIFICATION PER FIRE · NO REPEATS",
@@ -169,11 +170,21 @@ fn layout_fits_the_seed_story() {
     assert_eq!(layout.active_ys.len(), 3, "all three ACTIVE rows fit");
     assert_eq!(layout.history_ys.len(), 6, "all six history rows fit");
     assert_eq!(layout.rule_ys.len(), 4, "all four rules fit");
-    // Row 0 (firing crit) carries the ACK chip; the quiet rows don't.
+    // Row 0 (firing crit) carries the ACK + SNOOZE chips; the quiet rows
+    // don't.
     assert_eq!(layout.ack_rects.len(), 3);
     assert!(layout.ack_rects[0].is_some());
     assert!(layout.ack_rects[1].is_none());
     assert!(layout.ack_rects[2].is_none());
+    assert_eq!(layout.snooze_rects.len(), 3);
+    assert!(layout.snooze_rects[0].is_some());
+    assert!(layout.snooze_rects[1].is_none());
+    assert!(layout.snooze_rects[2].is_none());
+    // T9: the SNOOZE chip seats right of the ACK chip inside the card.
+    let ack = layout.ack_rects[0].unwrap();
+    let snooze = layout.snooze_rects[0].unwrap();
+    assert!((snooze.min.x - ack.max.x - 6.0).abs() < 0.01);
+    assert!(snooze.max.x <= layout.col_right[0]);
 }
 
 /// The hit rects track their rows: the ACK chip sits inside the firing
@@ -273,6 +284,11 @@ fn every_interactive_target_dispatches_its_hit() {
     });
     assert_eq!(hit, Some(DrawerHit::Ack(0)));
     let mut hit = None;
+    click_at(screen, layout.snooze_rects[0].unwrap().center(), |ui| {
+        hit = super::paint_drawer(ui, &frame, &[]);
+    });
+    assert_eq!(hit, Some(DrawerHit::Snooze(0)));
+    let mut hit = None;
     click_at(screen, layout.rule_toggles[3].unwrap().center(), |ui| {
         hit = super::paint_drawer(ui, &frame, &[]);
     });
@@ -296,6 +312,7 @@ fn every_interactive_target_dispatches_its_hit() {
     for pos in [
         layout.close.center(),
         layout.ack_rects[0].unwrap().center(),
+        layout.snooze_rects[0].unwrap().center(),
         layout.rule_toggles[3].unwrap().center(),
         layout.test_rect.center(),
         layout.reload_rect.center(),
@@ -326,6 +343,7 @@ fn drawer_clamps_to_small_screens_and_hits_stay_inside() {
     let layout = layout_for(&ctx, screen, &frame, &[]);
     let mut rects: Vec<Rect> = vec![layout.close, layout.test_rect, layout.reload_rect];
     rects.extend(layout.ack_rects.iter().flatten());
+    rects.extend(layout.snooze_rects.iter().flatten());
     rects.extend(layout.rule_toggles.iter().flatten());
     for rect in rects {
         assert!(

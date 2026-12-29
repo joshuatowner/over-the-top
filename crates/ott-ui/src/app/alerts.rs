@@ -1,22 +1,29 @@
-//! AL4: the alerts wiring for the dashboard — the per-frame engine tick
+//! T9/AL4: the alerts wiring for the dashboard — the per-frame engine tick
 //! and sink dispatch, the [`MetricSnapshot`] construction (E19 §2.1), the
-//! bar frame derivation (E19 §12), the `Alt+A` toggle + best-effort
-//! persistence. The bar widget itself lives in [`crate::widgets::alerts_bar`];
-//! this module is the app-side glue between the frame telemetry and the
-//! engine. Red discipline: `#c40606` fires strictly inside the bar/drawer
-//! firing indicators — dashboard panels stay borderless.
+//! unified title bar's chip state + session strip, the snooze bookkeeping
+//! and the `Alt+A` toggle + best-effort persistence. The title-bar widget
+//! lives in [`crate::widgets::header`]; this module is the app-side glue
+//! between the frame telemetry and the engine. Red discipline: `#c40606`
+//! fires strictly inside the chip's critical state and the drawer's firing
+//! indicators — dashboard panels stay borderless.
 
-use std::time::{Duration, Instant, SystemTime};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use eframe::egui;
 
-use super::alerts_pills::{fmt_pill_value, pill_subject, ping_latency_value};
+use super::alerts_pills::ping_latency_value;
 use super::OverTheTopApp;
+use crate::layout;
+use crate::widgets::header;
 use crate::widgets::net_status::BadgeOutcome;
-use crate::{layout, widgets::alerts_bar};
 use ott_core::alerts::{
-    ActiveAlert, AlertEngine, AlertEvent, Metric, MetricSnapshot, MetricValue, Scope, Severity,
+    ActiveAlert, AlertEngine, AlertEvent, Metric, MetricSnapshot, MetricValue, Severity,
 };
+
+/// T9: the snooze window — a snoozed instance leaves the chip count and the
+/// drawer's firing stack for 10 minutes (the re-fire suppression readout),
+/// then re-joins honestly.
+pub(super) const SNOOZE_SECS: u64 = 600;
 
 impl OverTheTopApp {
     /// AL4: the startup engine — the bundled defaults merged with the user
@@ -193,144 +200,92 @@ impl OverTheTopApp {
         MetricValue::F(up.max(down) * 8.0 / (mbps as f64 * 1e6) * 100.0)
     }
 
-    // ── Bar frame derivation (E19 §12) ────────────────────────────────────
+    // ── T9: the title bar's session strip + snooze bookkeeping ─────────────
 
-    /// AL4: the bar's ticker pills — firing (crit first, then warn), then
-    /// cooldown (the latest `Resolved` per instance while the suppression
-    /// window is open), then dormant (enabled global rules whose metric
-    /// reads `Unavailable`). The app owns the text grammar; the widget
-    /// lays out and paints.
-    pub(super) fn build_bar_pills(&self) -> Vec<alerts_bar::BarPill> {
-        let mut pills = Vec::new();
-        let now = SystemTime::now();
-        let firing = self.alert_engine.active_alerts();
-        for severity in [Severity::Crit, Severity::Warn] {
-            for alert in firing.iter().filter(|a| a.severity == severity) {
-                pills.push(alerts_bar::BarPill {
-                    kind: if severity == Severity::Crit {
-                        alerts_bar::PillKind::FiringCrit
-                    } else {
-                        alerts_bar::PillKind::FiringWarn
-                    },
-                    label: self.firing_pill_label(alert, now),
-                });
-            }
-        }
-        pills.extend(self.cooldown_pills(&firing, now));
-        pills.extend(self.dormant_pills());
-        pills
-    }
-
-    /// AL4: the firing pill grammar (E19 §12 / the refined mock):
-    /// `CRIT SDB2 94% · 04:12` — severity + subject (the scope uppercased,
-    /// else the metric's short name) + the live readout (bool metrics
-    /// carry no value) + the firing age.
-    fn firing_pill_label(&self, alert: &ActiveAlert, now: SystemTime) -> String {
-        let severity = if alert.severity == Severity::Crit {
-            "CRIT"
-        } else {
-            "WARN"
+    /// T9: the right rail's host/session strip — `HH:MM UTC · LINK n% ·
+    /// SESSION h:mm`: the wall clock (UTC, zero-dep), the link utilization
+    /// against the detected speed (an honest `——` when no speed is
+    /// detected) and the app's own session age.
+    pub(super) fn session_strip(&self) -> String {
+        let secs = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        let link = match self.net_util_value() {
+            MetricValue::F(v) if v.is_finite() => format!("LINK {}%", (v as i64).clamp(0, 999)),
+            _ => "LINK ——".to_owned(),
         };
-        let subject = pill_subject(alert.scope.as_deref(), alert.metric);
-        let readout = if alert.metric.is_bool() {
-            String::new()
-        } else {
-            format!(" {}{}", fmt_pill_value(alert.value), alert.metric.unit())
-        };
-        let age = now.duration_since(alert.started_at).unwrap_or_default();
+        let up = self.started.elapsed().as_secs();
         format!(
-            "{severity} {subject}{readout} · {:02}:{:02}",
-            age.as_secs() / 60,
-            age.as_secs() % 60
+            "{:02}:{:02} UTC · {} · SESSION {}:{:02}",
+            secs / 3600 % 24,
+            secs / 60 % 60,
+            link,
+            up / 3600,
+            up / 60 % 60
         )
     }
 
-    /// AL4: the cooldown pills — the latest `Resolved` event per
-    /// (rule, scope) while its suppression window is still open
-    /// (E19 §5.4); instances that fired again are skipped (the firing
-    /// pill owns them). The remaining window reads `m:ss`.
-    fn cooldown_pills(&self, firing: &[ActiveAlert], now: SystemTime) -> Vec<alerts_bar::BarPill> {
-        let history = self.alert_engine.recent_history();
-        // The ring is chronological: the last write per key wins.
-        let mut latest: Vec<(&str, Option<&str>, SystemTime)> = Vec::new();
-        for event in &history {
-            let AlertEvent::Resolved {
-                rule_id, scope, at, ..
-            } = event
-            else {
-                continue;
-            };
-            match latest
-                .iter_mut()
-                .find(|(id, sc, _)| *id == rule_id && *sc == scope.as_deref())
-            {
-                Some(entry) => entry.2 = *at,
-                None => latest.push((rule_id, scope.as_deref(), *at)),
-            }
-        }
-        let mut pills = Vec::new();
-        for (rule_id, scope, at) in latest {
-            let Some(rule) = self.alert_engine.rule(rule_id) else {
-                continue;
-            };
-            if firing
-                .iter()
-                .any(|a| a.rule_id == rule_id && a.scope.as_deref() == scope)
-            {
-                continue;
-            }
-            let until = at + Duration::from_secs_f64(rule.cooldown_seconds.max(0.0));
-            let Some(remaining) = until.duration_since(now).ok() else {
-                continue;
-            };
-            let secs = remaining.as_secs();
-            // The refined mock's grammar: the cooldown/dormant pills carry
-            // the metric short name (the rule-state story), while the
-            // firing pills carry the live instance's scope.
-            pills.push(alerts_bar::BarPill {
-                kind: alerts_bar::PillKind::Cooldown,
-                label: format!(
-                    "COOLDOWN {} · {}:{:02}",
-                    pill_subject(None, rule.metric),
-                    secs / 60,
-                    secs % 60
-                ),
-            });
-        }
-        pills
+    /// T9: the snooze prune — expired suppressions drop, so a snoozed
+    /// instance re-joins the chip count + the drawer's firing stack
+    /// honestly once its window closes.
+    pub(super) fn prune_snoozed(&mut self) {
+        let now = SystemTime::now();
+        self.snoozed_alerts.retain(|_, until| *until > now);
     }
 
-    /// AL4: the dormant pills — enabled global rules whose metric reads
-    /// `Unavailable` in the last built snapshot (E19 §5.6: no sensor ⇒ the
-    /// rule never fires; the bar says so honestly). Scoped rules stay in
-    /// AL5's drawer territory — the bar keeps the global story only.
-    fn dormant_pills(&self) -> Vec<alerts_bar::BarPill> {
-        let Some(snapshot) = self.last_metric_snapshot.as_ref() else {
-            return Vec::new();
+    /// T9: `true` while `key`'s snooze window is still open.
+    fn snoozed(&self, key: &(String, Option<String>), now: SystemTime) -> bool {
+        self.snoozed_alerts
+            .get(key)
+            .is_some_and(|until| *until > now)
+    }
+
+    /// T9: the visible (non-snoozed) firing stack — the chip count and the
+    /// crit flag read it, so a snoozed instance never demands attention.
+    pub(super) fn visible_active_alerts(&self) -> Vec<ActiveAlert> {
+        let now = SystemTime::now();
+        self.alert_engine
+            .active_alerts()
+            .into_iter()
+            .filter(|a| !self.snoozed(&(a.rule_id.clone(), a.scope.clone()), now))
+            .collect()
+    }
+
+    /// T9: the snoozed firing stack (still active in the engine, suppressed
+    /// for the drawer's quiet rows).
+    pub(super) fn snoozed_active_alerts(&self) -> Vec<ActiveAlert> {
+        let now = SystemTime::now();
+        self.alert_engine
+            .active_alerts()
+            .into_iter()
+            .filter(|a| self.snoozed(&(a.rule_id.clone(), a.scope.clone()), now))
+            .collect()
+    }
+
+    /// T9: snooze one firing instance for [`SNOOZE_SECS`] — the drawer's
+    /// per-row control (the app owns the window; the engine stays pure).
+    pub(super) fn snooze_alert(&mut self, key: &(String, Option<String>)) {
+        let until = SystemTime::now() + Duration::from_secs(SNOOZE_SECS);
+        self.snoozed_alerts.insert(key.clone(), until);
+    }
+
+    /// T9: the snooze countdown's `m:ss` readout for a (rule, scope) key.
+    pub(super) fn snooze_remaining(&self, key: &(String, Option<String>)) -> String {
+        let now = SystemTime::now();
+        let Some(until) = self.snoozed_alerts.get(key) else {
+            return "0:00".to_owned();
         };
-        let mut pills = Vec::new();
-        for view in self.alert_engine.rules_view() {
-            if view.scope != Scope::Global || view.firing || !view.enabled {
-                continue;
-            }
-            let dormant = snapshot
-                .get(view.metric, None)
-                .is_some_and(|value| *value == MetricValue::Unavailable);
-            if dormant {
-                pills.push(alerts_bar::BarPill {
-                    kind: alerts_bar::PillKind::Dormant,
-                    label: format!("DORMANT {}", pill_subject(None, view.metric)),
-                });
-            }
-        }
-        pills
+        let secs = until.duration_since(now).map(|d| d.as_secs()).unwrap_or(0);
+        format!("{}:{:02}", secs / 60, secs % 60)
     }
 
     // ── Toggle + persistence + seams ──────────────────────────────────────
 
-    /// AL4: the pure bar toggle — flips the gate and keeps the Settings
-    /// draft in sync (no IO: a later SAVE must not clobber the live
-    /// toggle, and the unit tests never touch the platform config path).
+    /// AL4/T9: the pure chrome toggle — flips the gate and keeps the
+    /// Settings draft in sync (no IO: a later SAVE must not clobber the
+    /// live toggle, and the unit tests never touch the platform config
+    /// path).
     pub(super) fn toggle_alerts_bar(&mut self) {
         self.config.alerts_bar_enabled = !self.config.alerts_bar_enabled;
         self.overlays.settings.draft.alerts_bar_enabled = self.config.alerts_bar_enabled;
@@ -345,8 +300,8 @@ impl OverTheTopApp {
         }
     }
 
-    /// AL4: the live bar gate — test seam for the `Alt+A` toggle contract
-    /// (the config itself stays private).
+    /// AL4: the live chrome gate — test seam for the `Alt+A` toggle
+    /// contract (the config itself stays private).
     pub fn alerts_bar_enabled(&self) -> bool {
         self.config.alerts_bar_enabled
     }
@@ -367,7 +322,7 @@ impl OverTheTopApp {
 
     // ── Paint integration ─────────────────────────────────────────────────
 
-    /// W3/P0.2: the active layout options — the bar gate reserves the
+    /// W3/P0.2: the active layout options — the gate reserves the
     /// [`layout::top_bar_reservation`] band (exactly 0px when off).
     pub(super) fn layout_options(&self) -> layout::LayoutOptions {
         layout::LayoutOptions {
@@ -378,37 +333,40 @@ impl OverTheTopApp {
         }
     }
 
-    /// AL4: the alerts bar surface — ON paints the refined band (tag +
-    /// count + ticker pills + the `i`/gear/`×` cluster); OFF paints the
-    /// dim corner reopen chip. `Alt+A` toggles from either state
-    /// (best-effort persisted); the chip clicks dispatch through
-    /// [`alerts_bar::BarHit`].
-    pub(super) fn paint_alerts_bar(&mut self, ui: &mut egui::Ui) {
+    /// T9/AL4: the unified title bar surface — ON paints the right chip
+    /// rail (wordmark + session strip + the state-colored alerts chip +
+    /// the `i`/gear/`×` cluster); OFF paints the dim corner reopen chip.
+    /// `Alt+A` toggles from either state (best-effort persisted); the chip
+    /// clicks dispatch through [`header::HeaderHit`].
+    pub(super) fn paint_title_bar(&mut self, ui: &mut egui::Ui) {
         if ui.input(|i| i.key_pressed(egui::Key::A) && i.modifiers.alt) {
             self.toggle_alerts_bar();
             self.persist_alerts_bar();
         }
+        self.prune_snoozed();
+        let visible = self.visible_active_alerts();
         let hit = if self.config.alerts_bar_enabled {
-            let pills = self.build_bar_pills();
-            let frame = alerts_bar::BarFrame {
-                count: self.alert_engine.active_alerts().len(),
-                pills: &pills,
+            let frame = header::HeaderFrame {
+                count: visible.len(),
+                crit: visible.iter().any(|a| a.severity == Severity::Crit),
+                session: &self.session_strip(),
             };
-            alerts_bar::paint_bar(ui, &frame)
+            header::paint_title_bar(ui, &frame)
         } else {
-            alerts_bar::paint_reopen_chip(ui, self.alert_engine.active_alerts().len())
+            header::paint_reopen_chip(ui, visible.len())
         };
         if let Some(hit) = hit {
-            self.dispatch_bar_hit(hit);
+            self.dispatch_header_hit(hit);
         }
     }
 
-    /// AL4: the bar chip dispatch — `i`/gear open the two detail shells
+    /// T9/AL4: the rail chip dispatch — `i`/gear open the two detail shells
     /// (mutually exclusive, slot-contract guarded like the key bindings);
-    /// `×`/reopen flip the gate (best-effort persisted).
-    fn dispatch_bar_hit(&mut self, hit: alerts_bar::BarHit) {
+    /// `×`/reopen flip the gate (best-effort persisted); the alerts chip
+    /// toggles the dropdown drawer.
+    fn dispatch_header_hit(&mut self, hit: header::HeaderHit) {
         match hit {
-            alerts_bar::BarHit::Info | alerts_bar::BarHit::Gear => {
+            header::HeaderHit::Info | header::HeaderHit::Gear => {
                 // The T35 modal / FU6 shell / GN6 pop-out own the overlay
                 // slot while open (the same guard as the `i`/`,` bindings).
                 if self.overlays.process_detail.is_some()
@@ -417,17 +375,17 @@ impl OverTheTopApp {
                 {
                     return;
                 }
-                let sysinfo = hit == alerts_bar::BarHit::Info;
+                let sysinfo = hit == header::HeaderHit::Info;
                 self.overlays.sysinfo_open = sysinfo;
                 self.overlays.settings_open = !sysinfo;
             }
-            alerts_bar::BarHit::Close | alerts_bar::BarHit::Reopen => {
+            header::HeaderHit::Close | header::HeaderHit::Reopen => {
                 self.toggle_alerts_bar();
                 self.persist_alerts_bar();
             }
-            alerts_bar::BarHit::Drawer => {
-                // AL5: the count chip toggles the drawer — it yields to the
-                // overlay slot like the `i`/gear chips (the same guard).
+            header::HeaderHit::Drawer => {
+                // AL5/T9: the alerts chip toggles the drawer — it yields to
+                // the overlay slot like the `i`/gear chips (the same guard).
                 if self.any_shell_open() {
                     return;
                 }

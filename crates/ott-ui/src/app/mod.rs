@@ -9,6 +9,7 @@ mod alerts_drawer;
 mod alerts_metrics;
 /// SA4 split: the pill-grammar free helpers (subject/readout formatting).
 mod alerts_pills;
+mod alerts_rows;
 mod cadence;
 /// P7: the calm-instrument lane — the poller thread's calm grid + the
 /// latest-value delivery slots (zero `/proc` on the UI thread).
@@ -185,10 +186,12 @@ pub struct OverTheTopApp {
     /// AL5: the alerts drawer open/closed — the bar's count chip toggles
     /// it; it self-heals shut when a shell opens or the bar turns off.
     alerts_drawer_open: bool,
-    /// AL5: acknowledged firing instances ((rule id, scope) keys) — the
-    /// drawer's quiet `ACKD` treatment; pruned each frame against
-    /// `active_alerts()` (a re-fire shows unacked again).
+    /// AL5: acknowledged firing instances ((rule, scope) keys) — the drawer's
+    /// quiet `ACKD` treatment; pruned each frame against `active_alerts()`.
     acked_alerts: std::collections::HashSet<(String, Option<String>)>,
+    /// T9: snoozed firing instances ((rule, scope) → expiry) — the drawer's
+    /// `SNOOZE` control; snoozed instances leave the chip count, then re-join.
+    snoozed_alerts: std::collections::HashMap<(String, Option<String>), std::time::SystemTime>,
     /// AL5: the drawer's quick-rules note slot — transient action feedback
     /// (test/reload results) painted over the static merge footnote.
     drawer_rule_note: Option<String>,
@@ -382,6 +385,7 @@ impl OverTheTopApp {
             notifier: Self::build_notifier(),
             alerts_drawer_open: false,
             acked_alerts: std::collections::HashSet::new(),
+            snoozed_alerts: std::collections::HashMap::new(),
             drawer_rule_note: None,
             started: Instant::now(),
             config,
@@ -445,12 +449,9 @@ impl eframe::App for OverTheTopApp {
         }
         self.paint_panels(ui, &rects, &snapshot, now_ms);
 
-        // AL4: the toggleable global alerts bar (or its OFF-state corner
-        // reopen chip) — firing alerts live strictly inside the bar/drawer
-        // surfaces; the dashboard panels stay borderless. AL5: the alerts
-        // drawer (the bar's count chip toggles it) paints right after the
-        // bar — under the shells.
-        self.paint_alerts_bar(ui);
+        // T9: the unified title bar (or the OFF-state reopen chip) — firing
+        // alerts live strictly inside the chip/drawer; the drawer paints after.
+        self.paint_title_bar(ui);
         self.paint_alerts_drawer(ui, &rects);
 
         // S3: System Info detail shell (`i` toggles) under the T35 modal.

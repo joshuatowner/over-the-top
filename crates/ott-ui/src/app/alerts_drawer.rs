@@ -1,18 +1,20 @@
-//! AL5: the alerts drawer's app-side glue — the per-frame frame derivation
-//! (the E19 §12 text grammar, like [`super::alerts`]' bar pills), the ACK
-//! bookkeeping, the [`alerts_drawer::DrawerHit`] dispatch and the Settings
-//! rule-editor hand-off. The drawer widget itself lives in
+//! AL5/T9: the alerts drawer's app-side glue — the per-frame frame
+//! derivation (the E19 §12 text grammar, the row builders in
+//! [`super::alerts_rows`]), the ACK + snooze bookkeeping, the
+//! [`alerts_drawer::DrawerHit`] dispatch and the Settings rule-editor
+//! hand-off. The drawer widget itself lives in
 //! [`crate::widgets::alerts_drawer`]; this module owns every string it
 //! paints and every side effect its hits trigger.
 
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime};
 
 use eframe::egui::{self, Pos2, Rect};
 
 use super::alerts_pills::{fmt_pill_value, pill_subject};
+use super::alerts_rows::{build_history_rows, firing_detail};
 use super::OverTheTopApp;
 use crate::{layout, widgets::alerts_drawer};
-use alerts_drawer::{ActiveKind, ActiveRow, DrawerHit, HistoryGlyph, HistoryRow, RuleRow};
+use alerts_drawer::{ActiveKind, ActiveRow, DrawerHit, HistoryRow, RuleRow};
 use ott_core::alerts::{AlertEvent, MetricValue, Severity};
 
 /// The drawer's per-frame owned data — the widget's [`DrawerFrame`] borrows
@@ -22,6 +24,8 @@ use ott_core::alerts::{AlertEvent, MetricValue, Severity};
 /// read the frame data (test/reload/close/open-editor).
 #[derive(Debug, Default)]
 pub(super) struct DrawerData {
+    /// T9: the visible (non-snoozed) firing count — the header's count box.
+    pub(super) count: usize,
     /// The header right meta (`ENGINE OK · 4 RULES · SINK: NONE`).
     pub(super) engine_meta: String,
     /// The ACTIVE rows (firing crit first → cooldown → dormant).
@@ -93,6 +97,7 @@ impl OverTheTopApp {
         self.prune_acked_alerts();
         let data = self.build_drawer_data();
         let frame = alerts_drawer::DrawerFrame {
+            count: data.count,
             engine_meta: &data.engine_meta,
             active: &data.active,
             active_note: &data.active_note,
@@ -106,6 +111,28 @@ impl OverTheTopApp {
         if let Some(hit) = alerts_drawer::paint_drawer(ui, &frame, panels) {
             self.dispatch_drawer_hit(hit, &data);
         }
+    }
+
+    /// T9: the snoozed rows — instances the engine still fires but the user
+    /// suppressed for the window: quiet rows carrying the countdown + the
+    /// re-fire suppression story (the chip count already yielded them).
+    fn build_snoozed_rows(&self) -> Vec<ActiveRow> {
+        self.snoozed_active_alerts()
+            .into_iter()
+            .map(|alert| {
+                let key = (alert.rule_id.clone(), alert.scope.clone());
+                ActiveRow {
+                    kind: ActiveKind::Snoozed,
+                    title: alert.rule_id.to_uppercase(),
+                    detail: firing_detail(&alert),
+                    status: format!(
+                        "SNOOZED {} · RE-FIRE SUPPRESSED",
+                        self.snooze_remaining(&key)
+                    ),
+                    status_meta: String::new(),
+                }
+            })
+            .collect()
     }
 
     /// AL5: the ACK bookkeeping prune — keys whose instance resolved (or
@@ -126,9 +153,12 @@ impl OverTheTopApp {
     pub(super) fn build_drawer_data(&self) -> DrawerData {
         let now = SystemTime::now();
         let engine = &self.alert_engine;
-        let firing = engine.active_alerts();
+        // T9: the firing stack reads the visible (non-snoozed) instances —
+        // a snoozed instance rides its own quiet row below.
+        let firing = self.visible_active_alerts();
         let history = engine.recent_history();
         let (mut active, active_keys) = self.build_firing_rows(&firing, now);
+        active.extend(self.build_snoozed_rows());
         let (cooldown_rows, cooldown_ids) = self.build_cooldown_rows(&firing, &history, now);
         active.extend(cooldown_rows);
         active.extend(self.build_dormant_rows(engine, &cooldown_ids));
@@ -147,6 +177,7 @@ impl OverTheTopApp {
         const DEFAULT_NOTE: &str = "USER FILE MERGES BY ID ·\nTOGGLES SAVE INSTANTLY";
         let rules_note = self.drawer_rule_note.clone();
         DrawerData {
+            count: firing.len(),
             engine_meta: format!(
                 "ENGINE {} · {} RULES · SINK: {}",
                 if engine.warnings().is_empty() {
@@ -198,19 +229,7 @@ impl OverTheTopApp {
                 } else {
                     ActiveKind::FiringWarn
                 };
-                let subject = pill_subject(alert.scope.as_deref(), alert.metric);
-                let detail = if alert.metric.is_bool() {
-                    format!(
-                        "{subject} · {}",
-                        if alert.value >= 0.5 { "UP" } else { "DOWN" }
-                    )
-                } else {
-                    format!(
-                        "{subject} · {}{}",
-                        fmt_pill_value(alert.value),
-                        alert.metric.unit()
-                    )
-                };
+                let detail = firing_detail(alert);
                 let age = now.duration_since(alert.started_at).unwrap_or_default();
                 let status_meta = engine
                     .rule(&alert.rule_id)
@@ -347,6 +366,13 @@ impl OverTheTopApp {
                     self.acked_alerts.insert(key.clone());
                 }
             }
+            DrawerHit::Snooze(i) => {
+                // T9: the suppress control — the instance leaves the chip
+                // count + the firing stack for the snooze window.
+                if let Some(key) = data.active_keys.get(i) {
+                    self.snooze_alert(key);
+                }
+            }
             DrawerHit::RuleToggle(i) => {
                 if let (Some(row), Some(id)) = (data.rules.get(i), data.rule_ids.get(i)) {
                     self.alert_engine.set_enabled(id, !row.enabled);
@@ -443,58 +469,4 @@ impl OverTheTopApp {
             }
         }
     }
-}
-
-/// AL5: the history ring rows, newest first (the app reverses the ring —
-/// the engine's ring is chronological) with UTC stamps + the sharp-glyph
-/// kinds (filled red = fired crit, filled sub = fired warn, hollow =
-/// resolved).
-fn build_history_rows(history: &[AlertEvent]) -> Vec<HistoryRow> {
-    history
-        .iter()
-        .rev()
-        .map(|event| {
-            let (at, glyph, text) = match event {
-                AlertEvent::Fired {
-                    rule_id,
-                    severity,
-                    at,
-                    ..
-                } => (
-                    *at,
-                    if severity.is_crit() {
-                        HistoryGlyph::FiredCrit
-                    } else {
-                        HistoryGlyph::FiredWarn
-                    },
-                    format!("FIRED · {}", rule_id.to_uppercase()),
-                ),
-                AlertEvent::Resolved { rule_id, at, .. } => (
-                    *at,
-                    HistoryGlyph::Resolved,
-                    format!("RESOLVED · {}", rule_id.to_uppercase()),
-                ),
-            };
-            HistoryRow {
-                time: utc_hms(at),
-                glyph,
-                text,
-            }
-        })
-        .collect()
-}
-
-/// AL5: the wall-clock `HH:MM:SS` UTC stamp — zero-dep (the epoch seconds
-/// carry no timezone; the drawer's footnote says `TIMES UTC` honestly).
-pub(super) fn utc_hms(at: SystemTime) -> String {
-    let secs = at
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0);
-    format!(
-        "{:02}:{:02}:{:02}",
-        secs / 3600 % 24,
-        secs / 60 % 60,
-        secs % 60
-    )
 }

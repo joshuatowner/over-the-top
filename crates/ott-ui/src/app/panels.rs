@@ -86,10 +86,10 @@ impl OverTheTopApp {
         let chip_keepout = if self.config.alerts_bar_enabled {
             None
         } else {
-            Some(widgets::alerts_bar::reopen_chip_rect(
+            Some(widgets::header::reopen_chip_rect(
                 ui.ctx(),
                 ui.max_rect(),
-                self.alert_engine.active_alerts().len(),
+                self.visible_active_alerts().len(),
             ))
         };
         // The tag-rule arms share one shorthand: the section title + live

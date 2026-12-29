@@ -2145,13 +2145,13 @@ fn mock_global_net_state() -> ott_ui::widgets::global_network::GlobalNetworkStat
     ott_ui::widgets::global_network::GlobalNetworkState::mock()
 }
 
-/// AL4: `Alt+A` toggles the global alerts bar end-to-end — the binding
-/// lives in the bar's paint pass, so the state flip proves the key event
-/// reached the surface: OFF by default (the snapshot suite stays
+/// AL4/T9: `Alt+A` toggles the unified title bar chrome end-to-end — the
+/// binding lives in the rail's paint pass, so the state flip proves the key
+/// event reached the surface: OFF by default (the snapshot suite stays
 /// untouched), ON after the tap (the 30px band reserves + reflows), back
 /// OFF after the second tap (the exact bar-free layout returns).
 #[test]
-fn alt_a_toggles_the_alerts_bar() {
+fn alt_a_toggles_the_title_bar_chrome() {
     let _gpu = gpu_lock();
     let mut harness = Harness::builder()
         .wgpu()
@@ -2195,13 +2195,13 @@ fn alt_a_toggles_the_alerts_bar() {
     );
 }
 
-/// AL5: the count chip expands the drawer end-to-end — the chip click
-/// opens the dropdown (the bar's dispatch fallback routes the chip hit to
+/// AL5/T9: the alerts chip expands the drawer end-to-end — the chip click
+/// opens the dropdown (the rail's dispatch routes the chip hit to
 /// [`DrawerHit`](ott_ui::widgets::alerts_drawer::DrawerHit)::Drawer) and
-/// `Esc` closes it back to the bare bar (the drawer yields the overlay slot
+/// `Esc` closes it back to the bare rail (the drawer yields the overlay slot
 /// like every shell).
 #[test]
-fn count_chip_expands_the_drawer_and_esc_closes() {
+fn alerts_chip_expands_the_drawer_and_esc_closes() {
     let _gpu = gpu_lock();
     let mut harness = Harness::builder()
         .wgpu()
@@ -2229,7 +2229,7 @@ fn count_chip_expands_the_drawer_and_esc_closes() {
     // shared pure layout — the same rect the painter hits).
     let ctx = egui::Context::default();
     ctx.set_fonts(ott_ui::theme::font_definitions());
-    let chip = ott_ui::widgets::alerts_bar::count_chip_rect(
+    let chip = ott_ui::widgets::header::count_chip_rect(
         &ctx,
         egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1440.0, 900.0)),
     );

@@ -1,8 +1,9 @@
-//! AL4 app-side contract tests: the pure bar toggle + Settings-draft sync,
-//! the layout gate consumption, the `MetricSnapshot` mapping, and the bar
-//! pill derivations (firing / cooldown / dormant). The widget-side grammar
-//! lives in `widgets::alerts_bar`; the `Alt+A` key binding is pinned
-//! end-to-end in `tests/ui_snapshots.rs`.
+//! AL4/T9 app-side contract tests: the pure chrome toggle + Settings-draft
+//! sync, the layout gate consumption, the `MetricSnapshot` mapping, the
+//! title bar's chip-state + snooze bookkeeping and the drawer's row grammar
+//! (firing / snoozed / cooldown / dormant). The widget-side grammar lives in
+//! `widgets::header` / `widgets::alerts_drawer`; the `Alt+A` key binding is
+//! pinned end-to-end in `tests/ui_snapshots.rs`.
 
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -31,22 +32,6 @@ fn firing_engine() -> AlertEngine {
     let mut snap = MetricSnapshot::new();
     snap.set_scoped(Metric::DiskUsedPct, "sdb2", MetricValue::F(93.9));
     engine.tick(&snap, Instant::now() + Duration::from_secs(120));
-    engine
-}
-
-/// The cooldown engine: `network_down` (instant hold) fires on a down
-/// probe and resolves on the next up probe — the resolved instance sits
-/// in its 300s suppression window.
-fn cooldown_engine() -> AlertEngine {
-    let mut engine =
-        AlertEngine::with_user(Some("[[rule]]\nid = \"network_down\"\nfor_seconds = 0.0\n"));
-    let t0 = Instant::now() + Duration::from_secs(120);
-    let mut down = MetricSnapshot::new();
-    down.set_scoped(Metric::PingUp, "8.8.8.8", MetricValue::B(false));
-    assert_eq!(engine.tick(&down, t0).len(), 1, "the down probe fires");
-    let mut up = MetricSnapshot::new();
-    up.set_scoped(Metric::PingUp, "8.8.8.8", MetricValue::B(true));
-    assert_eq!(engine.tick(&up, t0 + Duration::from_secs(1)).len(), 1);
     engine
 }
 
@@ -386,85 +371,103 @@ fn ping_latency_maps_the_probe_measurement() {
     );
 }
 
-/// The firing derivation: the seeded crit engine yields the count + the
-/// red pill with the E19 §12 grammar (`CRIT <SCOPE> <VALUE><UNIT> · mm:ss`).
+/// T9: the title bar's chip state tracks the visible firing stack — the
+/// seeded crit engine reads count 1 + the crit flag (the red chip state),
+/// an untouched app reads the honest calm `0`.
 #[test]
-fn firing_engine_derives_the_crit_pill_and_count() {
+fn chip_state_tracks_the_visible_firing_stack() {
+    let mut app = app_with(ott_core::Config::default());
+    let visible = app.visible_active_alerts();
+    assert!(visible.is_empty(), "a fresh app is calm (dim 0)");
+    app.seed_alerts_preview(firing_engine());
+    let visible = app.visible_active_alerts();
+    assert_eq!(visible.len(), 1);
+    assert!(
+        visible
+            .iter()
+            .any(|a| a.severity == ott_core::alerts::Severity::Crit),
+        "the seeded crit instance drives the critical chip state"
+    );
+}
+
+/// T9: the snooze contract — snoozing a firing instance yields it from the
+/// visible stack (the chip count + the crit flag), the drawer carries it as
+/// a quiet `Snoozed` row with the countdown, and the prune drops expired
+/// windows so the instance re-joins honestly.
+#[test]
+fn snooze_yields_the_instance_and_the_drawer_rows_it_quietly() {
     let mut app = app_with(ott_core::Config::default());
     app.seed_alerts_preview(firing_engine());
-    assert_eq!(app.alert_engine.active_alerts().len(), 1);
-    let pills = app.build_bar_pills();
-    assert_eq!(pills.len(), 1);
+    let key = ("disk_usage_high".to_owned(), Some("sdb2".to_owned()));
+    // The drawer before the snooze: the firing crit row leads.
+    let data = app.build_drawer_data();
+    assert_eq!(data.count, 1);
     assert_eq!(
-        pills[0].kind,
-        crate::widgets::alerts_bar::PillKind::FiringCrit
+        data.active[0].kind,
+        crate::widgets::alerts_drawer::ActiveKind::FiringCrit
+    );
+    // Snooze → the visible stack yields; the drawer swaps in the snoozed row.
+    app.snooze_alert(&key);
+    assert!(app.visible_active_alerts().is_empty());
+    let data = app.build_drawer_data();
+    assert_eq!(data.count, 0, "a snoozed instance leaves the chip count");
+    assert_eq!(
+        data.active[0].kind,
+        crate::widgets::alerts_drawer::ActiveKind::Snoozed
     );
     assert!(
-        pills[0].label.starts_with("CRIT SDB2 93.9% · "),
+        data.active[0].status.starts_with("SNOOZED "),
         "got {:?}",
-        pills[0].label
+        data.active[0].status
     );
-    // The trailing age reads `mm:ss` (the seeded instance fired moments ago).
-    let (_, age) = pills[0].label.split_once(" · ").expect("age segment");
-    assert_eq!(age.len(), 5, "mm:ss age, got {age:?}");
-    assert!(age.chars().all(|c| c.is_ascii_digit() || c == ':'));
+    // An expired window prunes away — the instance re-joins the count.
+    app.snoozed_alerts
+        .insert(key, std::time::SystemTime::UNIX_EPOCH);
+    app.prune_snoozed();
+    assert_eq!(app.visible_active_alerts().len(), 1);
 }
 
-/// The cooldown derivation: the resolved instance's suppression window
-/// yields the `COOLDOWN <SUBJECT> · m:ss` pill (the firing pill owns any
-/// instance that fired again).
+/// T9: the drawer's row grammar covers the whole story in one flow — the
+/// firing crit row leads, the cooldown row follows (the resolved instance's
+/// suppression window), and the dormant rows trail (sensorless global
+/// metrics). The bar's old pill band is gone; the drawer owns the grammar.
 #[test]
-fn cooldown_pill_derives_from_the_latest_resolved() {
+fn drawer_rows_cover_firing_cooldown_and_dormant() {
     let mut app = app_with(ott_core::Config::default());
-    app.seed_alerts_preview(cooldown_engine());
-    assert!(app.alert_engine.active_alerts().is_empty());
-    let pills = app.build_bar_pills();
-    let cooldowns: Vec<_> = pills
-        .iter()
-        .filter(|p| p.kind == crate::widgets::alerts_bar::PillKind::Cooldown)
-        .collect();
-    assert_eq!(cooldowns.len(), 1, "pills: {:?}", pills);
-    assert!(cooldowns[0].label.starts_with("COOLDOWN PING · "));
-}
-
-/// The dormant derivation: on the sensorless zeroed snapshot the global
-/// CPU-temp/RAM rules read `Unavailable` → `DORMANT` pills, and a user
-/// battery rule (no battery sample on a desktop) joins them. Scoped rules
-/// (disk/host) stay out of the bar's dormant story (AL5's drawer).
-#[test]
-fn dormant_pill_derives_from_unavailable_global_metrics() {
-    let mut app = app_with(ott_core::Config::default());
-    let engine = AlertEngine::with_user(Some(
-        "[[rule]]\nid = \"battery_low\"\nmetric = \"battery_soc_pct\"\nop = \"<=\"\nthreshold = 20.0\nseverity = \"warn\"\n",
+    let mut engine = AlertEngine::with_user(Some(
+        "[[rule]]\nid = \"disk_usage_high\"\nseverity = \"crit\"\nfor_seconds = 0.0\n\
+         [[rule]]\nid = \"network_down\"\nfor_seconds = 0.0\n\
+         [[rule]]\nid = \"battery_low\"\nmetric = \"battery_soc_pct\"\nop = \"<=\"\nthreshold = 20.0\nseverity = \"warn\"\n",
     ));
-    app.seed_alerts_preview(engine);
-    // One tick on the zeroed snapshot fills `last_metric_snapshot`
-    // (temp Unavailable, RAM total 0, no battery, probe unreported).
+    let t0 = Instant::now() + Duration::from_secs(120);
+    let mut hot = MetricSnapshot::new();
+    hot.set_scoped(Metric::DiskUsedPct, "sdb2", MetricValue::F(93.9));
+    hot.set_scoped(Metric::PingUp, "8.8.8.8", MetricValue::B(false));
+    engine.tick(&hot, t0);
+    let mut cool = MetricSnapshot::new();
+    cool.set_scoped(Metric::DiskUsedPct, "sdb2", MetricValue::F(93.9));
+    cool.set_scoped(Metric::PingUp, "8.8.8.8", MetricValue::B(true));
+    engine.tick(&cool, t0 + Duration::from_secs(1));
+    // One tick on the zeroed snapshot fills `last_metric_snapshot` (the
+    // dormant derivation's input) **before** the seed: ticking afterwards
+    // would re-evaluate the engine against the sensorless snapshot and
+    // resolve the firing instances away.
     app.tick_alerts(&ott_core::SystemSnapshot::zeroed());
-    let pills = app.build_bar_pills();
-    let labels: Vec<&str> = pills
+    app.seed_alerts_preview(engine);
+    let data = app.build_drawer_data();
+    let kinds: Vec<_> = data.active.iter().map(|r| r.kind).collect();
+    use crate::widgets::alerts_drawer::ActiveKind;
+    assert_eq!(kinds[0], ActiveKind::FiringCrit, "the crit row leads");
+    assert!(kinds.contains(&ActiveKind::Cooldown), "{kinds:?}");
+    assert!(kinds.contains(&ActiveKind::Dormant), "{kinds:?}");
+    // The dormant rows carry the sensorless story (battery on a desktop).
+    let dormant: Vec<&str> = data
+        .active
         .iter()
-        .filter(|p| p.kind == crate::widgets::alerts_bar::PillKind::Dormant)
-        .map(|p| p.label.as_str())
+        .filter(|r| r.kind == ActiveKind::Dormant)
+        .map(|r| r.title.as_str())
         .collect();
-    assert!(labels.contains(&"DORMANT CPU_TEMP"), "{labels:?}");
-    assert!(labels.contains(&"DORMANT RAM_USED"), "{labels:?}");
-    assert!(labels.contains(&"DORMANT BATTERY_SOC"), "{labels:?}");
-    // Nothing fires on the zeroed snapshot (the engine stays dormant).
-    assert!(app.alert_engine.active_alerts().is_empty());
-    // A metric that reads available drops its dormant pill: the live mock
-    // carries a CPU temp sensor, so `CPU_TEMP` leaves the list.
-    app.take_frame_snapshot();
-    let labels: Vec<String> = app
-        .build_bar_pills()
-        .into_iter()
-        .filter(|p| p.kind == crate::widgets::alerts_bar::PillKind::Dormant)
-        .map(|p| p.label)
-        .collect();
-    assert!(
-        !labels.iter().any(|l| l == "DORMANT CPU_TEMP"),
-        "{labels:?}"
-    );
+    assert!(dormant.contains(&"BATTERY_LOW"), "{dormant:?}");
 }
 
 /// The pill grammar helpers: the subject (scope uppercased, else the

@@ -1,6 +1,5 @@
 //! Dashboard widgets.
 
-pub mod alerts_bar;
 pub mod alerts_drawer;
 pub mod battery;
 pub mod cpu;
@@ -20,6 +19,10 @@ pub mod gpu;
 /// `gpu-shaders` feature: the default CPU `Painter` build never compiles it.
 #[cfg(feature = "gpu-shaders")]
 pub mod gpu_shaders;
+/// T9 (Option 1 — Right Chip Rail): the unified top title bar (wordmark +
+/// session strip + the state-colored alerts chip + the shell cluster) that
+/// replaced the separate alerts bar.
+pub mod header;
 pub mod memory;
 pub mod net_status;
 pub mod network;

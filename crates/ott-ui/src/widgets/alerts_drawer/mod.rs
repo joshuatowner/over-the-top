@@ -1,6 +1,6 @@
-//! AL5: the alerts drawer — the click-to-expand monochrome dropdown under
-//! the global alerts bar (the `08_alerts_bar_r2` expanded reference,
-//! refined to the AL3 sharp grammar).
+//! AL5/T9: the alerts drawer — the click-to-expand monochrome dropdown
+//! under the unified title bar's alerts chip (the `08_alerts_bar_r2`
+//! expanded reference, refined to the AL3 sharp grammar).
 //!
 //! The drawer is right-anchored under the bar band ([`layout::TOP_BAR_HEIGHT`])
 //! at the r2 504px height with a sharp rectilinear drop shadow (+4/+4,
@@ -24,7 +24,7 @@
 //!   sharp button band and the merge-by-id note.
 //!
 //! The app owns every text string (the E19 §12 grammar — like
-//! [`crate::widgets::alerts_bar`]); this module lays out and paints the
+//! [`crate::widgets::header`]); this module lays out and paints the
 //! [`DrawerFrame`] it is handed and reports the [`DrawerHit`]s. Overflow is
 //! measure-and-stop with an honest `+N MORE` note per column (the bar's
 //! overflow contract — never fake rows).
@@ -159,6 +159,9 @@ pub struct DrawerLayout {
     /// fitted firing rows (the app indexes [`DrawerHit::Ack`] straight into
     /// `frame.active`).
     pub ack_rects: Vec<Option<Rect>>,
+    /// Per `frame.active` entry: the SNOOZE chip's rect (T9) — `Some` only
+    /// for fitted firing rows, seated right of the ACK chip.
+    pub snooze_rects: Vec<Option<Rect>>,
     /// Per `frame.rules` entry: the on/off toggle's rect — `Some` only for
     /// fitted rows.
     pub rule_toggles: Vec<Option<Rect>>,
@@ -203,8 +206,10 @@ pub fn layout_for(
     let footer_text_y = drawer.bottom() - FOOTER_TEXT_GAP;
     let limit = footer_hline_y - 8.0 - NOTE_RESERVE;
 
-    // ACTIVE: greedy flow of cards (firing) / rows (cooldown, dormant).
-    let (active_ys, ack_rects) = layout_active_column(ctx, frame, col_x[0], body_top, limit);
+    // ACTIVE: greedy flow of cards (firing) / rows (snoozed, cooldown,
+    // dormant).
+    let (active_ys, ack_rects, snooze_rects) =
+        layout_active_column(ctx, frame, col_x[0], body_top, limit);
 
     // HISTORY: uniform-pitch rows.
     let history_ys = layout_history_flow(frame.history.len(), body_top, limit);
@@ -263,6 +268,7 @@ pub fn layout_for(
         history_ys,
         rule_ys,
         ack_rects,
+        snooze_rects,
         rule_toggles,
         test_rect,
         reload_rect,
@@ -271,18 +277,19 @@ pub fn layout_for(
 }
 
 /// The ACTIVE column's greedy flow: each firing card ([`CARD_H`]) or
-/// cooldown/dormant row ([`ROW_H`]) + [`ROW_GAP`] while it fits above
-/// `limit`; the firing rows also get their ACK chip's hit rect (the chip's
-/// painted width formula — the click target never diverges from the paint).
-/// Rows past the fit get no entry (the drawer is honest about overflow).
+/// snoozed/cooldown/dormant row ([`ROW_H`]) + [`ROW_GAP`] while it fits
+/// above `limit`; the firing rows also get their ACK + SNOOZE chips' hit
+/// rects (the chips' painted width formula — the click targets never
+/// diverge from the paint). Rows past the fit get no entry (the drawer is
+/// honest about overflow).
 fn layout_active_column(
     ctx: &egui::Context,
     frame: &DrawerFrame<'_>,
     col_x0: f32,
     body_top: f32,
     limit: f32,
-) -> (Vec<f32>, Vec<Option<Rect>>) {
-    let (mut active_ys, mut ack_rects) = (Vec::new(), Vec::new());
+) -> (Vec<f32>, Vec<Option<Rect>>, Vec<Option<Rect>>) {
+    let (mut active_ys, mut ack_rects, mut snooze_rects) = (Vec::new(), Vec::new(), Vec::new());
     let mut y = body_top;
     for row in frame.active {
         let h = if row.kind.is_firing() { CARD_H } else { ROW_H };
@@ -290,20 +297,27 @@ fn layout_active_column(
             break;
         }
         if row.kind.is_firing() {
-            let w =
-                processes::measure(ctx, crate::theme::exo(crate::theme::MICRO_SIZE), "ACK") + 24.0;
-            ack_rects.push(Some(Rect::from_min_size(
-                Pos2::new(col_x0 + 12.0, y + 68.0),
-                Vec2::new(w, 18.0),
-            )));
+            let body = crate::theme::exo(crate::theme::MICRO_SIZE);
+            let ack_w = processes::measure(ctx, body.clone(), "ACK") + 24.0;
+            let ack =
+                Rect::from_min_size(Pos2::new(col_x0 + 12.0, y + 68.0), Vec2::new(ack_w, 18.0));
+            let snooze_w = processes::measure(ctx, body, "SNOOZE") + 24.0;
+            let snooze = Rect::from_min_size(
+                Pos2::new(ack.max.x + 6.0, y + 68.0),
+                Vec2::new(snooze_w, 18.0),
+            );
+            ack_rects.push(Some(ack));
+            snooze_rects.push(Some(snooze));
         } else {
             ack_rects.push(None);
+            snooze_rects.push(None);
         }
         active_ys.push(y);
         y += h + ROW_GAP;
     }
     ack_rects.resize(frame.active.len(), None);
-    (active_ys, ack_rects)
+    snooze_rects.resize(frame.active.len(), None);
+    (active_ys, ack_rects, snooze_rects)
 }
 
 /// The HISTORY column's uniform-pitch flow (the row's text sits 8px below

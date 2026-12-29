@@ -1,11 +1,11 @@
 //! FI1 release-verification target group: the fully integrated V3 dashboard
 //! at the two VLM spot-check resolutions — the battery band ON over the E06
-//! mock discharge story (the BA5 rich fixture history) **and** the alerts bar
-//! ON over the E19 §12 firing story (the AL4 seeded engine), sharing the one
-//! pre-seeded mock provider. The embedded lens seats only where the bottom
-//! band clears both lane floors (the documented BA5/GN6 cramp rule); every
-//! other surface — bar pills, battery horizon, var_c
-//! regimes — renders in its final integrated state.
+//! mock discharge story (the BA5 rich fixture history) **and** the title bar
+//! chrome ON over the E19 §12 firing story (the T9 seeded engine), sharing
+//! the one pre-seeded mock provider. The embedded lens seats only where the
+//! bottom band clears both lane floors (the documented BA5/GN6 cramp rule);
+//! every other surface — rail chip, battery horizon, var_c regimes — renders
+//! in its final integrated state.
 use std::sync::{Arc, Mutex};
 
 use egui_kittest::Harness;

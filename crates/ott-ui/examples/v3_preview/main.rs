@@ -58,14 +58,11 @@
 //! QW5d target: `global_net_2d_map_hover_1280x760` — the 2D map with the
 //! pointer locked on a JP endpoint dot: the hover highlight + crisp tooltip
 //! shot.
-//! AL4 target: `alerts_bar_on_1440x900` — the production dashboard with
-//! the refined global alerts bar ON, seeded with the E19 §12 mock story
-//! (crit-firing disk + cooldown ping + dormant global rule). AL5 target:
-//! `alerts_bar_expanded_1440x900` — the same story with the drawer expanded
-//! (firing crit card + ACK, cooldown/dormant rows, history ring, rules).
-//! AL6 targets: `alerts_bar_off_1440x900` (the bar-OFF baseline: exact 0px
-//! reservation + the dim corner reopen chip) and
-//! `alerts_bar_on_hdmi1_2560x733` (the ON bar, HDMI-1 zero-overlap regime).
+//! T9 targets: `t9_{calm,warn,crit,drawer}_{1440x900,hdmi1_2560x733}` —
+//! the unified title bar (Option 1 — Right Chip Rail) in its four states:
+//! the calm dim `0`, the warn white/grey count, the critical `#c40606`
+//! chip (seeded with the E19 §12 firing story) and the floating dropdown
+//! drawer opened through the real chip click at both anchor sizes.
 //! FI1 targets: `final_1440x900` + `final_2560x733` — the fully integrated
 //! V3 dashboard (battery band ON + alerts bar ON over the §12 firing story):
 //! the release-verification VLM spot-check renders.

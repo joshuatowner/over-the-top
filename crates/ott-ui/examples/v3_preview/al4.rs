@@ -1,7 +1,9 @@
-//! AL4 alerts-bar target group split out of `main` for the workspace line
-//! budget: the production dashboard with the refined top bar ON, seeded
+//! T9 alerts target group (split out of `main` for the workspace line
+//! budget): the production dashboard with the unified title bar ON, seeded
 //! with the E19 §12 mock story (one crit-firing disk, one cooldown ping,
-//! one dormant global rule) over the pre-seeded mock provider.
+//! one dormant global rule) over the pre-seeded mock provider — the bar's
+//! four chip states (calm / warn / critical / drawer-open) at both anchor
+//! sizes.
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -18,7 +20,7 @@ use super::PreviewApp;
 /// red path), the ping rule gets an instant hold (fire→resolve in two
 /// synthetic ticks), and the bundled battery rule (SA5) takes the overlay's
 /// 20 % threshold by id — with no battery sample on a desktop it reads
-/// `Unavailable` and paints the dormant pill.
+/// `Unavailable` and paints the dormant row.
 const USER_OVERLAY: &str = r#"
 [[rule]]
 id = "disk_usage_high"
@@ -37,10 +39,10 @@ threshold = 20.0
 severity = "warn"
 "#;
 
-/// AL4 target: the production dashboard with the bar gate seeded on (the
-/// config default is off — the snapshot suite stays untouched) over the
-/// pre-seeded mock provider.
-pub(super) fn build_alerts_bar_on(cc: &mut eframe::CreationContext<'_>) -> PreviewApp {
+/// T9 target builder: the production dashboard with the title-bar chrome
+/// gate seeded on (the config default is off — the snapshot suite stays
+/// untouched) over the pre-seeded mock provider.
+pub(super) fn build_title_bar_on(cc: &mut eframe::CreationContext<'_>) -> PreviewApp {
     let provider: ProviderHandle =
         Arc::new(Mutex::new(Box::new(MockTelemetryProvider::preseeded())));
     let config = ott_core::Config {
@@ -52,13 +54,51 @@ pub(super) fn build_alerts_bar_on(cc: &mut eframe::CreationContext<'_>) -> Previ
     )))
 }
 
-/// AL4 target: warm-up, then seed the §12 story through synthetic clock
-/// offsets (headless frames step in milliseconds — real time would never
-/// reach the 5s boot warmup), then one settle frame: the live mock
-/// (`sdb2` 93.9% ≥ 90%) keeps the crit instance firing while the bar
-/// paints the firing / cooldown / dormant pills over clean borderless
+/// T9: the calm runner — warm-up + one settle frame with **no** seeded
+/// engine: the 5s boot warmup keeps every default rule dormant, so the rail
+/// reads an honest dim `0` (the calm chip state).
+pub(super) fn run_t9_calm(harness: &mut Harness<'_, PreviewApp>) {
+    while harness.state().cpu_history_len() < PRESEED_SAMPLES {
+        harness.step();
+    }
+    harness.step();
+}
+
+/// T9: the warn seed — one warn firing and no crit: the quiet white/grey
+/// chip state (never red while nothing crit fires). The firing rides the
+/// disk metric (the live mock keeps `sdb2` hot across the settle frame —
+/// a ping-based seed would resolve away on the headless probe's
+/// Unavailable/Up reading).
+pub(super) fn seed_engine_warn() -> AlertEngine {
+    let mut engine = AlertEngine::with_user(Some(
+        "[[rule]]\nid = \"disk_usage_high\"\nseverity = \"warn\"\nfor_seconds = 0.0\n",
+    ));
+    let t0 = Instant::now() + Duration::from_secs(120);
+    let mut hot = MetricSnapshot::new();
+    hot.set_scoped(Metric::DiskUsedPct, "sdb2", MetricValue::F(93.9));
+    engine.tick(&hot, t0);
+    engine
+}
+
+/// T9: the warn runner — the warm-up, then the warn-only seed and one
+/// settle frame (white/grey chip, no red anywhere).
+pub(super) fn run_t9_warn(harness: &mut Harness<'_, PreviewApp>) {
+    while harness.state().cpu_history_len() < PRESEED_SAMPLES {
+        harness.step();
+    }
+    if let PreviewApp::Production(app) = harness.state_mut() {
+        app.seed_alerts_preview(seed_engine_warn());
+    }
+    harness.step();
+}
+
+/// T9: the critical runner — warm-up, then seed the §12 story through
+/// synthetic clock offsets (headless frames step in milliseconds — real
+/// time would never reach the 5s boot warmup), then one settle frame: the
+/// live mock (`sdb2` 93.9% ≥ 90%) keeps the crit instance firing while the
+/// rail paints the red chip + dot + `CRIT` token over clean borderless
 /// panels.
-pub(super) fn run_alerts_bar_on(harness: &mut Harness<'_, PreviewApp>) {
+pub(super) fn run_t9_crit(harness: &mut Harness<'_, PreviewApp>) {
     while harness.state().cpu_history_len() < PRESEED_SAMPLES {
         harness.step();
     }
@@ -68,32 +108,16 @@ pub(super) fn run_alerts_bar_on(harness: &mut Harness<'_, PreviewApp>) {
     harness.step();
 }
 
-/// AL6 target: the bar-OFF baseline — the plain production dashboard on the
-/// default config (`alerts_bar_enabled: false`): the untouched bar-free
-/// skeleton with the exact 0px reservation (the P0.2 contract) and only the
-/// dim `ALERTS 0 · ALT+A` corner reopen chip. The 5s engine warmup keeps
-/// every default rule dormant through the headless fill, so the count reads
-/// an honest 0.
-pub(super) fn run_alerts_bar_off(harness: &mut Harness<'_, PreviewApp>) {
-    while harness.state().cpu_history_len() < PRESEED_SAMPLES {
-        harness.step();
-    }
-    harness.step();
-}
-
-/// AL5 target: the bar ON + the §12 story seeded, then the count-chip
-/// click expands the alerts drawer (the same pointer events the e2e
-/// snapshot test delivers — the drawer renders over the dashboard with
-/// the firing crit card, the cooldown/dormant rows, the history ring and
-/// the quick-rules ledger).
-pub(super) fn run_alerts_bar_expanded(harness: &mut Harness<'_, PreviewApp>) {
-    run_alerts_bar_on(harness);
-    // The drawer opens through the real trigger: the bar's count chip.
+/// T9: the drawer-open runner at an explicit canvas width — the chip click
+/// rides the real trigger (the rail's alerts chip), so the dropdown renders
+/// exactly as a user click would at both anchor sizes.
+fn run_t9_drawer_at(harness: &mut Harness<'_, PreviewApp>, width: f32) {
+    run_t9_crit(harness);
     let ctx = egui::Context::default();
     ctx.set_fonts(ott_ui::theme::font_definitions());
-    let chip = ott_ui::widgets::alerts_bar::count_chip_rect(
+    let chip = ott_ui::widgets::header::count_chip_rect(
         &ctx,
-        egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1440.0, 900.0)),
+        egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width, 900.0)),
     );
     let pos = chip.center();
     harness.hover_at(pos);
@@ -111,6 +135,16 @@ pub(super) fn run_alerts_bar_expanded(harness: &mut Harness<'_, PreviewApp>) {
     // screenshot, and the deliverable stays cursor-free like the r2 ref.
     harness.hover_at(egui::pos2(2000.0, 2000.0));
     harness.step();
+}
+
+/// T9: the drawer-open runner at the 1440×900 anchor.
+pub(super) fn run_t9_drawer_1440(harness: &mut Harness<'_, PreviewApp>) {
+    run_t9_drawer_at(harness, 1440.0);
+}
+
+/// T9: the drawer-open runner at the 2560×733 HDMI-1 anchor.
+pub(super) fn run_t9_drawer_2560(harness: &mut Harness<'_, PreviewApp>) {
+    run_t9_drawer_at(harness, 2560.0);
 }
 
 /// The §12 engine pre-ticked past the boot warmup: the crit disk fires on

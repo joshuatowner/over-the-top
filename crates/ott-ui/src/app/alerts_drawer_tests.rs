@@ -8,7 +8,8 @@
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, UNIX_EPOCH};
 
-use super::alerts_drawer::{utc_hms, DrawerData};
+use super::alerts_drawer::DrawerData;
+use super::alerts_rows::utc_hms;
 use super::*;
 use crate::widgets::alerts_drawer::{ActiveKind, DrawerHit, HistoryGlyph};
 use ott_core::alerts::{AlertEngine, Metric, MetricSnapshot, MetricValue};

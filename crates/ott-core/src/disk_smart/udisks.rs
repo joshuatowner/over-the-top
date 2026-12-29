@@ -16,7 +16,12 @@
 //!   falsely fail the join, W1). `Block.Drive` points at the drive
 //!   object. Names outside the D-Bus object-path charset (`dm-0`-style
 //!   hyphens — zvariant rejects them) answer `None` (unknown to the
-//!   backend, per the trait contract).
+//!   backend, per the trait contract). `Block.Drive == '/'` on an NVMe
+//!   namespace is a **udisks2 quirk, not a missing drive** (live
+//!   2026-12-28, udisks2 2.12.1): the drive object exists under
+//!   `/drives/...` with `NVMe.Controller`, so the backend falls back to
+//!   a `GetManagedObjects` + sysfs-identity join (`udisks_nvme`) rather
+//!   than the false `SMART UNAVAILABLE`.
 //! - **ATA** (`org.freedesktop.UDisks2.Drive.Ata`): `SmartSupported` /
 //!   `SmartEnabled` / `SmartFailing` / `SmartPowerOnSeconds` /
 //!   `SmartTemperature` (double, **Kelvin**, 0 = not collected) /
@@ -64,12 +69,23 @@ use super::{
     HealthSource, SmartAttribute, SmartBackend, SmartHealth, SmartSnapshot, SmartUnavailableReason,
 };
 
+#[path = "udisks_nvme.rs"]
+mod udisks_nvme;
+use udisks_nvme::{is_nvme_namespace, match_nvme_drive, nvme_candidates, sysfs_identity};
+
 /// UDisks2 system-bus destination and object root.
 const UDISKS_DEST: &str = "org.freedesktop.UDisks2";
 const UDISKS_ROOT: &str = "/org/freedesktop/UDisks2";
 const BLOCK_IFACE: &str = "org.freedesktop.UDisks2.Block";
 const ATA_IFACE: &str = "org.freedesktop.UDisks2.Drive.Ata";
 const NVME_IFACE: &str = "org.freedesktop.UDisks2.NVMe.Controller";
+const DRIVE_IFACE: &str = "org.freedesktop.UDisks2.Drive";
+const OBJECT_MANAGER_IFACE: &str = "org.freedesktop.DBus.ObjectManager";
+
+/// `GetManagedObjects` reply shape (`a{oa{sa{sv}}}`): object path →
+/// interface → property → value. The NVMe fallback's enumeration of
+/// every managed UDisks object (drive objects included).
+type ManagedObjects = HashMap<OwnedObjectPath, HashMap<String, HashMap<String, OwnedValue>>>;
 
 /// NVMe `Data Units Written` scaling: UDisks reports
 /// `total_data_written` in **bytes** (DF4 §4.3); the snapshot contract
@@ -318,7 +334,9 @@ impl SmartBackend for UdisksSmartBackend {
 /// The DD1 join: block-device object → `Block.Device` basename (the
 /// authoritative `/dev/<name>` node) must equal the requested kernel name,
 /// falling back to `Block.PreferredDevice` only when `Block.Device` is
-/// absent → follow `Block.Drive`.
+/// absent → follow `Block.Drive`. On an NVMe namespace answering `/` the
+/// [`udisks_nvme`] fallback join takes over (udisks2 quirk, live
+/// 2026-12-28); every other `/` answer is a genuine no-drive object.
 fn drive_object_path(conn: &Connection, disk: &str) -> Option<OwnedObjectPath> {
     let path = format!("{UDISKS_ROOT}/block_devices/{disk}");
     let block = Proxy::new(conn, UDISKS_DEST, path.as_str(), BLOCK_IFACE).ok()?;
@@ -330,8 +348,39 @@ fn drive_object_path(conn: &Connection, disk: &str) -> Option<OwnedObjectPath> {
         return None;
     }
     let drive: OwnedObjectPath = block.get_property("Drive").ok()?;
-    // `/` = no drive object (loop/ram-style devices never have SMART).
-    (!matches!(drive.as_str(), "" | "/")).then_some(drive)
+    // Fast path: a real drive object path (ATA and well-behaved NVMe).
+    if !matches!(drive.as_str(), "" | "/") {
+        return Some(drive);
+    }
+    // `/` on an NVMe namespace: the drive object exists (udisks2 2.12.1
+    // quirk) — enumerate the managed objects and match by sysfs identity.
+    // Loop/ram/ATA devices answer `/` legitimately → no drive object.
+    if !is_nvme_namespace(disk) {
+        return None;
+    }
+    // `Block.Id` entries — the UDisks2 spec says `as`, live udisks2
+    // 2.12.1 a single `s` (verified 2026-12-28): read either.
+    let ids: Vec<String> = block
+        .get_property::<Vec<String>>("Id")
+        .or_else(|_| block.get_property::<String>("Id").map(|s| vec![s]))
+        .unwrap_or_default();
+    let managed = managed_objects(conn)?;
+    let (serial, model) = sysfs_identity(disk);
+    let matched = match_nvme_drive(
+        &nvme_candidates(&managed),
+        serial.as_deref(),
+        model.as_deref(),
+        &ids,
+    )?;
+    OwnedObjectPath::try_from(matched).ok()
+}
+
+/// `org.freedesktop.DBus.ObjectManager.GetManagedObjects` over the
+/// UDisks2 root — the fallback's enumeration of every managed object
+/// (the `/drives/*` drive objects included).
+fn managed_objects(conn: &Connection) -> Option<ManagedObjects> {
+    let mgr = Proxy::new(conn, UDISKS_DEST, UDISKS_ROOT, OBJECT_MANAGER_IFACE).ok()?;
+    mgr.call("GetManagedObjects", &()).ok()
 }
 
 /// ATA path: `Drive.Ata` typed properties + `SmartGetAttributes()`

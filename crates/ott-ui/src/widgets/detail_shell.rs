@@ -34,8 +34,8 @@ use crate::{theme, widgets::processes};
 // re-exported here so callers keep one `detail_shell::*` surface.
 mod primitives;
 pub use primitives::{
-    annunciator_chip, chip_rect, header_slots, paint_annunciator_chip, segmented_toggle, ChipTone,
-    HeaderSlots, ToggleResponse,
+    annunciator_chip, chip_rect, header_slots, paint_annunciator_chip, paint_expand_icon,
+    segmented_toggle, ChipTone, HeaderSlots, ToggleResponse,
 };
 
 /// Smallest viewport (width × height) where `Auto` picks the inline modal;
@@ -55,6 +55,18 @@ const HEADER_H: f32 = PAD + TEXT_H + HEADER_PAD_BOTTOM;
 const CLOSE: f32 = 24.0;
 /// Gap kept between the close button and the ESC hint / meta run.
 const CLOSE_GAP: f32 = 10.0;
+/// F1: reserved width of the dim `ESC` hint zone in the header's right
+/// cluster (10px Exo `ESC` ≈ 19px, rounded up) — shared with the P0.1
+/// `header_slots` reservation so v3 surface chrome clears the expand button.
+pub(super) const ESC_ZONE: f32 = 24.0;
+/// F1: side of the framed expand/restore button (the v0134 mocks' 18px
+/// square between the header actions and the `ESC` hint).
+pub(super) const EXPAND: f32 = 18.0;
+/// F1: clearance between the expand button and its header neighbours.
+pub(super) const EXPAND_GAP: f32 = 10.0;
+/// F1: the tiny outer margin the expanded modal keeps from the display
+/// edge while filling it (the v0134 mocks' expanded-state grammar).
+pub(super) const EXPANDED_MARGIN: f32 = 10.0;
 /// Minimum screen margin around the modal panel.
 const SCREEN_MARGIN: f32 = 50.0;
 /// Gap between the header band and the content area.
@@ -132,12 +144,32 @@ pub struct ShellGeometry {
     pub content: Rect,
     /// Close (✕) hit area, top-right of the surface.
     pub close: Rect,
+    /// F1: expand/restore hit area — the framed button left of the `ESC`
+    /// hint in the header band (painted only on the modal surface; the
+    /// full-viewport HUD is already display-filling).
+    pub expand: Rect,
 }
 
 /// Derives [`ShellGeometry`] for `resolved` on `screen`; `panel_size` is
-/// the desired modal panel size, clamped to the screen minus margins.
-pub fn shell_geometry(resolved: ResolvedMode, screen: Rect, panel_size: Vec2) -> ShellGeometry {
+/// the desired modal panel size, clamped to the screen minus margins. With
+/// `expanded` the modal ignores `panel_size` and fills the display area
+/// with a tiny [`EXPANDED_MARGIN`] outer margin (F1).
+pub fn shell_geometry(
+    resolved: ResolvedMode,
+    screen: Rect,
+    panel_size: Vec2,
+    expanded: bool,
+) -> ShellGeometry {
     let panel = match resolved {
+        // F1: expanded — the panel fills the display area (tiny margin).
+        ResolvedMode::InlineModal if expanded => {
+            let w = (screen.width() - 2.0 * EXPANDED_MARGIN).max(0.0);
+            let h = (screen.height() - 2.0 * EXPANDED_MARGIN).max(0.0);
+            Rect::from_min_size(
+                screen.center() - Vec2::new(w / 2.0, h / 2.0),
+                Vec2::new(w, h),
+            )
+        }
         ResolvedMode::InlineModal => {
             let w = (screen.width() - 2.0 * SCREEN_MARGIN)
                 .min(panel_size.x)
@@ -170,11 +202,21 @@ pub fn shell_geometry(resolved: ResolvedMode, screen: Rect, panel_size: Vec2) ->
         Pos2::new(panel.max.x - PAD - CLOSE, panel.min.y + PAD - 3.0),
         Vec2::new(CLOSE, CLOSE),
     );
+    // F1: the expand/restore button — right-to-left cluster: ✕, CLOSE_GAP,
+    // the reserved ESC zone, EXPAND_GAP, then the framed button.
+    let expand = Rect::from_min_size(
+        Pos2::new(
+            panel.max.x - PAD - CLOSE - CLOSE_GAP - ESC_ZONE - EXPAND_GAP - EXPAND,
+            panel.min.y + PAD + TEXT_H / 2.0 - EXPAND / 2.0,
+        ),
+        Vec2::splat(EXPAND),
+    );
     ShellGeometry {
         panel,
         header_rule_y,
         content,
         close,
+        expand,
     }
 }
 
@@ -191,11 +233,41 @@ pub struct ShellSpec<'a> {
     pub meta: &'a str,
     /// Desired modal panel size; clamped to the screen minus margins.
     pub panel_size: Vec2,
+    /// F1: stable identity of this shell for the persisted expand toggle
+    /// (egui memory; `"sysinfo"`, `"settings"`, `"disk"`, `"global_net"`,
+    /// `"file_usage"`, …). Each surface keeps its own expand state.
+    pub id: &'a str,
+}
+
+/// F1: egui-memory key of a shell's persisted expand toggle.
+fn expand_id(id: &str) -> egui::Id {
+    egui::Id::unique(("ott_detail_shell_expanded", id))
+}
+
+/// F1: the persisted expand state for shell `id` (`false` until first
+/// toggled). Lives in egui memory so every detail modal gets the toggle
+/// without app-layer state plumbing.
+pub(super) fn expanded_state(ctx: &egui::Context, id: &str) -> bool {
+    ctx.data(|d| d.get_temp::<bool>(expand_id(id)))
+        .unwrap_or(false)
+}
+
+/// F1: flips and returns the persisted expand state for shell `id`; the
+/// next frame's [`shell_geometry`] fills the display area when `true`.
+pub(super) fn toggle_expanded(ctx: &egui::Context, id: &str) -> bool {
+    let now = !expanded_state(ctx, id);
+    ctx.data_mut(|d| d.insert_temp(expand_id(id), now));
+    now
 }
 
 /// Shows the detail surface per `spec.mode`: paints the shared chrome and
 /// hands the content rect to `render_fn`. Returns `true` when the user
 /// asked to close it (✕ button or `Esc`).
+///
+/// F1: on the modal surface the header carries the expand/restore button
+/// (`spec.id` keys the persisted toggle); clicking it fills the display
+/// area from the next frame. The full-viewport HUD is already display-
+/// filling and paints no expand button.
 pub fn show_detail_shell(
     ui: &mut egui::Ui,
     screen: Rect,
@@ -225,7 +297,8 @@ fn paint_modal(
     spec: &ShellSpec<'_>,
     render_fn: &mut dyn FnMut(&mut egui::Ui, Rect),
 ) -> bool {
-    let geo = shell_geometry(ResolvedMode::InlineModal, screen, spec.panel_size);
+    let expanded = expanded_state(ui.ctx(), spec.id);
+    let geo = shell_geometry(ResolvedMode::InlineModal, screen, spec.panel_size, expanded);
     // Backdrop: dims the dashboard and absorbs clicks meant for widgets
     // behind the shell (allocated first, so hit-tests resolve to it).
     ui.allocate_rect(screen, Sense::click());
@@ -244,18 +317,20 @@ fn paint_modal(
     if paint_close(ui, &geo) {
         return true;
     }
+    paint_expand_button(ui, &geo, spec.id);
     render_fn(ui, geo.content);
     false
 }
 
-/// Full-viewport HUD surface: BG fill + header hairline (S1).
+/// Full-viewport HUD surface: BG fill + header hairline (S1). F1: no
+/// expand button — the surface already fills the display.
 fn paint_full(
     ui: &mut egui::Ui,
     screen: Rect,
     spec: &ShellSpec<'_>,
     render_fn: &mut dyn FnMut(&mut egui::Ui, Rect),
 ) -> bool {
-    let geo = shell_geometry(ResolvedMode::InlineFull, screen, Vec2::ZERO);
+    let geo = shell_geometry(ResolvedMode::InlineFull, screen, Vec2::ZERO, false);
     // Absorb clicks meant for the dashboard behind the full view.
     ui.allocate_rect(screen, Sense::click());
     {
@@ -274,8 +349,9 @@ fn paint_full(
     false
 }
 
-/// Header band (both surfaces): bold title left; right meta, dim `ESC`
-/// hint and the ✕ button (painted by the caller) right-to-left.
+/// Header band (both surfaces): bold title left; right meta (anchored left
+/// of the F1 expand button), dim `ESC` hint and the ✕ button (painted by the
+/// caller) right-to-left.
 fn paint_header(ui: &mut egui::Ui, geo: &ShellGeometry, title: &str, meta: &str) {
     let ctx = ui.ctx();
     let painter = ui.painter();
@@ -290,7 +366,6 @@ fn paint_header(ui: &mut egui::Ui, geo: &ShellGeometry, title: &str, meta: &str)
     );
 
     let esc_font = theme::exo(ESC_SIZE);
-    let esc_w = processes::measure(ctx, esc_font.clone(), ESC_HINT);
     let esc_right = geo.close.min.x - CLOSE_GAP;
     label_node(ctx, ESC_HINT);
     painter.text(
@@ -301,7 +376,7 @@ fn paint_header(ui: &mut egui::Ui, geo: &ShellGeometry, title: &str, meta: &str)
         theme::INK_DIM,
     );
 
-    let meta_right = esc_right - esc_w - CLOSE_GAP;
+    let meta_right = geo.expand.min.x - CLOSE_GAP;
     if !meta.is_empty() {
         label_node(ctx, meta);
         painter.text(
@@ -311,6 +386,32 @@ fn paint_header(ui: &mut egui::Ui, geo: &ShellGeometry, title: &str, meta: &str)
             theme::exo(META_SIZE),
             theme::INK_SUB,
         );
+    }
+}
+
+/// F1: the expand/restore button — the framed 18px square left of the `ESC`
+/// hint. Clicking flips the shell's persisted expand state (egui memory,
+/// keyed by `id`); the next frame's geometry fills the display area.
+fn paint_expand_button(ui: &mut egui::Ui, geo: &ShellGeometry, id: &str) {
+    let expanded = expanded_state(ui.ctx(), id);
+    // Q5 grammar: clickable chrome — pointing-hand cursor on hover.
+    let resp = ui
+        .allocate_rect(geo.expand, Sense::click())
+        .on_hover_cursor(egui::CursorIcon::PointingHand);
+    let painter = ui.painter();
+    if resp.hovered() {
+        painter.rect_filled(geo.expand, 0.0, processes::over(theme::BG, 0.1));
+    }
+    painter.rect_stroke(
+        geo.expand,
+        theme::RADIUS_SHARP,
+        Stroke::new(1.0, theme::GUIDE_PRIMARY),
+        StrokeKind::Middle,
+    );
+    paint_expand_icon(painter, geo.expand, expanded);
+    label_node(ui.ctx(), if expanded { "Restore" } else { "Expand" });
+    if resp.clicked() {
+        toggle_expanded(ui.ctx(), id);
     }
 }
 

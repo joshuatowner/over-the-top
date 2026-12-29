@@ -14,10 +14,6 @@ use eframe::egui::{
 
 use crate::{theme, widgets::processes};
 
-/// Reserved width of the dim `ESC` hint zone (10px Exo `ESC` ≈ 19px, rounded
-/// up) between the actions slot and the ✕ — keeps v3 header actions from
-/// colliding with the shell's close chrome (S1).
-const ESC_ZONE: f32 = 24.0;
 /// Annunciator chip height (R05/R08 reference grammar: 17–22px pills).
 const CHIP_H: f32 = 18.0;
 /// Chip side padding.
@@ -266,18 +262,27 @@ pub struct HeaderSlots {
     /// Secondary meta slot: right-aligned text between title and actions.
     pub meta: Rect,
     /// Actions slot: right-anchored zone for toggles/chips, immediately
-    /// left of the reserved ESC hint + ✕ cluster.
+    /// left of the reserved ESC hint + F1 expand button + ✕ cluster.
     pub actions: Rect,
 }
 
 /// Resolve the header band slots for `panel` (the painted surface rect),
 /// reserving `actions_width` for right-side chrome. Band height is the
 /// shared [`super::HEADER_H`] (PAD + title line + pad); the actions slot
-/// sits left of the `ESC` hint zone and the ✕ button (S1 chrome).
-/// Degenerate panels clamp instead of inverting.
+/// sits left of the `ESC` hint zone, the F1 expand/restore button and the
+/// ✕ button (S1 chrome). Degenerate panels clamp instead of inverting.
 pub fn header_slots(panel: Rect, actions_width: f32) -> HeaderSlots {
     let left = panel.min.x + super::PAD;
-    let right = (panel.max.x - super::PAD - super::CLOSE - super::CLOSE_GAP - ESC_ZONE).max(left);
+    // ✕ + gap + ESC zone + gap + expand button + gap (F1 right cluster).
+    let right = (panel.max.x
+        - super::PAD
+        - super::CLOSE
+        - super::CLOSE_GAP
+        - super::ESC_ZONE
+        - super::EXPAND_GAP
+        - super::EXPAND
+        - super::CLOSE_GAP)
+        .max(left);
     let actions_left = (right - actions_width.max(0.0)).max(left);
     let meta_right = (actions_left - super::CLOSE_GAP).max(left);
     let band = Rect::from_min_max(
@@ -301,6 +306,32 @@ pub fn header_slots(panel: Rect, actions_width: f32) -> HeaderSlots {
         title,
         meta,
         actions,
+    }
+}
+
+/// F1: the square-arrows maximize/restore glyph (v0134 mocks): four corner
+/// arrows pointing outward (maximize) or inward (restore), drawn as vector
+/// strokes in the secondary ink — monochrome chrome, never an accent.
+/// Painted inside an already-resolved button rect (frame + hover wash are
+/// the caller's).
+pub fn paint_expand_icon(painter: &egui::Painter, rect: Rect, expanded: bool) {
+    let c = rect.center();
+    let stroke = Stroke::new(1.3, theme::INK_SUB);
+    for sx in [-1.0, 1.0] {
+        for sy in [-1.0, 1.0] {
+            let inner = c + Vec2::new(sx * 1.6, sy * 1.6);
+            let outer = c + Vec2::new(sx * 4.6, sy * 4.6);
+            painter.line_segment([inner, outer], stroke);
+            if expanded {
+                // Restore: arrowheads at the inner ends (inward).
+                painter.line_segment([inner, inner + Vec2::new(sx * 2.4, 0.0)], stroke);
+                painter.line_segment([inner, inner + Vec2::new(0.0, sy * 2.4)], stroke);
+            } else {
+                // Maximize: arrowheads at the outer ends (outward).
+                painter.line_segment([outer, outer + Vec2::new(-sx * 2.4, 0.0)], stroke);
+                painter.line_segment([outer, outer + Vec2::new(0.0, -sy * 2.4)], stroke);
+            }
+        }
     }
 }
 

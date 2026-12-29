@@ -323,6 +323,7 @@ pub(super) fn paint_net_hub(ui: &mut egui::Ui, state: &mut GlobalNetworkState) {
         title: ott_ui::widgets::global_network::TITLE,
         meta: "",
         panel_size: egui::Vec2::new(1280.0, 760.0),
+        id: "global_net",
     };
     let band = band_fixture(state);
     // WF2: the `WI-FI` tab rides the mock persona (the confirmed-radio

@@ -68,7 +68,7 @@ fn explicit_modes_override_auto() {
 #[test]
 fn modal_geometry_centers_panel_and_insets_content() {
     let s = screen(1440.0, 900.0);
-    let geo = shell_geometry(ResolvedMode::InlineModal, s, Vec2::new(860.0, 620.0));
+    let geo = shell_geometry(ResolvedMode::InlineModal, s, Vec2::new(860.0, 620.0), false);
     assert_eq!(geo.panel.width(), 860.0);
     assert_eq!(geo.panel.height(), 620.0);
     assert_eq!(geo.panel.center(), s.center());
@@ -88,13 +88,23 @@ fn modal_geometry_centers_panel_and_insets_content() {
 #[test]
 fn modal_geometry_clamps_to_small_screens() {
     let small = screen(800.0, 600.0);
-    let geo = shell_geometry(ResolvedMode::InlineModal, small, Vec2::new(860.0, 620.0));
+    let geo = shell_geometry(
+        ResolvedMode::InlineModal,
+        small,
+        Vec2::new(860.0, 620.0),
+        false,
+    );
     assert_eq!(geo.panel.width(), 800.0 - 2.0 * SCREEN_MARGIN);
     assert_eq!(geo.panel.height(), 600.0 - 2.0 * SCREEN_MARGIN);
     assert_eq!(geo.panel.center(), small.center());
 
     let tiny = screen(120.0, 120.0);
-    let geo = shell_geometry(ResolvedMode::InlineModal, tiny, Vec2::new(860.0, 620.0));
+    let geo = shell_geometry(
+        ResolvedMode::InlineModal,
+        tiny,
+        Vec2::new(860.0, 620.0),
+        false,
+    );
     assert!(
         geo.content.height() >= 0.0,
         "degenerate screen must not invert"
@@ -107,7 +117,7 @@ fn modal_geometry_clamps_to_small_screens() {
 #[test]
 fn full_geometry_uses_whole_screen() {
     let s = screen(900.0, 600.0);
-    let geo = shell_geometry(ResolvedMode::InlineFull, s, Vec2::ZERO);
+    let geo = shell_geometry(ResolvedMode::InlineFull, s, Vec2::ZERO, false);
     assert_eq!(geo.panel, s);
     assert_eq!(geo.header_rule_y, 48.0);
     assert_eq!(geo.content.min.x, PAD);
@@ -117,7 +127,7 @@ fn full_geometry_uses_whole_screen() {
     assert_eq!(geo.close.max.x, 900.0 - PAD);
     // The NativeWindow fallback shares the full-viewport geometry.
     assert_eq!(
-        shell_geometry(ResolvedMode::NativeWindow, s, Vec2::ZERO),
+        shell_geometry(ResolvedMode::NativeWindow, s, Vec2::ZERO, false),
         geo
     );
 }
@@ -131,8 +141,8 @@ fn close_button_reports_pointing_hand() {
 
     let s = screen(1440.0, 900.0);
     let panel_size = Vec2::new(860.0, 620.0);
-    let modal_geo = shell_geometry(ResolvedMode::InlineModal, s, panel_size);
-    let full_geo = shell_geometry(ResolvedMode::InlineFull, s, Vec2::ZERO);
+    let modal_geo = shell_geometry(ResolvedMode::InlineModal, s, panel_size, false);
+    let full_geo = shell_geometry(ResolvedMode::InlineFull, s, Vec2::ZERO, false);
 
     let probe = |mode: DetailWindowMode, at: Pos2| -> egui::CursorIcon {
         let spec = ShellSpec {
@@ -140,6 +150,7 @@ fn close_button_reports_pointing_hand() {
             title: "SYSTEM INFO",
             meta: "",
             panel_size,
+            id: "cursor-probe",
         };
         cursor_icon_at(s, at, |ui| {
             let mut render = |_ui: &mut egui::Ui, _rect: Rect| {};
@@ -185,7 +196,12 @@ fn sysinfo_panel_fits_content_and_caps_on_short_screens() {
     );
 
     let tall = screen(1440.0, 1000.0);
-    let geo = shell_geometry(ResolvedMode::InlineModal, tall, Vec2::new(960.0, panel_h));
+    let geo = shell_geometry(
+        ResolvedMode::InlineModal,
+        tall,
+        Vec2::new(960.0, panel_h),
+        false,
+    );
     assert_eq!(geo.panel.height(), panel_h, "tall screens must not clamp");
     assert_eq!(
         geo.content.height(),
@@ -194,7 +210,12 @@ fn sysinfo_panel_fits_content_and_caps_on_short_screens() {
     );
 
     let short = screen(1200.0, 480.0);
-    let geo = shell_geometry(ResolvedMode::InlineModal, short, Vec2::new(960.0, panel_h));
+    let geo = shell_geometry(
+        ResolvedMode::InlineModal,
+        short,
+        Vec2::new(960.0, panel_h),
+        false,
+    );
     assert_eq!(
         geo.panel.height(),
         short.height() - 2.0 * SCREEN_MARGIN,
@@ -221,6 +242,164 @@ fn header_band_sits_flush_above_content() {
     );
     assert!((band.min.x - (content.min.x - PAD)).abs() < 0.01);
     assert!((band.max.x - (content.max.x + PAD)).abs() < 0.01);
+}
+
+/// F1: the expanded modal ignores `panel_size` and fills the display area
+/// with the tiny [`EXPANDED_MARGIN`] outer margin (centered), while the
+/// standard modal keeps the size cap; chrome + content follow the panel.
+/// The full-viewport HUD ignores the flag (already display-filling).
+#[test]
+fn expanded_geometry_fills_the_display_with_a_tiny_margin() {
+    let s = screen(1440.0, 900.0);
+    let size = Vec2::new(860.0, 620.0);
+    let std = shell_geometry(ResolvedMode::InlineModal, s, size, false);
+    let exp = shell_geometry(ResolvedMode::InlineModal, s, size, true);
+    assert_eq!(std.panel.width(), 860.0, "the standard modal keeps the cap");
+    assert_eq!(
+        exp.panel.width(),
+        s.width() - 2.0 * EXPANDED_MARGIN,
+        "expanded fills width minus the tiny margin"
+    );
+    assert_eq!(
+        exp.panel.height(),
+        s.height() - 2.0 * EXPANDED_MARGIN,
+        "expanded fills height minus the tiny margin"
+    );
+    assert_eq!(exp.panel.center(), s.center());
+    assert!(exp.panel.width() > std.panel.width());
+    assert_eq!(exp.content.min.x, exp.panel.min.x + PAD);
+    assert_eq!(exp.content.max.x, exp.panel.max.x - PAD);
+    assert_eq!(exp.close.max.x, exp.panel.max.x - PAD);
+    assert_eq!(
+        shell_geometry(ResolvedMode::InlineFull, s, size, true).panel,
+        s,
+        "the full view never expands"
+    );
+}
+
+/// F1: the expand/restore hit area is the framed 18px square in the header
+/// band, left of the reserved `ESC` zone and the ✕, on the header line.
+#[test]
+fn expand_button_sits_left_of_the_esc_zone_and_close() {
+    let geo = shell_geometry(
+        ResolvedMode::InlineModal,
+        screen(1440.0, 900.0),
+        Vec2::new(860.0, 620.0),
+        false,
+    );
+    assert_eq!(geo.expand.width(), EXPAND);
+    assert_eq!(geo.expand.height(), EXPAND);
+    assert_eq!(
+        geo.expand.max.x,
+        geo.close.min.x - CLOSE_GAP - ESC_ZONE - EXPAND_GAP
+    );
+    assert_eq!(geo.expand.center().y, geo.close.center().y);
+    // The P0.1 actions reservation clears the button (v3 chrome never collides).
+    let slots = crate::widgets::detail_shell::header_slots(geo.panel, 236.0);
+    assert!(slots.actions.max.x <= geo.expand.min.x - CLOSE_GAP);
+}
+
+/// F1: the persisted expand state is per-shell id and flips on toggle.
+#[test]
+fn expand_state_persists_per_shell_id() {
+    let ctx = egui::Context::default();
+    assert!(!expanded_state(&ctx, "a"), "fresh shells start standard");
+    assert!(toggle_expanded(&ctx, "a"));
+    assert!(expanded_state(&ctx, "a"));
+    assert!(!toggle_expanded(&ctx, "a"), "a second click restores");
+    assert!(!expanded_state(&ctx, "b"), "ids are independent");
+}
+
+/// F1: clicking the expand button toggles the persisted state (the click
+/// frame still paints the standard geometry; the next frame fills the
+/// display) and the button reports the pointing-hand cursor on hover.
+#[test]
+fn expand_button_click_toggles_and_expands_from_the_next_frame() {
+    use crate::widgets::testutil::cursor_icon_at;
+
+    let s = screen(1440.0, 900.0);
+    let size = Vec2::new(860.0, 620.0);
+    let std = shell_geometry(ResolvedMode::InlineModal, s, size, false);
+    let exp = shell_geometry(ResolvedMode::InlineModal, s, size, true);
+
+    // Hover frame: the button claims the pointing-hand cursor (Q5).
+    let hover = |ui: &mut egui::Ui| {
+        let spec = ShellSpec {
+            mode: DetailWindowMode::InlineModal,
+            title: "SYSTEM INFO",
+            meta: "",
+            panel_size: size,
+            id: "expand-probe",
+        };
+        show_detail_shell(ui, s, &spec, &mut |_ui, _rect| {});
+    };
+    assert_eq!(
+        cursor_icon_at(s, std.expand.center(), hover),
+        egui::CursorIcon::PointingHand,
+        "the expand button lost the pointing-hand cursor"
+    );
+
+    // Three frames: 0 registers the chrome rects, 1 delivers the click,
+    // 2 observes the toggled geometry (no click events after the toggle —
+    // a late click would flip the state back).
+    let mut rects = Vec::new();
+    let mut seen = Vec::new();
+    let ctx = egui::Context::default();
+    ctx.set_fonts(theme::font_definitions());
+    for pass in 0..3 {
+        let events = if pass == 1 {
+            let pos = std.expand.center();
+            vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::default(),
+                },
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::default(),
+                },
+            ]
+        } else {
+            vec![]
+        };
+        let input = egui::RawInput {
+            screen_rect: Some(s),
+            events: events.clone(),
+            ..Default::default()
+        };
+        let mut output = ctx.run_ui(input, |ui| {
+            let mut child = egui::Ui::new(
+                ui.ctx().clone(),
+                egui::Id::unique("expand_probe"),
+                egui::UiBuilder::new().max_rect(s),
+            );
+            let spec = ShellSpec {
+                mode: DetailWindowMode::InlineModal,
+                title: "SYSTEM INFO",
+                meta: "",
+                panel_size: size,
+                id: "expand-probe",
+            };
+            show_detail_shell(&mut child, s, &spec, &mut |_ui, rect| rects.push(rect));
+            seen.push(expanded_state(ui.ctx(), "expand-probe"));
+        });
+        output.textures_delta.clear();
+    }
+    assert_eq!(seen, [false, true, true], "the click toggles once");
+    assert_eq!(rects[0], std.content, "frame 0 paints the standard modal");
+    assert_eq!(
+        rects[1], std.content,
+        "the click frame still paints the standard modal"
+    );
+    assert_eq!(
+        rects[2], exp.content,
+        "the next frame fills the display area"
+    );
 }
 
 /// The native-window wrapper is a guarded no-op when the runtime cannot

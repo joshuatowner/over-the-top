@@ -126,6 +126,7 @@ pub(super) fn paint_global_net_with(
         title: ott_ui::widgets::global_network::TITLE,
         meta: "",
         panel_size: egui::Vec2::new(1280.0, 760.0),
+        id: "global_net",
     };
     let _ = ott_ui::widgets::detail_shell::show_detail_shell(
         ui,
@@ -154,6 +155,7 @@ pub(super) fn run_global_net_hover(harness: &mut Harness<'_, PreviewApp>) {
         ott_ui::widgets::detail_shell::ResolvedMode::InlineFull,
         screen,
         egui::Vec2::ZERO,
+        false,
     );
     // The `render_body` split over the shell content (the public chrome
     // constants — the same math the production painter runs).
@@ -189,6 +191,7 @@ pub(super) fn run_global_net_city_hover(harness: &mut Harness<'_, PreviewApp>) {
         ott_ui::widgets::detail_shell::ResolvedMode::InlineFull,
         screen,
         egui::Vec2::ZERO,
+        false,
     );
     use ott_ui::widgets::global_network::chrome;
     let body_top = geo.content.min.y + chrome::TOOLBAR_H + chrome::FILT_H + 6.0;
@@ -242,6 +245,7 @@ fn run_dense_map_hover(harness: &mut Harness<'_, PreviewApp>, city: &str) {
         ott_ui::widgets::detail_shell::ResolvedMode::InlineFull,
         screen,
         egui::Vec2::ZERO,
+        false,
     );
     use ott_ui::widgets::global_network::chrome;
     let body_top = geo.content.min.y + chrome::TOOLBAR_H + chrome::FILT_H + 6.0;
@@ -288,6 +292,7 @@ pub(super) fn run_dense_3d_hover(harness: &mut Harness<'_, PreviewApp>) {
         ott_ui::widgets::detail_shell::ResolvedMode::InlineFull,
         screen,
         egui::Vec2::ZERO,
+        false,
     );
     use ott_ui::widgets::global_network::chrome;
     let body_top = geo.content.min.y + chrome::TOOLBAR_H + chrome::FILT_H + 6.0;
@@ -324,6 +329,7 @@ pub(super) fn run_global_net_3d_hover(harness: &mut Harness<'_, PreviewApp>) {
         ott_ui::widgets::detail_shell::ResolvedMode::InlineFull,
         screen,
         egui::Vec2::ZERO,
+        false,
     );
     // The `render_body` split over the shell content (the public chrome
     // constants — the same math the production painter runs).

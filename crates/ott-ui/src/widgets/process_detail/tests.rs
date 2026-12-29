@@ -11,7 +11,7 @@ fn screen() -> Rect {
 /// head [+69,+104), and the banner slot above the buttons.
 #[test]
 fn geometry_centers_panel_and_stacks_v1_bands() {
-    let geo = modal_geometry(screen(), false);
+    let geo = modal_geometry(screen(), false, false);
     assert_eq!(
         (geo.panel.min, geo.panel.max),
         (Pos2::new(360.0, 190.0), Pos2::new(1080.0, 710.0))
@@ -32,7 +32,7 @@ fn geometry_centers_panel_and_stacks_v1_bands() {
 /// the header text band.
 #[test]
 fn geometry_places_buttons_and_close() {
-    let geo = modal_geometry(screen(), false);
+    let geo = modal_geometry(screen(), false, false);
     let content_w = geo.table_body.width();
     let btn_w = (content_w - GAP) / 2.0;
     assert_eq!(geo.buttons[0].width(), btn_w);
@@ -49,8 +49,8 @@ fn geometry_places_buttons_and_close() {
 /// the banner sits directly above the buttons in both cases.
 #[test]
 fn banner_shown_shrinks_table_body_by_its_band() {
-    let off = modal_geometry(screen(), false);
-    let on = modal_geometry(screen(), true);
+    let off = modal_geometry(screen(), false, false);
+    let on = modal_geometry(screen(), true, false);
     assert_eq!(on.panel, off.panel);
     assert_eq!(on.buttons, off.buttons);
     assert_eq!(
@@ -67,20 +67,20 @@ fn banner_shown_shrinks_table_body_by_its_band() {
 #[test]
 fn panel_clamps_to_small_screens() {
     let small = Rect::from_min_size(Pos2::ZERO, Vec2::new(500.0, 400.0));
-    let geo = modal_geometry(small, false);
+    let geo = modal_geometry(small, false, false);
     assert_eq!(geo.panel.width(), 500.0 - 2.0 * SCREEN_MARGIN);
     assert_eq!(geo.panel.height(), 400.0 - 2.0 * SCREEN_MARGIN);
     assert_eq!(geo.panel.center(), small.center());
     // Degenerate sizes must not invert the body rect.
     let tiny = Rect::from_min_size(Pos2::ZERO, Vec2::new(120.0, 120.0));
-    let geo = modal_geometry(tiny, true);
+    let geo = modal_geometry(tiny, true, false);
     assert!(geo.table_body.height() >= 0.0);
 }
 
 /// PID rows tile the table body top-down at the 35px pitch (scroll offset 0).
 #[test]
 fn pid_rows_tile_the_table_body() {
-    let geo = modal_geometry(screen(), false);
+    let geo = modal_geometry(screen(), false, false);
     let r0 = pid_row_rect(&geo, 0);
     let r1 = pid_row_rect(&geo, 1);
     assert_eq!(r0.min, geo.table_body.min);
@@ -152,7 +152,7 @@ fn clickable_modal_chrome_reports_pointing_hand() {
             mem: 512 * 1024 * 1024,
         }],
     };
-    let geo = modal_geometry(screen(), false);
+    let geo = modal_geometry(screen(), false, false);
     // Fresh modal state per frame: nothing is clicked here, only hovered.
     let render = |ui: &mut egui::Ui| {
         let mut state = ProcessDetailState::open("chrome");
@@ -180,4 +180,79 @@ fn clickable_modal_chrome_reports_pointing_hand() {
         egui::CursorIcon::Default,
         "the click-absorbing backdrop must not claim the hand cursor"
     );
+}
+
+/// F1: the expanded modal ignores the v1 size cap and fills the display
+/// area with the tiny outer margin (centered); the standard modal keeps
+/// the 720×520 cap. The expand hit area is the framed square directly
+/// left of the ✕ on the header line, in both states.
+#[test]
+fn expanded_geometry_fills_display_and_keeps_the_expand_button() {
+    let s = screen();
+    let std = modal_geometry(s, false, false);
+    let exp = modal_geometry(s, false, true);
+    assert_eq!(std.panel.width(), PANEL_W);
+    assert_eq!(std.panel.height(), PANEL_H);
+    assert_eq!(
+        exp.panel.width(),
+        s.width() - 2.0 * detail_shell::EXPANDED_MARGIN
+    );
+    assert_eq!(
+        exp.panel.height(),
+        s.height() - 2.0 * detail_shell::EXPANDED_MARGIN
+    );
+    assert_eq!(exp.panel.center(), s.center());
+    assert!(exp.panel.width() > std.panel.width());
+    for geo in [&std, &exp] {
+        assert_eq!(geo.expand.width(), detail_shell::EXPAND);
+        assert_eq!(geo.expand.height(), detail_shell::EXPAND);
+        assert_eq!(geo.expand.max.x, geo.close.min.x - CLOSE_GAP);
+        assert_eq!(geo.expand.center().y, geo.close.center().y);
+    }
+}
+
+/// F1: the expand button reports the pointing-hand cursor on hover and a
+/// click flips `state.expanded` (expand → restore on the second click,
+/// resolved against each state's own button rect).
+#[test]
+fn expand_button_click_toggles_the_state() {
+    use crate::widgets::testutil::{click_at, cursor_icon_at};
+
+    let group = ProcessGroup {
+        name: "chrome".to_owned(),
+        cpu: 28.5,
+        mem: 1031 * 1024 * 1024,
+        processes: vec![],
+    };
+    let std_geo = modal_geometry(screen(), false, false);
+    let exp_geo = modal_geometry(screen(), false, true);
+    let mut state = ProcessDetailState::open("chrome");
+
+    assert_eq!(
+        cursor_icon_at(
+            screen(),
+            std_geo.expand.center(),
+            &mut |ui: &mut egui::Ui| {
+                paint(ui, screen(), &mut state, &group);
+            }
+        ),
+        egui::CursorIcon::PointingHand,
+        "the expand button lost the pointing-hand cursor"
+    );
+    click_at(
+        screen(),
+        std_geo.expand.center(),
+        &mut |ui: &mut egui::Ui| {
+            paint(ui, screen(), &mut state, &group);
+        },
+    );
+    assert!(state.expanded, "the expand click flips the state");
+    click_at(
+        screen(),
+        exp_geo.expand.center(),
+        &mut |ui: &mut egui::Ui| {
+            paint(ui, screen(), &mut state, &group);
+        },
+    );
+    assert!(!state.expanded, "a second click restores");
 }

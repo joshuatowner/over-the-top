@@ -136,6 +136,7 @@ impl OverTheTopApp {
             title: widgets::file_usage::TITLE,
             meta: "",
             panel_size: egui::Vec2::new(1120.0, 720.0),
+            id: "file_usage",
         };
         let close = widgets::detail_shell::show_detail_shell(ui, screen, &spec, &mut |ui, rect| {
             widgets::file_usage::render(ui, rect, &mut overlay.state, &opener)

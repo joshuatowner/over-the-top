@@ -57,6 +57,7 @@ pub(super) fn paint_file_usage(
         title: ott_ui::widgets::file_usage::TITLE,
         meta: "",
         panel_size: egui::Vec2::new(1120.0, 720.0),
+        id: "file_usage",
     };
     let opener = ott_ui::widgets::file_usage::NoopReveal;
     let _ = ott_ui::widgets::detail_shell::show_detail_shell(

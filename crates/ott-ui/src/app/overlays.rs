@@ -182,6 +182,7 @@ impl OverTheTopApp {
             // and the ledger body scrolls beneath the pinned footer whenever
             // that clamp starves it. The full-viewport mode ignores it.
             panel_size: egui::Vec2::new(960.0, widgets::sysinfo::needed_panel_height(&snapshot)),
+            id: "sysinfo",
         };
         let snap = snapshot;
         let close = widgets::detail_shell::show_detail_shell(ui, screen, &spec, &mut |ui, rect| {
@@ -230,6 +231,7 @@ impl OverTheTopApp {
             // QW8b/M2: content-fitted panel (shared const keeps the snapshot
             // test's click coordinates in lockstep with the paint).
             panel_size: egui::Vec2::from(widgets::settings::MODAL_PANEL),
+            id: "settings",
         };
         // AL5: the rule editor needs the live rule views (an owned snapshot
         // — the engine borrow ends here) and reports its actions back
@@ -343,6 +345,7 @@ impl OverTheTopApp {
             title: &title,
             meta: "",
             panel_size: egui::Vec2::new(1120.0, 720.0),
+            id: "disk",
         };
         // FU6: the sheet's `ANALYZE USAGE` trigger hands back the clicked
         // mount point (E14 T1); the closure captures it for the dispatch
@@ -390,6 +393,7 @@ impl OverTheTopApp {
             title: widgets::global_network::TITLE,
             meta: "",
             panel_size: egui::Vec2::new(1280.0, 760.0),
+            id: "global_net",
         };
         // PA10: the install view drives the GEO-OFFLINE empty state; the
         // clicked action starts the downloader (the app owns the thread).

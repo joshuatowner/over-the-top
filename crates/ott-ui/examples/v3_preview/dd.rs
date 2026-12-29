@@ -65,6 +65,7 @@ fn paint_disk_detail_sheet(
         title: &title,
         meta: "",
         panel_size: egui::Vec2::new(1120.0, 720.0),
+        id: "disk",
     };
     let _ = ott_ui::widgets::detail_shell::show_detail_shell(
         ui,

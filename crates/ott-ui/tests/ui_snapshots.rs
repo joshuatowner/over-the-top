@@ -1385,8 +1385,8 @@ fn detail_targets() -> DetailTargets {
     );
 
     let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1440.0, 900.0));
-    let geo = ott_ui::widgets::process_detail::modal_geometry(screen, false);
-    let geo_on = ott_ui::widgets::process_detail::modal_geometry(screen, true);
+    let geo = ott_ui::widgets::process_detail::modal_geometry(screen, false, false);
+    let geo_on = ott_ui::widgets::process_detail::modal_geometry(screen, true, false);
     DetailTargets {
         chrome_row,
         pid_row: ott_ui::widgets::process_detail::pid_row_rect(&geo, 1),
@@ -1705,6 +1705,93 @@ fn sysinfo_modal_open_close_and_export() {
     );
 }
 
+/// F1: the universal expand button end-to-end — the System Info modal's
+/// framed header button expands the panel to fill the display (the panel
+/// BG reaches into the ring the standard modal left dimmed, while the tiny
+/// outer margin stays dimmed) and the glyph switches to Restore; a second
+/// click restores the standard centered modal.
+#[test]
+fn sysinfo_modal_expand_fills_display_and_restores() {
+    let _gpu = gpu_lock();
+    let mut harness = Harness::builder()
+        .wgpu()
+        .with_size(egui::Vec2::new(1440.0, 900.0))
+        .with_pixels_per_point(1.0)
+        .build_eframe(|cc| OverTheTopApp::with_direct_provider(cc, provider()));
+    while harness.state().cpu_history_len() < PRESEED_SAMPLES {
+        harness.step();
+    }
+    key_tap(&mut harness, egui::Key::I);
+    harness.step();
+
+    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::Vec2::new(1440.0, 900.0));
+    let snap = ott_core::MockTelemetryProvider::new().system_info();
+    let geometry = |expanded: bool| {
+        ott_ui::widgets::detail_shell::shell_geometry(
+            ott_ui::widgets::detail_shell::ResolvedMode::InlineModal,
+            screen,
+            egui::Vec2::new(960.0, ott_ui::widgets::sysinfo::needed_panel_height(&snap)),
+            expanded,
+        )
+    };
+    let std_geo = geometry(false);
+    let exp_geo = geometry(true);
+    let near = |p: &image::Rgb<u8>, target: [u8; 3], tol: u8| {
+        (0..3).all(|c| p.0[c].abs_diff(target[c]) <= tol)
+    };
+    let dimmed = |p: image::Rgb<u8>| p.0.iter().sum::<u8>() < 3 * 0x24;
+    let probe = |h: &mut Harness<OverTheTopApp>, x: u32, y: u32| -> image::Rgb<u8> {
+        let img: image::RgbImage = h.render().expect("wgpu render").convert();
+        *img.get_pixel(x, y)
+    };
+
+    // Standard modal: the ring outside the panel is dimmed backdrop, and the
+    // header carries the maximize glyph's `Expand` label.
+    assert!(
+        dimmed(probe(&mut harness, 5, 450)),
+        "the standard modal must leave a dimmed margin"
+    );
+    assert!(texts_of(&harness).iter().any(|s| s == "Expand"));
+
+    // Expand: the click frame toggles, the next frame fills the display —
+    // the side band (1410..1430) the standard modal left dimmed is now panel
+    // BG, the 10px outer margin stays dimmed, and the glyph reads `Restore`.
+    click_at(&mut harness, std_geo.expand.center());
+    harness.step();
+    harness.step();
+    let found = texts_of(&harness);
+    assert!(
+        found.iter().any(|s| s == "Restore") && !found.iter().any(|s| s == "Expand"),
+        "the glyph must switch to Restore: {found:?}"
+    );
+    assert_eq!(
+        exp_geo.panel.min.x, 10.0,
+        "the expanded panel keeps the tiny outer margin"
+    );
+    assert!(
+        near(&probe(&mut harness, 1420, 450), [0x24, 0x24, 0x24], 6),
+        "the expanded panel BG must reach the side band"
+    );
+    assert!(
+        dimmed(probe(&mut harness, 5, 450)),
+        "the margin stays dimmed"
+    );
+
+    // Restore: a second click on the (moved) button shrinks back to the
+    // standard centered modal.
+    click_at(&mut harness, exp_geo.expand.center());
+    harness.step();
+    harness.step();
+    assert!(
+        texts_of(&harness).iter().any(|s| s == "Expand"),
+        "the glyph must switch back to Expand"
+    );
+    assert!(
+        dimmed(probe(&mut harness, 1420, 450)),
+        "the side band must dim again once restored"
+    );
+}
+
 /// B6/W3: on a short viewport the forced InlineModal caps at `screen − 100`
 /// (the fitted panel does not fit 480px) and the unified scroll body moves
 /// beneath the pinned footer: wheel-scrolling moves the content (the hero
@@ -1738,6 +1825,7 @@ fn sysinfo_modal_short_screen_caps_panel_and_scrolls_ledger() {
         ott_ui::widgets::detail_shell::ResolvedMode::InlineModal,
         screen,
         egui::Vec2::new(960.0, ott_ui::widgets::sysinfo::needed_panel_height(&snap)),
+        false,
     );
     assert_eq!(
         geo.panel.height(),
@@ -1928,6 +2016,7 @@ fn settings_modal_validate_reset_close_and_export() {
             ott_ui::widgets::settings::MODAL_PANEL.0,
             ott_ui::widgets::settings::MODAL_PANEL.1,
         ),
+        false,
     );
     let fields = ott_ui::widgets::settings::layout(shell.content);
     click_at(&mut harness, fields.poll.minus.center());

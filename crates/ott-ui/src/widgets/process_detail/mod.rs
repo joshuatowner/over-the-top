@@ -6,22 +6,25 @@
 
 use eframe::egui::accesskit;
 use eframe::egui::{self, Align2, Color32, Pos2, Rect, Sense, Stroke, StrokeKind, Vec2};
-use ott_core::{ProcessGroup, ProcessInstance};
+use ott_core::ProcessGroup;
 
 use crate::{format, theme};
 
-use super::processes;
+use super::{detail_shell, processes};
+
+mod table;
+use table::{paint_table_body, paint_table_head};
 
 /// Feedback banner raised by the no-op kill handler (T35).
 pub const KILL_DISABLED_BANNER: &str = "KILL DISABLED — NO SIGNALS ARE SENT";
 
 /// v1 `.process-detail-container` font size — Q3 scale value step, so the
 /// modal's rows match the ledger rows they detail (was a private 14px).
-const FONT_SIZE: f32 = theme::VALUE_SIZE;
+pub(super) const FONT_SIZE: f32 = theme::VALUE_SIZE;
 /// 15px Exo line box (the Q3 scale value step).
-const TEXT_H: f32 = 18.0;
+pub(super) const TEXT_H: f32 = 18.0;
 /// v1 row pitch (`.process-pids-table` td: 8+18+8 pad + 1px rule).
-const ROW_H: f32 = processes::ROW_HEIGHT;
+pub(super) const ROW_H: f32 = processes::ROW_HEIGHT;
 /// v1 container padding (`20px 20px 0`).
 const PAD: f32 = 20.0;
 /// v1 `.process-detail-header` extra side inset and bottom padding.
@@ -44,12 +47,12 @@ const PANEL_W: f32 = 720.0;
 const PANEL_H: f32 = 520.0;
 const SCREEN_MARGIN: f32 = 50.0;
 /// v1 `th`/`td` horizontal padding.
-const CELL_PAD: f32 = 8.0;
+pub(super) const CELL_PAD: f32 = 8.0;
 /// Column width fractions PID/NAME/CMD/CPU/MEM (v1 splits 15/15/20/50).
-const COLUMNS: [f32; 5] = [0.12, 0.14, 0.46, 0.14, 0.14];
-const COLUMN_LABELS: [&str; 5] = ["PID", "NAME", "CMD", "CPU", "MEM"];
+pub(super) const COLUMNS: [f32; 5] = [0.12, 0.14, 0.46, 0.14, 0.14];
+pub(super) const COLUMN_LABELS: [&str; 5] = ["PID", "NAME", "CMD", "CPU", "MEM"];
 /// Table-header underline `#AAA` (v1 `th` border-bottom).
-const HEAD_RULE: Color32 = Color32::from_gray(170);
+pub(super) const HEAD_RULE: Color32 = Color32::from_gray(170);
 
 /// T35: modal state — which group is open, the selected PID, kill feedback.
 #[derive(Debug, Clone, PartialEq)]
@@ -60,6 +63,10 @@ pub struct ProcessDetailState {
     pub selected_pid: Option<u32>,
     /// Feedback banner after a no-op Stop/Force-Stop click.
     pub banner: Option<&'static str>,
+    /// F1: expand/restore toggle — `true` fills the display area (the
+    /// header button flips it; owned here so the app's overlay slot keeps
+    /// it across frames like the rest of the modal state).
+    pub expanded: bool,
 }
 
 impl ProcessDetailState {
@@ -69,6 +76,7 @@ impl ProcessDetailState {
             group_name: group_name.to_owned(),
             selected_pid: None,
             banner: None,
+            expanded: false,
         }
     }
 
@@ -105,13 +113,28 @@ pub struct ModalGeometry {
     pub buttons: [Rect; 2],
     /// Close (✕) hit area at the panel's top-right.
     pub close: Rect,
+    /// F1: expand/restore hit area — the framed button left of the ✕ in the
+    /// header band (this modal has no `ESC` hint, so the button sits
+    /// directly left of the ✕).
+    pub expand: Rect,
 }
 
 /// Derives [`ModalGeometry`] from the screen rect: a centered, size-capped
-/// panel with the v1 header/table/banner/button stack inside.
-pub fn modal_geometry(screen: Rect, banner_shown: bool) -> ModalGeometry {
-    let w = (screen.width() - 2.0 * SCREEN_MARGIN).min(PANEL_W);
-    let h = (screen.height() - 2.0 * SCREEN_MARGIN).min(PANEL_H);
+/// panel with the v1 header/table/banner/button stack inside. With
+/// `expanded` (F1) the panel ignores the size cap and fills the display
+/// area with the tiny [`detail_shell::EXPANDED_MARGIN`] outer margin.
+pub fn modal_geometry(screen: Rect, banner_shown: bool, expanded: bool) -> ModalGeometry {
+    let (w, h) = if expanded {
+        (
+            (screen.width() - 2.0 * detail_shell::EXPANDED_MARGIN).max(0.0),
+            (screen.height() - 2.0 * detail_shell::EXPANDED_MARGIN).max(0.0),
+        )
+    } else {
+        (
+            (screen.width() - 2.0 * SCREEN_MARGIN).min(PANEL_W),
+            (screen.height() - 2.0 * SCREEN_MARGIN).min(PANEL_H),
+        )
+    };
     let panel = Rect::from_min_size(
         screen.center() - Vec2::new(w / 2.0, h / 2.0),
         Vec2::new(w, h),
@@ -151,6 +174,15 @@ pub fn modal_geometry(screen: Rect, banner_shown: bool) -> ModalGeometry {
         Pos2::new(panel.max.x - PAD - CLOSE, panel.min.y + PAD - 3.0),
         Vec2::new(CLOSE, CLOSE),
     );
+    // F1: the expand/restore button sits directly left of the ✕ (this
+    // modal carries no `ESC` hint), centered on the header line.
+    let expand = Rect::from_min_size(
+        Pos2::new(
+            panel.max.x - PAD - CLOSE - CLOSE_GAP - detail_shell::EXPAND,
+            panel.min.y + PAD + TEXT_H / 2.0 - detail_shell::EXPAND / 2.0,
+        ),
+        Vec2::splat(detail_shell::EXPAND),
+    );
 
     ModalGeometry {
         panel,
@@ -160,6 +192,7 @@ pub fn modal_geometry(screen: Rect, banner_shown: bool) -> ModalGeometry {
         banner,
         buttons,
         close,
+        expand,
     }
 }
 
@@ -194,7 +227,7 @@ fn stop_label(force: bool, selected: Option<u32>) -> String {
 
 /// Registers painter-only text as an `accesskit::Role::Label` node so it
 /// reaches the semantic tree (egui painter text never does on its own — T4).
-fn label_node(ctx: &egui::Context, text: &str) {
+pub(super) fn label_node(ctx: &egui::Context, text: &str) {
     ctx.accesskit_node_builder(egui::Id::unique(("process_detail_label", text)), |node| {
         node.set_role(accesskit::Role::Label);
         node.set_label(text);
@@ -212,7 +245,7 @@ pub fn paint(
     if ui.ctx().input(|i| i.key_pressed(egui::Key::Escape)) {
         return true;
     }
-    let geo = modal_geometry(screen, state.banner.is_some());
+    let geo = modal_geometry(screen, state.banner.is_some(), state.expanded);
 
     // Backdrop: dims the dashboard and absorbs clicks meant for widgets
     // behind the modal (created after them, so hit-tests resolve to it).
@@ -236,9 +269,34 @@ pub fn paint(
     if paint_close(ui, &geo) {
         return true;
     }
+    paint_expand_button(ui, &geo, &mut state.expanded);
     paint_buttons(ui, &geo, state, group);
     paint_table_body(ui, &geo, state, group);
     false
+}
+
+/// F1: the expand/restore button (shared [`detail_shell`] icon grammar) —
+/// clicking flips `expanded`; the next frame's geometry fills the display.
+fn paint_expand_button(ui: &mut egui::Ui, geo: &ModalGeometry, expanded: &mut bool) {
+    // Q5: clickable chrome — pointing-hand cursor on hover.
+    let resp = ui
+        .allocate_rect(geo.expand, Sense::click())
+        .on_hover_cursor(egui::CursorIcon::PointingHand);
+    let painter = ui.painter();
+    if resp.hovered() {
+        painter.rect_filled(geo.expand, 0.0, processes::over(theme::BG, 0.1));
+    }
+    painter.rect_stroke(
+        geo.expand,
+        theme::RADIUS_SHARP,
+        Stroke::new(1.0, theme::GUIDE_PRIMARY),
+        StrokeKind::Middle,
+    );
+    detail_shell::paint_expand_icon(painter, geo.expand, *expanded);
+    label_node(ui.ctx(), if *expanded { "Restore" } else { "Expand" });
+    if resp.clicked() {
+        *expanded = !*expanded;
+    }
 }
 
 /// v1 `.process-detail-header`: bold title left, `CPU x% | MEM x` usage run
@@ -259,7 +317,7 @@ fn paint_header(
         theme::PRIMARY,
     );
 
-    let right = geo.close.min.x - CLOSE_GAP;
+    let right = geo.expand.min.x - CLOSE_GAP;
     let mem = format::format_binary_bytes(group.mem);
     let mem_w = paint_usage_item(painter, ctx, Pos2::new(right, cy), "MEM", &mem);
     let div_x = right - mem_w - GAP;
@@ -306,26 +364,6 @@ fn paint_usage_item(
         theme::PRIMARY,
     );
     wl + 4.0 + wv
-}
-
-/// v1 table header: bold column labels over a `#AAA` rule.
-fn paint_table_head(painter: &egui::Painter, ctx: &egui::Context, geo: &ModalGeometry) {
-    let cy = geo.table_head.min.y + ROW_H / 2.0 - 0.5;
-    for (i, label) in COLUMN_LABELS.iter().enumerate() {
-        label_node(ctx, label);
-        painter.text(
-            Pos2::new(column_left(geo, i) + CELL_PAD, cy),
-            Align2::LEFT_CENTER,
-            label,
-            theme::exo_bold(FONT_SIZE),
-            theme::PRIMARY,
-        );
-    }
-    painter.hline(
-        (geo.table_head.min.x)..=(geo.table_head.max.x),
-        geo.table_head.max.y - 0.5,
-        Stroke::new(1.0, HEAD_RULE),
-    );
 }
 
 /// Feedback banner (v1 has none — the POC no-op kill needs visible proof).
@@ -396,104 +434,6 @@ fn paint_close(ui: &mut egui::Ui, geo: &ModalGeometry) -> bool {
     painter.line_segment([c + Vec2::new(d, -d), c + Vec2::new(-d, d)], stroke);
     label_node(ui.ctx(), "Close");
     resp.clicked()
-}
-
-/// Scrollable PID table (v1 OverlayScrollbars body): row clicks toggle the
-/// selection; the selected row gets v1 `.selected-row` white-alpha fill.
-fn paint_table_body(
-    ui: &mut egui::Ui,
-    geo: &ModalGeometry,
-    state: &mut ProcessDetailState,
-    group: &ProcessGroup,
-) {
-    let mut body = egui::Ui::new(
-        ui.ctx().clone(),
-        egui::Id::unique("process_detail_table"),
-        egui::UiBuilder::new().max_rect(geo.table_body),
-    );
-    let prev_spacing = body.spacing().item_spacing;
-    body.spacing_mut().item_spacing = Vec2::ZERO;
-    egui::ScrollArea::vertical()
-        .id_salt("process_detail_pids")
-        .content_margin(egui::Margin::ZERO)
-        .show(&mut body, |ui| paint_pid_rows(ui, geo, state, group));
-    body.spacing_mut().item_spacing = prev_spacing;
-}
-
-/// One row per PID instance, in absolute screen coordinates anchored at the
-/// scroll content origin (same contract as the process list, T25).
-fn paint_pid_rows(
-    ui: &mut egui::Ui,
-    geo: &ModalGeometry,
-    state: &mut ProcessDetailState,
-    group: &ProcessGroup,
-) {
-    let origin = ui.max_rect().min;
-    let width = geo.table_body.width();
-    for (i, inst) in group.processes.iter().enumerate() {
-        let row = Rect::from_min_size(
-            origin + Vec2::new(0.0, i as f32 * ROW_H),
-            Vec2::new(width, ROW_H),
-        );
-        // The row click mutates `state` after the header/buttons already
-        // painted this frame — selection and banner take effect next frame.
-        // Q5: PID rows are clickable — pointing-hand cursor on hover.
-        let resp = ui
-            .allocate_rect(row, Sense::click())
-            .on_hover_cursor(egui::CursorIcon::PointingHand);
-        if resp.clicked() {
-            state.toggle_selection(inst.pid);
-        }
-        let painter = ui.painter();
-        if state.selected_pid == Some(inst.pid) {
-            painter.rect_filled(row, 0.0, processes::over(theme::BG, 0.1));
-        }
-        painter.hline(
-            (origin.x)..=(origin.x + width),
-            row.max.y - 0.5,
-            Stroke::new(1.0, theme::GUIDE_SECONDARY),
-        );
-        paint_pid_row_cells(painter, ui.ctx(), geo, &row, inst);
-    }
-    if !group.processes.is_empty() {
-        // Reserve the full content height so the scroll range covers all rows.
-        let h = group.processes.len() as f32 * ROW_H;
-        ui.allocate_rect(
-            Rect::from_min_size(origin, Vec2::new(width, h)),
-            Sense::hover(),
-        );
-    }
-}
-
-/// The five value cells of one PID row (v1 td: 8px pad, left-aligned,
-/// ellipsized command).
-fn paint_pid_row_cells(
-    painter: &egui::Painter,
-    ctx: &egui::Context,
-    geo: &ModalGeometry,
-    row: &Rect,
-    inst: &ProcessInstance,
-) {
-    let font = theme::exo(FONT_SIZE);
-    let cy = row.min.y + CELL_PAD + TEXT_H / 2.0;
-    let cmd_w = COLUMNS[2] * geo.table_body.width() - 2.0 * CELL_PAD;
-    let values = [
-        inst.pid.to_string(),
-        inst.name.clone(),
-        processes::truncate(ctx, &font, &inst.command, cmd_w),
-        format!("{:.2}%", inst.cpu),
-        format::format_binary_bytes(inst.mem),
-    ];
-    label_node(ctx, &values[2]);
-    for (i, value) in values.iter().enumerate() {
-        painter.text(
-            Pos2::new(column_left(geo, i) + CELL_PAD, cy),
-            Align2::LEFT_CENTER,
-            value,
-            font.clone(),
-            theme::PRIMARY,
-        );
-    }
 }
 
 #[cfg(test)]

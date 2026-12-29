@@ -32,6 +32,7 @@ fn content() -> egui::Rect {
             crate::widgets::settings::MODAL_PANEL.0,
             crate::widgets::settings::MODAL_PANEL.1,
         ),
+        false,
     )
     .content
 }

@@ -2,11 +2,13 @@
 //! `steered_3` "Atmospheric Minimal" rail folded around the alerts story
 //! (`refactor/research/v0132_polish/titlebar_alerts_mocks/opt1_*`).
 //!
-//! One 30px chrome band replaces the old separate alerts bar: the
-//! `OVER·THE·TOP` wordmark left, the quiet right rail carrying the host /
-//! session strip, the state-colored alerts chip and the `i` / gear / `×`
-//! cluster (SysInfo / Settings / hide). The alerts story lives in the chip +
-//! the floating dropdown drawer ([`crate::widgets::alerts_drawer`]) — the
+//! One 30px chrome band replaces the old separate alerts bar: the computer's
+//! hostname left (the clickable title — it opens the SysInfo detail view;
+//! the `OVER·THE·TOP` brand wordmark is the fallback when the host identity
+//! carries no hostname), the quiet right rail carrying the host / session
+//! strip, the state-colored alerts chip and the `i` / gear / `×` cluster
+//! (SysInfo / Settings / hide). The alerts story lives in the chip + the
+//! floating dropdown drawer ([`crate::widgets::alerts_drawer`]) — the
 //! ticker-pill band is gone, its details one click away.
 //!
 //! The chip grammar (opt1): a 24×18 sharp count box whose frame steps with
@@ -38,6 +40,23 @@ pub use paint::{paint_reopen_chip, paint_title_bar};
 /// the reservation are the same number by construction, so the chrome can
 /// never overlap the panels).
 pub const BAR_HEIGHT: f32 = layout::TOP_BAR_HEIGHT;
+
+/// The brand fallback title: the left title-bar text when the host identity
+/// carries no (non-empty) hostname — the honest degradation, never a blank
+/// title.
+pub const BRAND_FALLBACK: &str = "OVER·THE·TOP";
+
+/// The title-bar title text for `hostname`: the hostname (trimmed) when
+/// present, else [`BRAND_FALLBACK`] — the single resolution seam shared by
+/// the layout, the painter and the tests.
+pub fn title_text(hostname: &str) -> &str {
+    let trimmed = hostname.trim();
+    if trimmed.is_empty() {
+        BRAND_FALLBACK
+    } else {
+        trimmed
+    }
+}
 
 /// Chip height (the refined grammar: 18px, centred in the band).
 const CHIP_H: f32 = 18.0;
@@ -105,8 +124,8 @@ impl ChipState {
 }
 
 /// One frame of title-bar data: the visible alert count + the crit flag +
-/// the pre-formatted session strip (the app owns the text grammar; the
-/// widget lays out and paints).
+/// the pre-formatted session strip + the host hostname (the app owns the
+/// text grammar; the widget lays out and paints).
 #[derive(Debug, Clone, Default)]
 pub struct HeaderFrame<'a> {
     /// The visible (non-snoozed) firing-alert count.
@@ -115,12 +134,26 @@ pub struct HeaderFrame<'a> {
     pub crit: bool,
     /// The session strip (`HH:MM UTC · LINK n% · SESSION h:mm`).
     pub session: &'a str,
+    /// The computer's hostname — the clickable left title; empty falls back
+    /// to [`BRAND_FALLBACK`] via [`HeaderFrame::title`].
+    pub hostname: &'a str,
+}
+
+impl HeaderFrame<'_> {
+    /// The clickable title text: the hostname when present, else the
+    /// [`BRAND_FALLBACK`] wordmark (the empty-identity degradation).
+    pub fn title(&self) -> &str {
+        title_text(self.hostname)
+    }
 }
 
 /// A title-bar hit — the app dispatches these (the shells, the drawer, the
 /// chrome toggle).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HeaderHit {
+    /// The hostname title — open/toggle the System Info shell (the same
+    /// seam as the `i` chip and the `i` key binding).
+    Hostname,
     /// The `i` chip — open the System Info shell.
     Info,
     /// The gear chip — open the Settings shell.
@@ -140,8 +173,9 @@ pub enum HeaderHit {
 /// the painter and the zero-overlap tests share one geometry.
 #[derive(Debug, Clone)]
 pub struct TitleBarRects {
-    /// The wordmark's box (left-anchored, vertically centred).
-    pub wordmark: Rect,
+    /// The hostname title's box (left-anchored, vertically centred — the
+    /// SysInfo-shell click trigger).
+    pub title: Rect,
     /// The session strip's box — `None` when the canvas is too tight for it.
     pub session: Option<Rect>,
     /// The `ALERTS` tag's box.
@@ -154,6 +188,20 @@ pub struct TitleBarRects {
     pub chip: Rect,
     /// The `i` / gear / `×` cluster (left → right).
     pub cluster: [Rect; 3],
+}
+
+/// Pure hostname-title layout: the clickable left title's rect — left-
+/// anchored at the wordmark margin, vertically centred in the band, sized
+/// to the resolved title text ([`title_text`]). The shared geometry for the
+/// painter, the tests and the snapshot harness's click anchor (the same
+/// pure-layout pattern as [`count_chip_rect`]).
+pub fn title_rect(ctx: &egui::Context, screen: Rect, hostname: &str) -> Rect {
+    let cy = screen.min.y + BAR_HEIGHT / 2.0;
+    let w = processes::measure(ctx, wordmark_font(), title_text(hostname));
+    Rect::from_min_size(
+        Pos2::new(WORDMARK_X, cy - theme::LABEL_SIZE / 2.0),
+        Vec2::new(w, theme::LABEL_SIZE),
+    )
 }
 
 /// Pure right-cluster layout: the `i` / gear / `×` chip rects (left →
@@ -201,7 +249,7 @@ pub fn reopen_chip_rect(ctx: &egui::Context, screen: Rect, count: usize) -> Rect
     )
 }
 
-/// The wordmark's font (the mock's 12px mid-tone rail type).
+/// The hostname title's font (the mock's 12px mid-tone rail type).
 fn wordmark_font() -> egui::FontId {
     theme::exo(theme::LABEL_SIZE)
 }
@@ -223,8 +271,9 @@ fn crit_font() -> egui::FontId {
 
 /// Resolve the full title-bar layout for `frame` on `screen`: the right rail
 /// anchors right-to-left (cluster → chip → crit group → tag → session), the
-/// wordmark anchors left, and the session strip drops when the canvas cannot
-/// carry both (honest degradation — the chip + tag always fit: ~120px).
+/// hostname title anchors left, and the session strip drops when the canvas
+/// cannot carry both (honest degradation — the chip + tag always fit:
+/// ~120px).
 pub fn title_bar_layout(
     ctx: &egui::Context,
     screen: Rect,
@@ -260,10 +309,10 @@ pub fn title_bar_layout(
         Vec2::new(label_w, theme::TAG_SIZE),
     );
     let session_w = processes::measure(ctx, session_font(), frame.session);
-    let wordmark_w = processes::measure(ctx, wordmark_font(), "OVER·THE·TOP");
+    let title = title_rect(ctx, screen, frame.hostname);
     let session = {
         let left = label.min.x - SESSION_GAP - session_w;
-        if left >= WORDMARK_X + wordmark_w + MIN_CLEARANCE {
+        if left >= title.max.x + MIN_CLEARANCE {
             Some(Rect::from_min_size(
                 Pos2::new(left, cy - theme::MICRO_SIZE / 2.0),
                 Vec2::new(session_w, theme::MICRO_SIZE),
@@ -272,12 +321,8 @@ pub fn title_bar_layout(
             None
         }
     };
-    let wordmark = Rect::from_min_size(
-        Pos2::new(WORDMARK_X, cy - theme::LABEL_SIZE / 2.0),
-        Vec2::new(wordmark_w, theme::LABEL_SIZE),
-    );
     TitleBarRects {
-        wordmark,
+        title,
         session,
         label,
         crit_token,

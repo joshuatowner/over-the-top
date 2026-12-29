@@ -346,6 +346,14 @@ pub(crate) const TARGETS: &[TargetSpec] = &[
         run: al4::run_t9_drawer_2560,
         build: al4::build_title_bar_on,
     },
+    // The hostname-title target: the SysInfo shell opened through the real
+    // left-title click (the bar's hostname title's new interaction).
+    TargetSpec {
+        name: "titlebar_hostname_sysinfo_1440x900",
+        size: [1440.0, 900.0],
+        run: al4::run_titlebar_hostname_sysinfo,
+        build: al4::build_title_bar_on,
+    },
     TargetSpec {
         name: "final_1440x900",
         size: [1440.0, 900.0],

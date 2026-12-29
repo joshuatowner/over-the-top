@@ -47,6 +47,11 @@ pub(super) struct Overlays {
     /// S3: last one-shot [`ott_core::SystemInfoSnapshot`] sampled while the
     /// shell is open (never-block `try_lock` on the provider mutex).
     pub(super) sysinfo_snapshot: Option<ott_core::SystemInfoSnapshot>,
+    /// The title bar's hostname title: the host identity's hostname, sampled
+    /// once through the never-block `try_lock` (`None` = not sampled yet;
+    /// `Some("")` = the identity carries no hostname — the widget falls back
+    /// to the brand wordmark).
+    pub(super) host_hostname: Option<String>,
     /// S4: Settings detail shell open/closed (`,` toggles, `Esc`/✕ close).
     pub(super) settings_open: bool,
     /// S4: the editable Settings form (draft config, validation, save
@@ -78,6 +83,7 @@ impl Overlays {
             process_detail: None,
             sysinfo_open: false,
             sysinfo_snapshot: None,
+            host_hostname: None,
             settings_open: false,
             settings: widgets::settings::SettingsState::new(
                 ott_core::Config::default_config_path(),

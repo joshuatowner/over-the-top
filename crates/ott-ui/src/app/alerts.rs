@@ -226,6 +226,22 @@ impl OverTheTopApp {
         )
     }
 
+    /// The title bar's hostname title — the host identity's hostname
+    /// ([`SystemInfoSnapshot::hostname`](ott_core::SystemInfoSnapshot::hostname)),
+    /// sampled once through the never-block `try_lock` (the live poller may
+    /// hold the provider; the next frame retries until it lands). Empty
+    /// while the identity is unavailable or hostname-less — the widget falls
+    /// back to the brand wordmark, never a blank title.
+    pub(super) fn host_hostname(&mut self) -> String {
+        if self.overlays.host_hostname.is_none() {
+            if let Ok(mut provider) = self.provider.try_lock() {
+                self.overlays.host_hostname =
+                    Some(provider.system_info().hostname.unwrap_or_default());
+            }
+        }
+        self.overlays.host_hostname.clone().unwrap_or_default()
+    }
+
     /// T9: the snooze prune — expired suppressions drop, so a snoozed
     /// instance re-joins the chip count + the drawer's firing stack
     /// honestly once its window closes.
@@ -334,10 +350,11 @@ impl OverTheTopApp {
     }
 
     /// T9/AL4: the unified title bar surface — ON paints the right chip
-    /// rail (wordmark + session strip + the state-colored alerts chip +
-    /// the `i`/gear/`×` cluster); OFF paints the dim corner reopen chip.
-    /// `Alt+A` toggles from either state (best-effort persisted); the chip
-    /// clicks dispatch through [`header::HeaderHit`].
+    /// rail (the clickable hostname title + session strip + the
+    /// state-colored alerts chip + the `i`/gear/`×` cluster); OFF paints the
+    /// dim corner reopen chip. `Alt+A` toggles from either state
+    /// (best-effort persisted); the chip/title clicks dispatch through
+    /// [`header::HeaderHit`].
     pub(super) fn paint_title_bar(&mut self, ui: &mut egui::Ui) {
         if ui.input(|i| i.key_pressed(egui::Key::A) && i.modifiers.alt) {
             self.toggle_alerts_bar();
@@ -346,10 +363,12 @@ impl OverTheTopApp {
         self.prune_snoozed();
         let visible = self.visible_active_alerts();
         let hit = if self.config.alerts_bar_enabled {
+            let hostname = self.host_hostname();
             let frame = header::HeaderFrame {
                 count: visible.len(),
                 crit: visible.iter().any(|a| a.severity == Severity::Crit),
                 session: &self.session_strip(),
+                hostname: &hostname,
             };
             header::paint_title_bar(ui, &frame)
         } else {
@@ -362,10 +381,29 @@ impl OverTheTopApp {
 
     /// T9/AL4: the rail chip dispatch — `i`/gear open the two detail shells
     /// (mutually exclusive, slot-contract guarded like the key bindings);
+    /// the hostname title toggles the SysInfo shell through the same seam;
     /// `×`/reopen flip the gate (best-effort persisted); the alerts chip
-    /// toggles the dropdown drawer.
-    fn dispatch_header_hit(&mut self, hit: header::HeaderHit) {
+    /// toggles the dropdown drawer. `pub(super)`: test seam for the dispatch
+    /// contract (the header widget tests pin the hit side, `ui_snapshots`
+    /// the end-to-end shell).
+    pub(super) fn dispatch_header_hit(&mut self, hit: header::HeaderHit) {
         match hit {
+            header::HeaderHit::Hostname => {
+                // The hostname title opens/toggles the SysInfo shell — the
+                // same slot contract as the `i` chip / `i` binding (a T35
+                // modal, the FU6 shell or the GN6 pop-out owns the slot
+                // while open) and the same mutual exclusion with Settings.
+                if self.overlays.process_detail.is_some()
+                    || self.overlays.file_usage.is_some()
+                    || self.overlays.global_net_open
+                {
+                    return;
+                }
+                self.overlays.sysinfo_open = !self.overlays.sysinfo_open;
+                if self.overlays.sysinfo_open {
+                    self.overlays.settings_open = false;
+                }
+            }
             header::HeaderHit::Info | header::HeaderHit::Gear => {
                 // The T35 modal / FU6 shell / GN6 pop-out own the overlay
                 // slot while open (the same guard as the `i`/`,` bindings).
@@ -392,5 +430,56 @@ impl OverTheTopApp {
                 self.alerts_drawer_open = !self.alerts_drawer_open;
             }
         }
+    }
+}
+
+/// The hostname-title dispatch contract: the hit the header widget emits
+/// routes to the SysInfo shell seam (open/toggle with the same slot guards
+/// as the `i` chip), and the host identity's hostname feeds the title.
+/// Inline here (not `alerts_tests.rs`) because that file sits at the
+/// 500-line gate.
+#[cfg(test)]
+mod dispatch_tests {
+    use crate::app::alerts_tests::app_with;
+    use crate::widgets::header::HeaderHit;
+
+    /// The title hit toggles the SysInfo shell — and opening it closes the
+    /// mutually exclusive Settings shell (the `i`-binding contract).
+    #[test]
+    fn hostname_hit_toggles_the_sysinfo_shell() {
+        let mut app = app_with(ott_core::Config::default());
+        assert!(!app.overlays.sysinfo_open, "the shell starts closed");
+        app.dispatch_header_hit(HeaderHit::Hostname);
+        assert!(app.overlays.sysinfo_open, "the title opens the shell");
+        app.dispatch_header_hit(HeaderHit::Hostname);
+        assert!(!app.overlays.sysinfo_open, "a second click toggles it shut");
+        app.overlays.settings_open = true;
+        app.dispatch_header_hit(HeaderHit::Hostname);
+        assert!(
+            app.overlays.sysinfo_open && !app.overlays.settings_open,
+            "opening the SysInfo shell closes Settings"
+        );
+    }
+
+    /// The title hit yields to the overlay slot (the T35/FU6/GN6 guard) —
+    /// the same contract as the `i` chip.
+    #[test]
+    fn hostname_hit_yields_to_the_overlay_slot() {
+        let mut app = app_with(ott_core::Config::default());
+        app.overlays.global_net_open = true;
+        app.dispatch_header_hit(HeaderHit::Hostname);
+        assert!(
+            !app.overlays.sysinfo_open,
+            "the GN6 pop-out owns the slot while open"
+        );
+    }
+
+    /// The title's hostname reads the provider's host identity (the mock
+    /// machine's `ott-demo`) and caches it across frames.
+    #[test]
+    fn host_hostname_reads_the_provider_identity() {
+        let mut app = app_with(ott_core::Config::default());
+        assert_eq!(app.host_hostname(), "ott-demo");
+        assert_eq!(app.host_hostname(), "ott-demo", "the sample caches");
     }
 }

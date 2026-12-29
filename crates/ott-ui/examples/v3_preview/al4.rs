@@ -147,6 +147,38 @@ pub(super) fn run_t9_drawer_2560(harness: &mut Harness<'_, PreviewApp>) {
     run_t9_drawer_at(harness, 2560.0);
 }
 
+/// The hostname-title target: the production dashboard with the bar ON and
+/// the SysInfo shell opened through the real hostname-title click (the left
+/// title's new interaction — the same seam as the `i` chip / binding). The
+/// title rect is the shared pure layout; the mock identity's hostname is
+/// `ott-demo`.
+pub(super) fn run_titlebar_hostname_sysinfo(harness: &mut Harness<'_, PreviewApp>) {
+    run_t9_calm(harness);
+    let ctx = egui::Context::default();
+    ctx.set_fonts(ott_ui::theme::font_definitions());
+    let title = ott_ui::widgets::header::title_rect(
+        &ctx,
+        egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1440.0, 900.0)),
+        "ott-demo",
+    );
+    let pos = title.center();
+    harness.hover_at(pos);
+    for pressed in [true, false] {
+        harness.event(egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        });
+    }
+    harness.step();
+    harness.step();
+    // Park the pointer off-canvas: the harness draws the pointer in the
+    // screenshot, and the deliverable stays cursor-free like the t9 shots.
+    harness.hover_at(egui::pos2(2000.0, 2000.0));
+    harness.step();
+}
+
 /// The §12 engine pre-ticked past the boot warmup: the crit disk fires on
 /// the first synthetic tick, the ping rule fires on a down probe and
 /// resolves on the next up probe (its 300s suppression window stays open

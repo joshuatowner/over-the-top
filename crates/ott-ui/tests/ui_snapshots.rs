@@ -2260,3 +2260,65 @@ fn alerts_chip_expands_the_drawer_and_esc_closes() {
         "the bar survives the drawer's close"
     );
 }
+
+/// The hostname title opens the SysInfo shell end-to-end: the bar's left
+/// title is the host identity's hostname (the mock machine's `ott-demo`,
+/// sampled through the never-block provider lock), and clicking its hit
+/// rect dispatches the same SysInfo open/toggle action as the `i` chip /
+/// binding; `Esc` closes it back to the bare rail.
+#[test]
+fn hostname_title_click_opens_the_sysinfo_shell() {
+    let _gpu = gpu_lock();
+    let mut harness = Harness::builder()
+        .wgpu()
+        .with_size(egui::Vec2::new(1440.0, 900.0))
+        .with_pixels_per_point(1.0)
+        .build_eframe(|cc| OverTheTopApp::with_direct_provider(cc, provider()));
+    while harness.state().cpu_history_len() < PRESEED_SAMPLES {
+        harness.step();
+    }
+    // The bar ON (the Alt+A contract above).
+    let alt = egui::Modifiers {
+        alt: true,
+        ..egui::Modifiers::NONE
+    };
+    harness.key_down_modifiers(alt, egui::Key::A);
+    harness.key_up(egui::Key::A);
+    harness.step();
+    assert!(harness.state().alerts_bar_enabled());
+
+    // The hostname title's rect — the shared pure layout (the same rect the
+    // painter hits); the mock identity's hostname is `ott-demo`.
+    let ctx = egui::Context::default();
+    ctx.set_fonts(ott_ui::theme::font_definitions());
+    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1440.0, 900.0));
+    let title = ott_ui::widgets::header::title_rect(&ctx, screen, "ott-demo");
+    assert!(
+        !texts_of(&harness).iter().any(|s| s == "NETWORK & STORAGE"),
+        "the shell must start closed"
+    );
+
+    // The title click opens the shell (one frame for the click event, one
+    // for the shell's per-frame snapshot re-sample).
+    click_at(&mut harness, title.center());
+    harness.step();
+    harness.step();
+    assert!(
+        texts_of(&harness).iter().any(|s| s == "NETWORK & STORAGE"),
+        "the hostname title opens the SysInfo shell"
+    );
+
+    // `Esc` closes it (the shell owns the overlay slot while open, so the
+    // title's toggle seam is the key binding + the ✕ here).
+    key_tap(&mut harness, egui::Key::Escape);
+    harness.step();
+    harness.step();
+    assert!(
+        !texts_of(&harness).iter().any(|s| s == "NETWORK & STORAGE"),
+        "Esc closes the SysInfo shell"
+    );
+    assert!(
+        harness.state().alerts_bar_enabled(),
+        "the bar survives the shell's close"
+    );
+}

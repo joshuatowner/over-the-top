@@ -1,7 +1,7 @@
 //! T9 widget tests: the right chip rail grammar pinning (chip state tones,
 //! right-anchored flow, zero-overlap at both anchors + a cramped canvas, the
-//! session-strip degradation), the chip hit dispatch and the pointing-hand
-//! cursor — the headless two-pass helpers from
+//! session-strip degradation), the chip + hostname-title hit dispatch and the
+//! pointing-hand cursor — the headless two-pass helpers from
 //! [`crate::widgets::testutil`] stand in for the wgpu snapshot suite.
 
 use eframe::egui::{self, Pos2, Rect, Vec2};
@@ -18,6 +18,18 @@ fn ctx() -> egui::Context {
 
 fn screen(width: f32) -> Rect {
     Rect::from_min_size(Pos2::ZERO, Vec2::new(width, 900.0))
+}
+
+/// The standard test frame: the mock machine's hostname title over the
+/// given rail state (the hostname is the app-side identity; the widget
+/// only lays out + paints what it is handed).
+fn frame<'a>(count: usize, crit: bool, session: &'a str) -> HeaderFrame<'a> {
+    HeaderFrame {
+        count,
+        crit,
+        session,
+        hostname: "ott-demo",
+    }
 }
 
 /// The chip state ladder, pinned: calm dims, warn stays white/grey (never
@@ -71,18 +83,14 @@ fn count_chip_sits_left_of_the_cluster() {
 #[test]
 fn rail_flow_is_ordered_and_overlap_free_at_1440() {
     let ctx = ctx();
-    let frame = HeaderFrame {
-        count: 2,
-        crit: true,
-        session: "23:41 UTC · LINK 98% · SESSION 04:12",
-    };
+    let frame = frame(2, true, "23:41 UTC · LINK 98% · SESSION 04:12");
     let layout = title_bar_layout(&ctx, screen(1440.0), &frame);
     let session = layout.session.expect("the anchor carries the session");
     let crit = layout.crit_token.expect("critical carries the token");
     let dot = layout.dot.expect("critical carries the dot");
     let [info, gear, close] = layout.cluster;
     // Left → right ordering with a positive gap between neighbours.
-    assert!(layout.wordmark.max.x < session.min.x);
+    assert!(layout.title.max.x < session.min.x);
     assert!(session.max.x < layout.label.min.x);
     assert!(layout.label.max.x < crit.min.x);
     assert!(crit.max.x < dot.min.x);
@@ -91,10 +99,10 @@ fn rail_flow_is_ordered_and_overlap_free_at_1440() {
     assert!(info.max.x < gear.min.x);
     assert!(gear.max.x < close.min.x);
     // In-bounds: everything clears the canvas edges and the band.
-    assert!(layout.wordmark.min.x >= 0.0);
+    assert!(layout.title.min.x >= 0.0);
     assert!(close.max.x <= 1440.0);
     for rect in [
-        layout.wordmark,
+        layout.title,
         session,
         layout.label,
         crit,
@@ -113,11 +121,7 @@ fn rail_flow_is_ordered_and_overlap_free_at_1440() {
 #[test]
 fn warn_state_carries_no_crit_group() {
     let ctx = ctx();
-    let frame = HeaderFrame {
-        count: 1,
-        crit: false,
-        session: "00:00 UTC · LINK —— · SESSION 00:00",
-    };
+    let frame = frame(1, false, "00:00 UTC · LINK —— · SESSION 00:00");
     let layout = title_bar_layout(&ctx, screen(2560.0), &frame);
     assert!(layout.crit_token.is_none());
     assert!(layout.dot.is_none());
@@ -132,11 +136,7 @@ fn warn_state_carries_no_crit_group() {
 #[test]
 fn session_strip_drops_on_a_cramped_canvas() {
     let ctx = ctx();
-    let frame = HeaderFrame {
-        count: 0,
-        crit: false,
-        session: "23:41 UTC · LINK 98% · SESSION 04:12",
-    };
+    let frame = frame(0, false, "23:41 UTC · LINK 98% · SESSION 04:12");
     let wide = title_bar_layout(&ctx, screen(1440.0), &frame);
     assert!(wide.session.is_some());
     let tight = title_bar_layout(&ctx, screen(400.0), &frame);
@@ -164,18 +164,16 @@ fn reopen_chip_lives_in_the_lattice_margin() {
     assert_eq!(reopen_label(2), "ALERTS 2 · ALT+A");
 }
 
-/// The title bar's click contract: the `i` / gear / `×` chips and the count
-/// chip dispatch their hits; an off-rail click dispatches nothing.
+/// The title bar's click contract: the hostname title, the `i` / gear / `×`
+/// chips and the count chip dispatch their hits; an off-rail click
+/// dispatches nothing.
 #[test]
 fn title_bar_chips_dispatch_their_hits() {
     let screen_band = Rect::from_min_size(Pos2::ZERO, Vec2::new(1440.0, BAR_HEIGHT));
-    let frame = HeaderFrame {
-        count: 2,
-        crit: true,
-        session: "23:41 UTC · LINK 98% · SESSION 04:12",
-    };
+    let frame = frame(2, true, "23:41 UTC · LINK 98% · SESSION 04:12");
     let layout = title_bar_layout(&ctx(), screen_band, &frame);
     for (rect, want) in [
+        (layout.title, HeaderHit::Hostname),
         (layout.cluster[0], HeaderHit::Info),
         (layout.cluster[1], HeaderHit::Gear),
         (layout.cluster[2], HeaderHit::Close),
@@ -187,16 +185,65 @@ fn title_bar_chips_dispatch_their_hits() {
         });
         assert_eq!(hit, Some(want));
     }
-    // A click in the wordmark band (no chip there) dispatches nothing.
+    // A click between the title and the rail (no hit rect there) dispatches
+    // nothing.
     let mut hit = Some(HeaderHit::Close);
     click_at(
         screen_band,
-        Pos2::new(400.0, screen_band.center().y),
+        Pos2::new(700.0, screen_band.center().y),
         |ui| {
             hit = paint_title_bar(ui, &frame);
         },
     );
     assert_eq!(hit, None);
+}
+
+/// The hostname title's click contract: clicking its hit rect emits the
+/// SysInfo open/toggle action ([`HeaderHit::Hostname`] — the app routes it
+/// to the same shell seam as the `i` chip / binding), and the pure
+/// [`title_rect`] layout the painter + the snapshot harness share agrees
+/// with the resolved frame layout.
+#[test]
+fn hostname_title_click_emits_the_sysinfo_hit() {
+    let screen_band = Rect::from_min_size(Pos2::ZERO, Vec2::new(1440.0, BAR_HEIGHT));
+    let ctx = ctx();
+    let frame = frame(0, false, "");
+    let layout = title_bar_layout(&ctx, screen_band, &frame);
+    // The shared pure layout resolves to the same rect the painter hits.
+    assert_eq!(title_rect(&ctx, screen_band, frame.hostname), layout.title);
+    let mut hit = None;
+    click_at(screen_band, layout.title.center(), |ui| {
+        hit = paint_title_bar(ui, &frame);
+    });
+    assert_eq!(hit, Some(HeaderHit::Hostname));
+}
+
+/// The title resolution contract: the hostname (trimmed) is the title; an
+/// empty or blank hostname degrades cleanly to the brand wordmark — never a
+/// blank title.
+#[test]
+fn title_falls_back_to_the_brand_wordmark() {
+    assert_eq!(title_text("ott-demo"), "ott-demo");
+    assert_eq!(title_text("  joshua-pc  "), "joshua-pc");
+    assert_eq!(title_text(""), BRAND_FALLBACK);
+    assert_eq!(title_text("   "), BRAND_FALLBACK);
+    assert_eq!(BRAND_FALLBACK, "OVER·THE·TOP");
+
+    let ctx = ctx();
+    let blank = HeaderFrame::default();
+    assert_eq!(blank.title(), BRAND_FALLBACK);
+    let named = HeaderFrame {
+        hostname: "ott-demo",
+        ..Default::default()
+    };
+    assert_eq!(named.title(), "ott-demo");
+    // The layout measures the resolved title: the fallback's box is wider
+    // than the short hostname's, both left-anchored at the wordmark margin.
+    let wide = title_rect(&ctx, screen(1440.0), "");
+    let narrow = title_rect(&ctx, screen(1440.0), "ott-demo");
+    assert!(wide.width() > narrow.width());
+    assert_eq!(wide.min.x, narrow.min.x);
+    assert_eq!(wide.min.y, narrow.min.y);
 }
 
 /// The OFF-state chip dispatches [`HeaderHit::Reopen`] on click.
@@ -212,17 +259,15 @@ fn reopen_chip_dispatches_reopen() {
     assert_eq!(hit, Some(HeaderHit::Reopen));
 }
 
-/// Every rail chip asks for the pointing-hand cursor on hover.
+/// Every clickable rail element — the hostname title included — asks for
+/// the pointing-hand cursor on hover.
 #[test]
 fn rail_chips_show_the_pointing_hand() {
     let screen_band = Rect::from_min_size(Pos2::ZERO, Vec2::new(1440.0, BAR_HEIGHT));
-    let frame = HeaderFrame {
-        count: 0,
-        crit: false,
-        session: "",
-    };
+    let frame = frame(0, false, "");
     let layout = title_bar_layout(&ctx(), screen_band, &frame);
     for rect in [
+        layout.title,
         layout.chip,
         layout.cluster[0],
         layout.cluster[1],

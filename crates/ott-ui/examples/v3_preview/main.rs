@@ -68,6 +68,10 @@
 //! the calm dim `0`, the warn white/grey count, the critical `#c40606`
 //! chip (seeded with the E19 §12 firing story) and the floating dropdown
 //! drawer opened through the real chip click at both anchor sizes.
+//! Titlebar-hostname target: `titlebar_hostname_sysinfo_1440x900` — the
+//! production dashboard with the SysInfo shell opened through the real
+//! hostname-title click (the bar's left title is the computer's hostname;
+//! clicking it opens the detail view).
 //! FI1 targets: `final_1440x900` + `final_2560x733` — the fully integrated
 //! V3 dashboard (battery band ON + alerts bar ON over the §12 firing story):
 //! the release-verification VLM spot-check renders.

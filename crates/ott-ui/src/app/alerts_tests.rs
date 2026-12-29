@@ -13,7 +13,9 @@ use super::*;
 use ott_core::alerts::{AlertEngine, Metric, MetricSnapshot, MetricValue};
 
 /// Assemble a direct-mode app over the pre-seeded mock with `config`.
-fn app_with(config: ott_core::Config) -> OverTheTopApp {
+/// `pub(super)`: shared with the title-bar dispatch tests inline in
+/// `alerts.rs` (this file sits at the 500-line gate).
+pub(super) fn app_with(config: ott_core::Config) -> OverTheTopApp {
     let provider: ProviderHandle = Arc::new(Mutex::new(Box::new(
         ott_core::MockTelemetryProvider::preseeded(),
     )));

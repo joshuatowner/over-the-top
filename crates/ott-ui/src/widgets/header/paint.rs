@@ -1,16 +1,21 @@
 //! T9: the title bar painter — the band chrome (exact-BG fill + 1px bottom
-//! hairline), the wordmark, the right rail (session strip → `ALERTS` tag →
-//! crit dot/token → state-colored count chip → `i`/gear/`×` cluster) and the
-//! OFF-state dim reopen chip. The app owns every string; this module lays
-//! out (via [`title_bar_layout`]) and paints, reporting the [`HeaderHit`]s.
+//! hairline), the clickable hostname title, the right rail (session strip →
+//! `ALERTS` tag → crit dot/token → state-colored count chip → `i`/gear/`×`
+//! cluster) and the OFF-state dim reopen chip. The app owns every string;
+//! this module lays out (via [`title_bar_layout`]) and paints, reporting the
+//! [`HeaderHit`]s.
 
 use eframe::egui::{self, Align2, CursorIcon, Pos2, Rect, Sense, Stroke, StrokeKind, Vec2};
 
 use super::{title_bar_layout, ChipState, HeaderFrame, HeaderHit, BAR_HEIGHT};
 use crate::theme;
 
+/// The hover underline's offset below the title's box (2px — inside the
+/// 30px band, clear of the bottom hairline).
+const TITLE_UNDERLINE_GAP: f32 = 2.0;
+
 /// Paints the ON-state title bar into `ui`'s full rect: the band chrome +
-/// the wordmark + the right rail. Returns the clicked chip (if any).
+/// the hostname title + the right rail. Returns the clicked chip (if any).
 pub fn paint_title_bar(ui: &mut egui::Ui, frame: &HeaderFrame<'_>) -> Option<HeaderHit> {
     let screen = ui.max_rect();
     let ctx = ui.ctx().clone();
@@ -19,6 +24,9 @@ pub fn paint_title_bar(ui: &mut egui::Ui, frame: &HeaderFrame<'_>) -> Option<Hea
     // of `ui` must never outlive a mutable `allocate_rect`).
     let chip_resp = ui
         .allocate_rect(layout.chip, Sense::click())
+        .on_hover_cursor(CursorIcon::PointingHand);
+    let title_resp = ui
+        .allocate_rect(layout.title, Sense::click())
         .on_hover_cursor(CursorIcon::PointingHand);
     let mut hit = None;
     for (rect, kind) in
@@ -39,14 +47,9 @@ pub fn paint_title_bar(ui: &mut egui::Ui, frame: &HeaderFrame<'_>) -> Option<Hea
     // Band-local vertical anchor (the band is the top `BAR_HEIGHT` of the
     // screen — same anchor as [`title_bar_layout`]).
     let cy = screen.min.y + BAR_HEIGHT / 2.0;
-    // The wordmark: the 12px mid-tone rail type, left-anchored.
-    painter.text(
-        Pos2::new(layout.wordmark.min.x, cy),
-        Align2::LEFT_CENTER,
-        "OVER·THE·TOP",
-        theme::exo(theme::LABEL_SIZE),
-        theme::INK_SUB,
-    );
+    // The hostname title: the clickable left title (the hover brightens +
+    // underlines; the click opens the SysInfo detail view).
+    paint_title(painter, layout.title, frame.title(), title_resp.hovered());
     // The session strip (drops on tight canvases — the layout owns the
     // degradation).
     if let Some(session) = layout.session {
@@ -92,12 +95,39 @@ pub fn paint_title_bar(ui: &mut egui::Ui, frame: &HeaderFrame<'_>) -> Option<Hea
     );
     // The cluster frames + glyphs (the senses above already own the hits).
     paint_cluster(painter, layout.cluster);
-    // The cluster wins a same-frame double-hit; otherwise the chip (the
-    // drawer trigger) dispatches.
-    if hit.is_none() && chip_resp.clicked() {
+    // The cluster wins a same-frame double-hit; otherwise the hostname title
+    // (the SysInfo trigger) dispatches, then the chip (the drawer trigger).
+    if hit.is_none() && title_resp.clicked() {
+        Some(HeaderHit::Hostname)
+    } else if hit.is_none() && chip_resp.clicked() {
         Some(HeaderHit::Drawer)
     } else {
         hit
+    }
+}
+
+/// The hostname title: the 12px mid-tone rail type, left-anchored in
+/// `rect`. The hover affordance brightens the ink one step
+/// (`INK_SUB` → `INK_PRIMARY`) and draws a subtle underline below the box —
+/// the click opens the SysInfo detail view.
+fn paint_title(painter: &egui::Painter, rect: Rect, text: &str, hovered: bool) {
+    painter.text(
+        Pos2::new(rect.min.x, rect.center().y),
+        Align2::LEFT_CENTER,
+        text,
+        theme::exo(theme::LABEL_SIZE),
+        if hovered {
+            theme::INK_PRIMARY
+        } else {
+            theme::INK_SUB
+        },
+    );
+    if hovered {
+        let y = rect.max.y + TITLE_UNDERLINE_GAP;
+        painter.line_segment(
+            [Pos2::new(rect.min.x, y), Pos2::new(rect.max.x, y)],
+            Stroke::new(1.0, theme::INK_SUB),
+        );
     }
 }
 

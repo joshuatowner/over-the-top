@@ -1,10 +1,11 @@
-//! W2: the dense nearby-city Option 4 verification fixture — the Bay Area
-//! ×5 + Western Europe ×4 (+ London chained) tight clusters over the City
-//! DB, with Tokyo as the isolated-marker contrast. Split out of the
-//! showcase fixture for the workspace line budget: the fixture table, the
-//! geo backend and the state builder the `w2_dense_*` preview targets
-//! render (the before/after Option 4 shots in
-//! `refactor/research/v0133_ux/w2_dense_opt4/`).
+//! W2 + AB2: the dense nearby-city verification fixture — the Bay Area ×5
+//! tight cluster + the Western Europe ×5 over the City DB (AB2 complete
+//! linkage splits the EU chain: London sits ~18px from Amsterdam at the
+//! sheet's scale, past the 13.5px cap, so it no longer chains in), with
+//! Tokyo as the isolated-marker contrast. Split out of the showcase fixture
+//! for the workspace line budget: the fixture table, the geo backend and the
+//! state builder the `w2_dense_*` preview targets render (the before/after
+//! Option 4 shots in `refactor/research/v0133_ux/w2_dense_opt4/`).
 
 use std::net::{IpAddr, Ipv4Addr};
 
@@ -29,10 +30,11 @@ type DenseRow = (
 /// The W2 dense table: one entry per endpoint row — the endpoint, the
 /// country, the city + its real center, the process story. The Bay Area ×5
 /// (MV/SF/SJ/OAK/PA — the sub-pixel-smudge cluster) and the Western Europe
-/// ×4 + London (AMS/ROT/FRA/CGN/LON — London chains in at ~10.8px from
-/// Amsterdam, the study's single-linkage finding) are the tight groups;
-/// Tokyo stays the isolated-marker contrast. Real city centers,
-/// deterministic fixture data — the showcase `CITY_TABLE` grammar.
+/// ×5 (AMS/ROT/FRA/CGN/LON — under AB2 complete linkage the Randstad and
+/// Rhine pairs stay separate and London, ~18px from Amsterdam at the sheet's
+/// scale, no longer chains in) are the tight groups; Tokyo stays the
+/// isolated-marker contrast. Real city centers, deterministic fixture data —
+/// the showcase `CITY_TABLE` grammar.
 const DENSE_ROWS: [DenseRow; 26] = [
     // Mountain View ×4 — the Bay cluster's busiest landing.
     (
@@ -137,7 +139,8 @@ const DENSE_ROWS: [DenseRow; 26] = [
         "git",
         3700,
     ),
-    // Amsterdam ×3 + Rotterdam ×1 — the Randstad pair (chains via Cologne).
+    // Amsterdam ×3 + Rotterdam ×1 — the Randstad pair (AB2: complete
+    // linkage keeps it a pair; the Rhine pair stays separate).
     (
         [198, 51, 100, 72],
         "NL",
@@ -317,9 +320,9 @@ impl GeoDb for DenseCityGeo {
 }
 
 /// W2 verification state: the dense fixture over the City DB — the Bay Area
-/// ×5 + Western Europe ×4 (+ London chained) tight clusters plot at their
-/// real city centers (the Option 4 primary-ring / micro-pinpoint story),
-/// Tokyo stays the isolated contrast.
+/// ×5 tight cluster + the Western Europe pairs plot at their real city
+/// centers (the Option 4 primary-ring / micro-pinpoint story; AB2 bundles
+/// each cluster behind one trunk), Tokyo stays the isolated contrast.
 pub(super) fn state() -> GlobalNetworkState {
     let rows = dense_rows();
     let mut resolver = GeoResolver::with_backend(Box::new(DenseCityGeo));

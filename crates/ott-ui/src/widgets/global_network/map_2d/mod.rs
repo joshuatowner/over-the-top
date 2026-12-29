@@ -25,8 +25,14 @@
 //!   centered), drag pan (bounds-clamped) + double-click / pill reset ride
 //!   the shared [`Map2DView`] on [`super::GlobalNetworkState`]; the view
 //!   rides [`Projection`], so the arcs, markers, proximity clustering
-//!   (`R = 12 px` splitting clusters naturally as the zoom opens) and hover
-//!   hit-testing all read the same zoomed screen geometry.
+//!   (AB2 complete linkage at `R = 13.5 px`, splitting clusters naturally as
+//!   the zoom opens) and hover hit-testing all read the same zoomed screen
+//!   geometry.
+//! - **Bundled trunks + quiet labels (AB2):** a tight cluster draws ONE
+//!   trunk arc from HOME to its hub (the busiest member) instead of N
+//!   overlapping parallel arcs, and the static text is at most
+//!   [`world::LABEL_BUDGET`] well-spaced quiet country codes (≥
+//!   [`world::LABEL_CLEAR`] clearance) — no count badges, no city names.
 //! - **Sharp grammar (P0.1):** 0px corners, 1px frames, monochrome inks;
 //!   `#c40606` never fires (no critical net state in this feature).
 //!
@@ -54,7 +60,8 @@ pub mod mask;
 /// the lens body — graticule / continents / arcs / markers / the hover layer.
 mod world;
 pub use world::{
-    arc_style, label_slot_box, marker_box, micro_ink, pick_label_slot, place_cc_label, LABEL_CLEAR,
+    arc_style, label_slot_box, marker_box, micro_ink, pick_label_slot, place_cc_label,
+    LABEL_BUDGET, LABEL_CLEAR,
 };
 
 pub use arcs::{
@@ -62,6 +69,8 @@ pub use arcs::{
     BOW_MAX, BOW_MIN, HOME_PAD, MARKER_PAD,
 };
 
+#[cfg(test)]
+mod hover_tests;
 #[cfg(test)]
 mod ink_tests;
 #[cfg(test)]

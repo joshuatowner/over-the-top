@@ -1,7 +1,8 @@
 //! NM2 unit tests: the cursor-centered zoom math, the pan clamp, the reset
 //! seam, the wheel-factor grammar, the pill layout and — the payoff — the
-//! proximity clustering splitting as the zoom opens (the `R = 12 px`
-//! contract) + the hover hit-testing riding the zoomed screen geometry.
+//! proximity clustering splitting as the zoom opens (the AB2 `R = 13.5 px`
+//! complete-linkage contract) + the hover hit-testing riding the zoomed
+//! screen geometry.
 
 use eframe::egui::{self, pos2, vec2, Pos2, Rect};
 
@@ -183,22 +184,24 @@ fn wheel_factor_scales_with_the_delta() {
     }
 }
 
-/// NM2 payoff: the `R = 12 px` proximity clustering splits as the zoom
-/// opens — the Bay pair (San Francisco / San Jose, ~1.7px apart at world
-/// scale) rides one tight cluster at `1.0×` and separates at `8.0×`
-/// (~13.2px apart), with no clustering-code change (the markers simply ride
-/// the zoomed screen geometry).
+/// AB2 + NM2 payoff: the `R = 13.5 px` complete-linkage clustering splits as
+/// the zoom opens — London↔Paris (9.2px at world scale on the 720×400 test
+/// body) rides one tight cluster at `1.0×` and separates at `8.0×` (~74px),
+/// with no clustering-code change (the markers simply ride the zoomed screen
+/// geometry). The honest floor: the tightest Bay pair (SF↔SJ, 1.7px → ~13.2px
+/// at 8×) stays fused past the max zoom — the roster is the honest answer at
+/// that density (the study's sub-pixel finding).
 #[test]
 fn clusters_split_as_the_zoom_opens() {
     let body = body();
-    // The real Bay centers (the W2 dense fixture's coordinates).
-    let sf = (-122.42, 37.77);
-    let sj = (-121.89, 37.34);
+    // The real London / Paris centers (the world-scale capitals).
+    let ldn = (51.51, -0.13);
+    let par = (48.86, 2.35);
     let at =
-        |proj: &Projection, (lon, lat): (f32, f32)| proj.project(lon, lat).expect("in the crop");
-    // 1.0×: the pair is sub-pixel — one tight cluster.
+        |proj: &Projection, (lat, lon): (f32, f32)| proj.project(lon, lat).expect("in the crop");
+    // 1.0×: the pair sits inside the cap — one tight cluster.
     let p1 = Projection::new(body);
-    let (a1, b1) = (at(&p1, sf), at(&p1, sj));
+    let (a1, b1) = (at(&p1, ldn), at(&p1, par));
     let d1 = (a1 - b1).length();
     assert!(
         d1 < clusters::CLUSTER_R,
@@ -206,15 +209,15 @@ fn clusters_split_as_the_zoom_opens() {
     );
     let dense1 = clusters::group_dense(&[(a1, 1), (b1, 1)], clusters::CLUSTER_R);
     assert!(dense1.same_cluster(0, 1), "one cluster at full extent");
-    // 8.0× over the bay midpoint: the same pair separates past the radius.
-    let lon_mid = (sf.0 + sj.0) / 2.0;
-    let lat_mid = (sf.1 + sj.1) / 2.0;
+    // 8.0× over the pair midpoint: the same pair separates past the radius.
+    let lon_mid = (ldn.1 + par.1) / 2.0;
+    let lat_mid = (ldn.0 + par.0) / 2.0;
     let center = vec2(
         (lon_mid + 180.0) / 360.0,
         (LAT_TOP - lat_mid) / (LAT_TOP - LAT_BOT),
     );
     let p8 = Projection::with_view(body, Map2DView::at(ZOOM_MAX, center));
-    let (a8, b8) = (at(&p8, sf), at(&p8, sj));
+    let (a8, b8) = (at(&p8, ldn), at(&p8, par));
     let d8 = (a8 - b8).length();
     assert!(
         d8 > clusters::CLUSTER_R,
@@ -222,6 +225,15 @@ fn clusters_split_as_the_zoom_opens() {
     );
     let dense8 = clusters::group_dense(&[(a8, 1), (b8, 1)], clusters::CLUSTER_R);
     assert!(!dense8.same_cluster(0, 1), "the zoom splits the cluster");
+    // The honest floor: the Bay pair stays fused even at the max zoom.
+    let sf = (37.77, -122.42);
+    let sj = (37.34, -121.89);
+    let (a_bay, b_bay) = (at(&p8, sf), at(&p8, sj));
+    let dense_bay = clusters::group_dense(&[(a_bay, 1), (b_bay, 1)], clusters::CLUSTER_R);
+    assert!(
+        dense_bay.same_cluster(0, 1),
+        "the sub-pixel Bay pair honestly stays fused at 8×"
+    );
 }
 
 /// NM2: the hover hit-testing rides the zoomed screen geometry — a pointer

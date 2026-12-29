@@ -2,15 +2,15 @@
 //! mask contract, the EST-only country tally, the arc plan (G1 dedupe,
 //! dim-not-hide crispness) and the bezier bow/tessellation seams.
 
-use eframe::egui::{pos2, vec2, Pos2, Rect};
+use eframe::egui::{pos2, vec2, Rect};
 
 use ott_core::SocketState;
 
-use super::hover::{self, hit_test, tooltip_lines, Hit, ARC_HIT_R, DOT_HIT_R};
+use super::hover;
 use super::{
     arc_plan, bezier_points, bow_controls, bow_controls_fit, centroid, contained, est_tally,
-    label_slot_box, marker_box, mask, pick_label_slot, ArcPlan, Projection, ARC_PAD, HOME_LAT,
-    HOME_LON, HOME_PAD, LABEL_CLEAR, LAT_BOT, LAT_TOP, MARKER_PAD,
+    label_slot_box, marker_box, mask, pick_label_slot, Projection, ARC_PAD, HOME_LAT, HOME_LON,
+    HOME_PAD, LABEL_BUDGET, LABEL_CLEAR, LAT_BOT, LAT_TOP, MARKER_PAD,
 };
 use crate::widgets::global_network::{GlobalNetworkState, LOCAL, UNRESOLVED};
 
@@ -160,39 +160,61 @@ fn deduped_markers_stay_separated() {
     }
 }
 
-/// QW8a-H2: the dense plate-carrée EU cluster (IE/GB/NL/DE/FR, 46–54°N)
-/// declutters — at the full sheet's geometry every EU cc finds a distinct
-/// slot whose box clears the placed marker boxes and the earlier labels'
-/// [`LABEL_CLEAR`] moat, strictly inside the body. The old four-slot grammar
-/// fused GB/DE into a clump and dropped NL; the six-slot set with the moat
-/// places all five disjointly.
+/// AB2: the quiet-label budget trims the dense plate-carrée EU cluster
+/// honestly — tally-priority order, each label taking the first slot that
+/// clears the placed set (marker boxes + the wide [`LABEL_CLEAR`] moat),
+/// stopping at [`LABEL_BUDGET`]. The dense IE/GB/NL/DE/FR clump places at
+/// most the budget's well-spaced codes and skips the rest (the tally band
+/// still carries them) instead of fusing into a glyph clump; on a sparse map
+/// the budget's two distant codes both land.
 #[test]
-fn eu_cluster_labels_declutter_over_the_sheet_geometry() {
+fn the_label_budget_trims_the_dense_eu_cluster_honestly() {
     let body = Rect::from_min_size(pos2(0.0, 0.0), vec2(1276.0, 672.0));
     let p = Projection::new(body);
-    let eu = ["IE", "GB", "NL", "DE", "FR"];
     let at_of = |cc: &str| {
-        let (lat, lon) = centroid(cc).expect("eu centroid");
-        p.project(lon, lat).expect("eu sits in the crop")
+        let (lat, lon) = centroid(cc).expect("centroid");
+        p.project(lon, lat).expect("sits in the crop")
     };
-    let mut placed: Vec<Rect> = eu.iter().map(|&cc| marker_box(at_of(cc))).collect();
-    let mut labelled: Vec<(&str, Rect)> = Vec::new();
-    for &cc in &eu {
-        let at = at_of(cc);
-        let w = 12.0; // a two-letter micro-caps cc at MICRO_SIZE
-        let slot = pick_label_slot(at, w, body, &placed)
-            .unwrap_or_else(|| panic!("{cc} found no clear slot in the cluster"));
-        let box_r = label_slot_box(at, w, slot);
-        for &(other, prev) in &labelled {
+    let w = 12.0; // a two-letter micro-caps cc at MICRO_SIZE
+                  // The painter's grammar: seed the marker boxes, place in tally order,
+                  // push the [`LABEL_CLEAR`] moat, stop at the budget.
+    let run = |ccs: &[&str]| {
+        let mut placed: Vec<Rect> = ccs.iter().map(|&cc| marker_box(at_of(cc))).collect();
+        let mut boxes: Vec<Rect> = Vec::new();
+        for &cc in ccs {
+            if boxes.len() >= LABEL_BUDGET {
+                break;
+            }
+            if let Some(slot) = pick_label_slot(at_of(cc), w, body, &placed) {
+                let box_r = label_slot_box(at_of(cc), w, slot);
+                placed.push(box_r.expand(LABEL_CLEAR));
+                boxes.push(box_r);
+            }
+            // An honest skip: no clear slot → the cc stays ledger-only.
+        }
+        boxes
+    };
+    // The dense EU clump: at most the budget's well-spaced codes land, and
+    // every placed pair keeps the wide clearance.
+    let eu = run(&["GB", "DE", "NL", "FR", "IE"]);
+    assert!(eu.len() <= LABEL_BUDGET, "the budget caps the clump");
+    assert!(!eu.is_empty(), "the first-priority code still lands");
+    for (i, a) in eu.iter().enumerate() {
+        for b in &eu[i + 1..] {
             assert!(
-                !box_r.intersects(prev),
-                "{cc} label {box_r:?} overlaps the {other} label {prev:?}"
+                !a.expand(LABEL_CLEAR).intersects(*b),
+                "labels {a:?} and {b:?} break the {LABEL_CLEAR}px clearance"
             );
         }
-        placed.push(box_r.expand(LABEL_CLEAR));
-        labelled.push((cc, box_r));
     }
-    assert_eq!(labelled.len(), eu.len(), "all five EU ccs stay labelled");
+    // The sparse map: the budget's two distant codes (US + JP, the mock
+    // tally's top two) both land.
+    let sparse = run(&["US", "JP", "SG"]);
+    assert_eq!(
+        sparse.len(),
+        LABEL_BUDGET,
+        "the sparse map fills the budget"
+    );
 }
 
 /// QW8a-H2 regression: the centred above slot no longer self-collides with
@@ -334,106 +356,6 @@ fn centroid_table_degrades_honestly() {
     assert!(centroid("ZZ").is_none());
     assert!(centroid(UNRESOLVED).is_none());
     assert!(centroid(LOCAL).is_none());
-}
-
-// ── QW5d: hover hit-testing + the tooltip grammar ─────────────────────────
-
-/// The QW5d fixture: a synthetic four-row plan over the 720×400 body with
-/// known markers (AA/CC beside home, BB/DD in the Pacific corner) — the
-/// hit contract pinned without the mock sheet's dedupe noise.
-fn hover_fixture() -> (Vec<ArcPlan>, Pos2, Rect) {
-    let body = Rect::from_min_size(pos2(0.0, 0.0), vec2(720.0, 400.0));
-    let home = pos2(100.0, 200.0);
-    let arc = |cc: &str, at: Pos2| ArcPlan {
-        cc: cc.to_owned(),
-        city: None,
-        at,
-        count: 1,
-        crisp: true,
-        proc: format!("{cc}-proc"),
-        remote: "10.0.0.1:443".to_owned(),
-    };
-    (
-        vec![
-            arc("AA", pos2(300.0, 200.0)),
-            arc("BB", pos2(500.0, 100.0)),
-            arc("CC", pos2(300.0, 210.0)),
-            arc("DD", pos2(510.0, 100.0)),
-        ],
-        home,
-        body,
-    )
-}
-
-/// QW5d: a pointer over an endpoint dot locks that dot's plan entry — the
-/// dot outranks an arc sweep passing through the same point (AA's own arc
-/// ends exactly there, a 0px tie), the nearest of two dots inside the 6px
-/// radius wins over plan order, and a pointer outside the lens never hits.
-#[test]
-fn hit_test_locks_the_nearest_endpoint_dot() {
-    let (plan, home, body) = hover_fixture();
-    // On AA's marker: the dot beats its own arc's endpoint.
-    assert_eq!(
-        hit_test(pos2(300.0, 200.0), &plan, home, body),
-        Some(Hit::Dot(0))
-    );
-    // Between BB (6px) and DD (4px): the nearer dot wins over plan order.
-    assert_eq!(
-        hit_test(pos2(506.0, 100.0), &plan, home, body),
-        Some(Hit::Dot(3))
-    );
-    // Outside the lens body: nothing locks.
-    assert_eq!(
-        hit_test(pos2(800.0, 200.0), &plan, home, body),
-        None,
-        "a pointer off the lens never hits"
-    );
-}
-
-/// QW5d: a pointer riding an arc sweep locks the nearest polyline — the
-/// probe sits on CC's tessellated vertex ~2px from AA's sweep, so CC
-/// (index 2) wins over the earlier AA entry; a graze past the dot radius
-/// (+1px, beyond the arc tolerance too) hits nothing.
-#[test]
-fn hit_test_locks_the_nearest_arc_sweep() {
-    let (plan, home, body) = hover_fixture();
-    let (c0, c1) = bow_controls_fit(home, plan[2].at, body);
-    let probe = bezier_points(home, c0, c1, plan[2].at)[5];
-    assert_eq!(
-        hit_test(probe, &plan, home, body),
-        Some(Hit::Arc(2)),
-        "the nearest sweep wins over plan order"
-    );
-    let graze = pos2(plan[0].at.x + DOT_HIT_R + 1.0, plan[0].at.y);
-    // The graze clears the arc tolerance by construction (4px < 7px).
-    const {
-        assert!(ARC_HIT_R < DOT_HIT_R + 1.0);
-    }
-    assert_eq!(
-        hit_test(graze, &plan, home, body),
-        None,
-        "empty map beside the tolerances hits nothing"
-    );
-}
-
-/// QW5d + G1: the tooltip readout grammar — the bright place line over the
-/// dim `{PROC} · {IP:port}` meta line: a single-row destination shows the
-/// bare place, an aggregated group carries the ` · {n}` count on the place
-/// line, and the meta names the representative row's process + remote.
-#[test]
-fn tooltip_lines_follow_the_grammar() {
-    let (plan, _, _) = hover_fixture();
-    assert_eq!(
-        tooltip_lines(&plan, 0),
-        vec!["AA".to_owned(), "AA-proc · 10.0.0.1:443".to_owned()]
-    );
-    // The count rides the place line when the destination aggregates.
-    let mut two = plan.clone();
-    two[0].count = 2;
-    assert_eq!(
-        tooltip_lines(&two, 0),
-        vec!["AA · 2".to_owned(), "AA-proc · 10.0.0.1:443".to_owned()]
-    );
 }
 
 /// QW5d + G1: the arc plan carries the tooltip payload — every dedup entry

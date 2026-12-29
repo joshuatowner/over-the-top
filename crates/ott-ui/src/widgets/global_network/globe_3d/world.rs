@@ -71,40 +71,57 @@ pub(super) fn paint_globe(
     // to `None` and paints nothing (the old `unwrap_or(ortho.at)` ghosted a
     // HOME crosshair at the disc centre whenever the view rotated away).
     let home = ortho.project(map_2d::HOME_LON, map_2d::HOME_LAT);
+    // AB2: the complete-linkage proximity grouping over the near-side
+    // markers — tight clusters keep their busiest city ringed (the hub), the
+    // neighbours drop to micro-pinpoints, and hovering any member lights the
+    // whole group and fans the roster tooltip (the 2D map's grammar).
+    let markers: Vec<(Pos2, usize)> = plan.near.iter().map(|a| (a.at, a.count)).collect();
+    let dense = clusters::group_dense(&markers, clusters::CLUSTER_R);
+    // AB2 bundled trunks: exactly one marker per cluster (the hub) draws its
+    // HOME→hub great circle; the cluster's other members ride it. The trunk's
+    // ink gate ORs the members' filter flags — a cluster is crisp when ANY
+    // member matches (the dim-not-hide group OR, the `dest_groups` precedent).
+    let drawn: Vec<bool> = (0..plan.near.len()).map(|i| dense.is_hub(i)).collect();
+    let mut trunk_crisp = vec![false; dense.cluster_count()];
+    for (i, arc) in plan.near.iter().enumerate() {
+        if arc.crisp {
+            trunk_crisp[dense.cluster(i)] = true;
+        }
+    }
     // QW6c nearest-target selection: the hovered plan index (the pointer
     // rides [`super::apply_drag`]'s allocation — suppressed mid-drag). `None`
     // = the pointer is off the lens or over the empty disc — nothing lights.
+    // AB2: the sweep candidates ride the drawn trunks only (`drawn`).
     let hot = pointer
-        .and_then(|p| hover::hit_test(p, ortho, plan, home_geo))
+        .and_then(|p| hover::hit_test_drawn(p, ortho, plan, home_geo, &drawn))
         .map(hover::Hit::index);
-    // W2 Option 4: the screen-space proximity grouping over the near-side
-    // markers — tight clusters keep their busiest city ringed, the neighbours
-    // drop to micro-pinpoints, and hovering any member lights the whole
-    // group and fans the roster tooltip (the 2D map's grammar).
-    let markers: Vec<(Pos2, usize)> = plan.near.iter().map(|a| (a.at, a.count)).collect();
-    let dense = clusters::group_dense(&markers, clusters::CLUSTER_R);
     let hot_of = |i: usize| hot.is_some_and(|h| h == i || dense.same_cluster(h, i));
     // G2 fix 2: a far-side destination's great circle still draws its visible
     // near-side stretch — the run wraps from the home up to the horizon limb,
     // so rotating the globe reveals arcs continuing around the back of the
     // sphere to the hidden cities. Only the near-side home anchors the wrap:
     // with the home behind the limb there is no visible start, so no stub
-    // draws (fix 1 keeps the disc clean).
+    // draws (fix 1 keeps the disc clean). Far stubs never join the clusters
+    // (their landings stay occluded), so they keep drawing per destination.
     if home.is_some() {
         paint_far_stubs(&painter, ortho, home_geo, plan);
     }
     for (i, arc) in plan.near.iter().enumerate() {
-        let (ink, w) = arc_style(arc.crisp, hot_of(i));
+        if !drawn[i] {
+            continue;
+        }
+        let (ink, w) = arc_style(trunk_crisp[dense.cluster(i)], hot_of(i));
         for run in arcs::great_circle_runs(ortho, home_geo, arc.to) {
             painter.add(egui::epaint::PathShape::line(run, Stroke::new(w, ink)));
         }
     }
     // PA5 GN-1: markers + the home caption seed the placement set, then each
     // label takes the first slot that clears it (cluster spread). The static
-    // globe text is the bare 2-letter country code — one label per country
-    // (the city name rides only the hover tooltip + the ledger's CITY column;
-    // painting city names crowds the disc). G2: the home boxes seed the set
-    // only while the home marker paints (near side).
+    // globe text is the bare 2-letter country code — AB2's quiet-label
+    // budget caps it at [`map_2d::LABEL_BUDGET`] well-spaced codes (the city
+    // name rides only the hover tooltip + the ledger's CITY column; painting
+    // city names crowds the disc). G2: the home boxes seed the set only while
+    // the home marker paints (near side).
     let mut placed: Vec<Rect> = plan.near.iter().map(|a| map_2d::marker_box(a.at)).collect();
     if let Some(home) = home {
         let home_caption = format!("HOME · {host}");
@@ -198,8 +215,11 @@ fn paint_near_markers<'a>(
             );
             painter.circle_filled(arc.at, 1.2, ink);
             // W2: only the primaries label — the micro-pinpoints skip the
-            // pass (the tally band still carries the cc).
-            if !labelled.contains(&arc.cc.as_str())
+            // pass (the tally band still carries the cc). AB2: the quiet-label
+            // budget caps the disc at [`map_2d::LABEL_BUDGET`] well-spaced
+            // codes (the rest skip honestly).
+            if labelled.len() < map_2d::LABEL_BUDGET
+                && !labelled.contains(&arc.cc.as_str())
                 && map_2d::place_cc_label(ui, ortho.body, arc.at, &arc.cc, ink, placed)
             {
                 labelled.push(&arc.cc);

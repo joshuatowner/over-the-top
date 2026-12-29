@@ -52,8 +52,8 @@ mod arcs;
 mod bands;
 /// QW6c: the pure pointer-hit seam (nearest-target selection over the
 /// great-circle runs + the shared tooltip grammar) — the painter stays thin,
-/// the hit contract unit-testable.
-mod hover;
+/// the hit contract unit-testable. Pub like the 2D map's seam (one source).
+pub mod hover;
 mod land;
 /// QW6c line-budget split: the globe body painter (rim → graticule → surface
 /// → arcs → markers → home) + the hover layer; [`paint_lens`] owns the frame.

@@ -44,13 +44,39 @@ impl Hit {
 /// entry (deterministic: no flicker under a steady pointer). `None` = the
 /// pointer is off the lens or over empty map.
 pub fn hit_test(pointer: Pos2, plan: &[ArcPlan], home: Pos2, body: Rect) -> Option<Hit> {
+    hit_test_inner(pointer, plan, home, body, None)
+}
+
+/// AB2 bundled-trunk hit variant: `drawn[i]` (plan-aligned) gates the
+/// arc-sweep candidates to the entries whose sweep the painter actually
+/// draws — a tight cluster's single trunk lands on its hub only, so the hit
+/// region rides the drawn sweep pixel-for-pixel and a phantom member sweep
+/// never lights. Endpoint dots stay ungated: every marker paints (ring or
+/// micro-pinpoint).
+pub fn hit_test_drawn(
+    pointer: Pos2,
+    plan: &[ArcPlan],
+    home: Pos2,
+    body: Rect,
+    drawn: &[bool],
+) -> Option<Hit> {
+    hit_test_inner(pointer, plan, home, body, Some(drawn))
+}
+
+fn hit_test_inner(
+    pointer: Pos2,
+    plan: &[ArcPlan],
+    home: Pos2,
+    body: Rect,
+    drawn: Option<&[bool]>,
+) -> Option<Hit> {
     if !body.contains(pointer) {
         return None;
     }
     if let Some(i) = nearest_dot(pointer, plan) {
         return Some(Hit::Dot(i));
     }
-    nearest_arc(pointer, plan, home, body).map(Hit::Arc)
+    nearest_arc(pointer, plan, home, body, drawn).map(Hit::Arc)
 }
 
 /// The nearest endpoint dot within [`DOT_HIT_R`], ties → first entry.
@@ -67,10 +93,21 @@ fn nearest_dot(pointer: Pos2, plan: &[ArcPlan]) -> Option<usize> {
 
 /// The nearest arc polyline within [`ARC_HIT_R`], ties → first entry. The
 /// polyline is the painter's exact tessellation (same fitted bow), so the
-/// hit region rides the drawn sweep pixel-for-pixel.
-fn nearest_arc(pointer: Pos2, plan: &[ArcPlan], home: Pos2, body: Rect) -> Option<usize> {
+/// hit region rides the drawn sweep pixel-for-pixel. `drawn` (plan-aligned,
+/// AB2) drops the undrawn entries — a tight cluster's bundled trunk leaves
+/// its member sweeps undrawn, so they leave the candidates too.
+fn nearest_arc(
+    pointer: Pos2,
+    plan: &[ArcPlan],
+    home: Pos2,
+    body: Rect,
+    drawn: Option<&[bool]>,
+) -> Option<usize> {
     let mut best: Option<(usize, f32)> = None;
     for (i, arc) in plan.iter().enumerate() {
+        if drawn.is_some_and(|d| !d[i]) {
+            continue;
+        }
         let (c0, c1) = bow_controls_fit(home, arc.at, body);
         let d = poly_dist(pointer, &bezier_points(home, c0, c1, arc.at));
         if d <= ARC_HIT_R && best.is_none_or(|(_, bd)| d < bd) {

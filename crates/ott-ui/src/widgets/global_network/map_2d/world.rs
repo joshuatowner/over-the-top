@@ -17,7 +17,7 @@ use crate::{
 
 use super::{
     arc_plan, bezier_points, bow_controls_fit, contained, est_tally,
-    hover::{hit_test, place_label, tooltip_lines},
+    hover::{hit_test_drawn, place_label, tooltip_lines},
     land_mesh, view, ArcPlan, Projection, HOME_LAT, HOME_LON, HOME_PAD,
 };
 
@@ -40,10 +40,19 @@ fn label_slots() -> [(f32, f32, Align2); 6] {
     ]
 }
 
-/// QW8a-H2: the moat a placed cc label carries — the next label must clear
-/// it, so adjacent labels keep a readable 2px breath instead of the old
-/// 1.5px hug that fused into a glyph clump at zoom.
-pub const LABEL_CLEAR: f32 = 2.0;
+/// AB2: the wide clearance a placed cc label carries — the next label must
+/// clear it, so the quiet country codes stay well-spaced (the study's
+/// `LABEL_CLEARANCE`: ≥ 44px of clear space between placed label boxes; the
+/// dense plate-carrée clusters trim honestly instead of fusing into a clump).
+/// Marker / home footprints stay unexpanded — a label may graze a neighbour's
+/// ring, it just never hides another marker's centre or sits on the home
+/// readout.
+pub const LABEL_CLEAR: f32 = 44.0;
+/// AB2: the quiet-label budget — at most this many cc labels ever land on a
+/// lens ("one or two labels on the country if needed"; no count badges, no
+/// static city names — those ride the hover tooltip + the ledger). Tally
+/// priority fills the budget first; the rest skip honestly.
+pub const LABEL_BUDGET: usize = 2;
 
 /// Pure label slot geometry: the text box for `cc` of width `w` at slot
 /// `slot` anchored at `at` (the [`label_slots`] grammar, h=10).
@@ -186,23 +195,39 @@ pub(super) fn paint_world(
     } else {
         home_base
     };
-    // W2 Option 4: the screen-space proximity grouping over the deduped city
-    // markers — tight clusters keep their busiest city ringed, the neighbours
-    // drop to micro-pinpoints, and hovering any member lights the whole
-    // group (the cluster's arcs + markers) and fans the roster tooltip.
+    // AB2: the complete-linkage proximity grouping over the deduped city
+    // markers — tight clusters keep their busiest city ringed (the hub), the
+    // neighbours drop to micro-pinpoints, and hovering any member lights the
+    // whole group and fans the roster tooltip.
     let markers: Vec<(Pos2, usize)> = plan.iter().map(|a| (a.at, a.count)).collect();
     let dense = clusters::group_dense(&markers, clusters::CLUSTER_R);
+    // AB2 bundled trunks: exactly one marker per cluster (the hub) draws its
+    // HOME→hub sweep; the cluster's other members ride it (no N overlapping
+    // parallel arcs to every sub-city). The trunk's ink gate ORs the members'
+    // filter flags — a cluster is crisp when ANY member matches (the
+    // dim-not-hide group OR, the `dest_groups` precedent).
+    let drawn: Vec<bool> = (0..plan.len()).map(|i| dense.is_hub(i)).collect();
+    let mut trunk_crisp = vec![false; dense.cluster_count()];
+    for (i, arc) in plan.iter().enumerate() {
+        if arc.crisp {
+            trunk_crisp[dense.cluster(i)] = true;
+        }
+    }
     // QW5d nearest-target selection: the hovered plan index + the pointer
     // (the tooltip anchor). `None` = the pointer is off the lens or over
-    // empty map — nothing highlights.
-    let hover: Option<(usize, Pos2)> =
-        pointer.and_then(|p| hit_test(p, &plan, home, proj.body).map(|h| (h.index(), p)));
+    // empty map — nothing highlights. AB2: the arc candidates ride the drawn
+    // trunks only (`drawn`), so the hit region rides the sweep pixel-for-pixel.
+    let hover: Option<(usize, Pos2)> = pointer
+        .and_then(|p| hit_test_drawn(p, &plan, home, proj.body, &drawn).map(|h| (h.index(), p)));
     // W2: the hot gate rides the whole tight cluster — a hovered member
     // lights every cluster member (isolated markers keep the single-target
-    // grammar).
+    // grammar); the hub's trunk lights with its cluster.
     let hot_of = |i: usize| hover.is_some_and(|(h, _)| h == i || dense.same_cluster(h, i));
     for (i, arc) in plan.iter().enumerate() {
-        let (ink, w) = arc_style(arc.crisp, hot_of(i));
+        if !drawn[i] {
+            continue;
+        }
+        let (ink, w) = arc_style(trunk_crisp[dense.cluster(i)], hot_of(i));
         let (c0, c1) = bow_controls_fit(home, arc.at, proj.body);
         painter.add(egui::epaint::PathShape::line(
             bezier_points(home, c0, c1, arc.at),
@@ -279,13 +304,14 @@ fn paint_marker_rings(
 /// The label pass: the home caption and the marker boxes seed the placement
 /// set, and each label takes the first slot that clears it (the PA5 GN-1
 /// cluster spread). The static map text is the bare 2-letter country code —
-/// one label per country (the city name rides only the hover tooltip + the
-/// ledger's CITY column; painting city names crowds the plate carrée) — and
-/// a label that clears nothing stays ledger-only. QW8a-H2: the placement
-/// order follows the tally count descending (stable first-appearance
-/// tiebreak) — in a dense plate-carrée cluster the busiest country claims the
-/// first clean slot and the quiet ones take the secondary slots or skip
-/// honestly, never a fused clump.
+/// ultra-minimal under AB2: **no count badges, no static city names**, at
+/// most [`LABEL_BUDGET`] quiet codes (the city name rides only the hover
+/// tooltip + the ledger's CITY column), each keeping the wide [`LABEL_CLEAR`]
+/// clearance from every other placed label. QW8a-H2: the placement order
+/// follows the tally count descending (stable first-appearance tiebreak) —
+/// the busiest countries claim the budget first and the rest skip honestly
+/// (a label that clears nothing stays ledger-only; the tally band still
+/// carries every cc), never a fused clump.
 #[allow(clippy::too_many_arguments)]
 fn place_cc_labels(
     ui: &mut egui::Ui,
@@ -321,6 +347,11 @@ fn place_cc_labels(
     order.sort_by_key(|&i| rank(plan[i].cc.as_str()));
     let mut labelled: Vec<&str> = Vec::new();
     for &i in &order {
+        // AB2: the quiet-label budget — once [`LABEL_BUDGET`] codes land the
+        // pass stops (the rest skip honestly; the tally band carries them).
+        if labelled.len() >= LABEL_BUDGET {
+            break;
+        }
         let arc = &plan[i];
         // W2: the micro-pinpoints skip the label pass — the primaries label
         // (the study's honest skip: a cc whose every city is a micro-pinpoint

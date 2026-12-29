@@ -31,8 +31,7 @@
 #                   into every platform target below; the redistributed
 #                   dataset is never committed to git.
 #
-# The release is created as a DRAFT so the first tagged run can be inspected
-# before anyone downloads it; flip `draft: false` once the pipeline is trusted.
+# Releases are auto-published on tag push (`draft: false`).
 
 name: release
 
@@ -392,7 +391,7 @@ jobs:
             the AppImage with \`--appimage-extract-and-run\`.
           EOF
 
-      - name: Create draft GitHub release
+      - name: Publish GitHub release
         uses: softprops/action-gh-release@v2 # spec pin; check for a newer major at activation
         with:
           tag_name: ${{ github.ref_name }}
@@ -401,5 +400,5 @@ jobs:
           files: |
             release/over-the-top*
             release/SHA256SUMS.txt
-          draft: true # flip to false once the pipeline is trusted
+          draft: false
           fail_on_unmatched_files: true

@@ -32,6 +32,17 @@ impl RevealOpener for RecordingReveal {
     }
 }
 
+/// Render seam pinned to the contract sunburst depth (FU3) — the chrome
+/// tests pin the surface grammar, not the ring count.
+fn render_at_depth(
+    ui: &mut egui::Ui,
+    rect: Rect,
+    state: &mut FileUsageState,
+    opener: &dyn RevealOpener,
+) {
+    crate::widgets::file_usage::render(ui, rect, state, opener, ott_core::DEFAULT_SUNBURST_DEPTH)
+}
+
 /// The mock contract's arena indices (E12 §9 pre-order).
 const IDX_PROJECTS: u32 = 1;
 const IDX_CACHE: u32 = 6;
@@ -284,7 +295,7 @@ fn painted_chrome_interacts() {
         Pos2::new(toggle_x + TOGGLE_W * 0.75, slots.cy),
         |ui| {
             let opener = RecordingReveal::default();
-            crate::widgets::file_usage::render(ui, rect, &mut state, &opener)
+            render_at_depth(ui, rect, &mut state, &opener)
         },
     );
     assert_eq!(state.mode(), VizMode::Treemap);
@@ -295,7 +306,7 @@ fn painted_chrome_interacts() {
         Pos2::new(rect.min.x + split + 24.0, rows_top + 16.0),
         |ui| {
             let opener = RecordingReveal::default();
-            crate::widgets::file_usage::render(ui, rect, &mut state, &opener)
+            render_at_depth(ui, rect, &mut state, &opener)
         },
     );
     assert_eq!(state.current(), IDX_PROJECTS);
@@ -306,7 +317,7 @@ fn painted_chrome_interacts() {
         |ui| {
             let mut state = FileUsageState::mock_completed();
             let opener = RecordingReveal::default();
-            crate::widgets::file_usage::render(ui, rect, &mut state, &opener)
+            render_at_depth(ui, rect, &mut state, &opener)
         },
     );
     assert_eq!(cursor, egui::CursorIcon::PointingHand);
@@ -314,14 +325,14 @@ fn painted_chrome_interacts() {
     let mut state = FileUsageState::mock_completed();
     click_at(screen, Pos2::new(copy_cx, rows_top + 18.0), |ui| {
         let opener = RecordingReveal::default();
-        crate::widgets::file_usage::render(ui, rect, &mut state, &opener)
+        render_at_depth(ui, rect, &mut state, &opener)
     });
     assert_eq!(state.copy_fresh(0.5), Some("~/Projects"));
     // REVEAL: routed through the injected opener, zero destructive paths.
     let mut state = FileUsageState::mock_completed();
     let opener = RecordingReveal::default();
     click_at(screen, Pos2::new(reveal_cx, rows_top + 18.0), |ui| {
-        crate::widgets::file_usage::render(ui, rect, &mut state, &opener)
+        render_at_depth(ui, rect, &mut state, &opener)
     });
     assert_eq!(*opener.0.lock().unwrap(), vec!["~/Projects".to_owned()]);
     // The drilled state did not survive the copy frame (no drill side effect).

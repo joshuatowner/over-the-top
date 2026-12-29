@@ -64,8 +64,203 @@ pub(super) fn paint_file_usage(
         ui,
         ui.max_rect(),
         &spec,
-        &mut |ui, rect| ott_ui::widgets::file_usage::render(ui, rect, state, &opener),
+        &mut |ui, rect| {
+            ott_ui::widgets::file_usage::render(
+                ui,
+                rect,
+                state,
+                &opener,
+                ott_core::DEFAULT_SUNBURST_DEPTH,
+            )
+        },
     );
+}
+
+/// FU3 target: the Option A sunburst over a synthetic five-level tree —
+/// the `sunburst_a.png` redesign dataset (`/data`, 12 ring-0 branches,
+/// nested five deep under `videos`/`projects`): the depth-5 ring layout,
+/// the muted branch hues and the wrapped legend at the mock's canvas.
+pub(super) fn build_file_usage_sunburst_deep(cc: &mut eframe::CreationContext<'_>) -> PreviewApp {
+    ott_ui::theme::install(cc);
+    PreviewApp::FileUsage(Box::new(deep_sunburst_state()))
+}
+
+/// One synthetic tree row: name, size in decimal-GB tenths, children.
+struct DeepRow {
+    name: &'static str,
+    tenths: u64,
+    kids: Vec<DeepRow>,
+}
+
+/// One tree row (the constructor for the nested literals below).
+fn row(name: &'static str, tenths: u64, kids: Vec<DeepRow>) -> DeepRow {
+    DeepRow { name, tenths, kids }
+}
+
+/// The `sunburst_a.png` dataset as nested rows (parent sizes = the child
+/// sums, the area-honest contract). Split across builders for the
+/// workspace 80-line function lint, like the §9 mock tree itself.
+fn deep_rows() -> Vec<DeepRow> {
+    let mut kids = deep_projects();
+    kids.extend(deep_videos());
+    kids.extend(deep_tail());
+    vec![row("data", 1824, kids)]
+}
+
+/// The `projects` branch (five levels deep under `checkpoints`).
+fn deep_projects() -> Vec<DeepRow> {
+    vec![row(
+        "projects",
+        468,
+        vec![
+            row(
+                "models",
+                221,
+                vec![
+                    row(
+                        "checkpoints",
+                        138,
+                        vec![row("llm-70b", 87, vec![]), row("vision-xl", 51, vec![])],
+                    ),
+                    row("embeddings", 83, vec![]),
+                ],
+            ),
+            row(
+                "datasets",
+                159,
+                vec![
+                    row(
+                        "corpus-a",
+                        99,
+                        vec![row("shards", 90, vec![]), row("manifest", 9, vec![])],
+                    ),
+                    row("corpus-b", 60, vec![]),
+                ],
+            ),
+            row("over-the-top", 88, vec![]),
+        ],
+    )]
+}
+
+/// The `videos` branch (five levels deep under `q3`).
+fn deep_videos() -> Vec<DeepRow> {
+    vec![row(
+        "videos",
+        402,
+        vec![
+            row(
+                "raw",
+                265,
+                vec![
+                    row(
+                        "2026",
+                        166,
+                        vec![
+                            row(
+                                "q3",
+                                96,
+                                vec![row("cam-a", 54, vec![]), row("cam-b", 42, vec![])],
+                            ),
+                            row("q4", 70, vec![]),
+                        ],
+                    ),
+                    row("2025", 99, vec![]),
+                ],
+            ),
+            row("exports", 137, vec![]),
+        ],
+    )]
+}
+
+/// The remaining ten ring-0 branches (the leaf-heavy tail).
+fn deep_tail() -> Vec<DeepRow> {
+    vec![
+        row(
+            ".cache",
+            286,
+            vec![
+                row("pip", 109, vec![]),
+                row("uv", 84, vec![]),
+                row("thumbnails", 93, vec![]),
+            ],
+        ),
+        row(
+            "downloads",
+            194,
+            vec![row("iso", 126, vec![]), row("archives", 68, vec![])],
+        ),
+        row(
+            "pictures",
+            131,
+            vec![row("2026", 86, vec![]), row("scans", 45, vec![])],
+        ),
+        row("backup", 104, vec![]),
+        row("music", 71, vec![]),
+        row("vm-images", 60, vec![]),
+        row("src", 42, vec![]),
+        row("misc", 28, vec![]),
+        row("logs", 22, vec![]),
+        row("tmp", 16, vec![]),
+    ]
+}
+
+/// Emit the synthetic tree pre-order (parents first, the streaming-safe
+/// order) into a completed `FileUsageState` over the `/data` mount.
+fn deep_sunburst_state() -> ott_ui::widgets::file_usage::FileUsageState {
+    let mut nodes: Vec<ott_core::FileNode> = Vec::new();
+    emit_deep(&deep_rows(), u32::MAX, &mut nodes);
+    // Self-inclusive subtree dir counts (the §9 contract grammar, reverse
+    // pre-order settles children first) so the hub agrees with the band.
+    for idx in (0..nodes.len()).rev() {
+        let mut dirs = 1u64;
+        for n in &nodes {
+            if n.parent == idx as u32 {
+                dirs += n.dir_count;
+            }
+        }
+        nodes[idx].dir_count = dirs;
+    }
+    let summary = ott_core::ScanSummary {
+        root: std::path::PathBuf::from("/data"),
+        total_bytes: nodes[0].size_bytes,
+        total_files: 0,
+        total_dirs: nodes.len() as u64,
+        skipped_dirs: 0,
+        elapsed: std::time::Duration::from_millis(900),
+        cancelled: false,
+        capped: false,
+        complete: true,
+        top_files: vec![],
+    };
+    let mut state = ott_ui::widgets::file_usage::FileUsageState::from_arena(
+        "/data",
+        nodes,
+        vec![],
+        Some(summary),
+        ott_ui::widgets::file_usage::ScanState::Completed,
+    );
+    // The mock's top band: /DATA 182.4 / 256.0 GiB (71 %).
+    state.set_volume("256 GB");
+    state.set_partition(182_400_000_000, 256_000_000_000);
+    state
+}
+
+/// Recursive pre-order emit of the synthetic rows into the arena.
+fn emit_deep(rows: &[DeepRow], parent: u32, nodes: &mut Vec<ott_core::FileNode>) {
+    for r in rows {
+        let idx = nodes.len() as u32;
+        nodes.push(ott_core::FileNode {
+            parent,
+            name: r.name.to_owned(),
+            size_bytes: r.tenths * 100_000_000,
+            self_bytes: r.tenths * 100_000_000,
+            file_count: 0,
+            dir_count: 1,
+            skipped: 0,
+            flags: ott_core::NodeFlags::empty(),
+        });
+        emit_deep(&r.kids, idx, nodes);
+    }
 }
 
 /// FU4 target: the frame is deterministic mock data — one frame, ready.

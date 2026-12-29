@@ -1,8 +1,9 @@
 //! FU5 unit tests: the shared cell model (sized children, subdivision
 //! branch, boundary footnote), the pure sunburst polar math (geom, hit-test,
-//! tessellation), the treemap flatten/re-rank + area conservation, the
-//! tooltip grammar and the painted interaction parity (click-to-drill +
-//! cursor) through the two-pass click harness.
+//! tessellation), the FU3 depth wiring + wrapped-legend containment, the
+//! treemap flatten/re-rank + area conservation, the tooltip grammar and the
+//! painted interaction parity (click-to-drill + cursor) through the
+//! two-pass click harness.
 
 use eframe::egui::{self, Pos2, Rect, Vec2};
 
@@ -77,14 +78,17 @@ fn drill_into_deep_pushes_the_ancestor_chain() {
 fn sunburst_polar_hit_maps_points_to_cells() {
     let plot = Rect::from_min_size(
         Pos2::ZERO,
-        Vec2::new(body().width(), body().height() - viz::sunburst::LEGEND_H),
+        Vec2::new(
+            body().width(),
+            body().height() - viz::sunburst::legend_height(1),
+        ),
     );
-    let g = viz::sunburst::geom(plot);
+    let g = viz::sunburst::geom(plot, 2);
     let state = FileUsageState::mock_completed();
-    let paints = viz::sunburst::allocate(&viz::data(&state), &g);
+    let paints = viz::sunburst::allocate(&state, &g, 2);
     // Ring 0, mid-band, ~17° clockwise from 12: inside the first arc
     // (Projects, size-desc from 12 o'clock).
-    let p = viz::sunburst::point_at(&g, (g.hole + g.r1) as f64 / 2.0, 0.3);
+    let p = viz::sunburst::point_at(&g, ((g.hole + g.radii[1]) / 2.0) as f64, 0.3);
     assert_eq!(
         viz::sunburst::hit_at(&g, p, &paints).map(|h| h.idx),
         Some(IDX_PROJECTS)
@@ -96,7 +100,7 @@ fn sunburst_polar_hit_maps_points_to_cells() {
     // Ring 1: the largest subdivision kid answers inside its parent arc.
     let q = paints
         .iter()
-        .find(|q| q.inner == g.r1 as f64)
+        .find(|q| q.ring == 1)
         .expect("ring 1 allocated");
     let mid = (q.start + q.end) / 2.0;
     let r = (q.inner + q.outer) / 2.0;
@@ -157,7 +161,7 @@ fn treemap_cell_click_drills_in_parity() {
     let mut state = FileUsageState::mock_completed();
     state.select_mode(Some(VizMode::Treemap.index()));
     click_at(body, Pos2::new(40.0, 200.0), |ui| {
-        viz::paint(ui, body, &mut state)
+        viz::paint(ui, body, &mut state, 5)
     });
     // QW8b/M5: the top-left strip is now the largest *child* (Projects),
     // the taxonomy the ledger and sunburst ring 0 share.
@@ -165,7 +169,7 @@ fn treemap_cell_click_drills_in_parity() {
     let cursor = cursor_icon_at(body, Pos2::new(40.0, 200.0), |ui| {
         let mut st = FileUsageState::mock_completed();
         st.select_mode(Some(VizMode::Treemap.index()));
-        viz::paint(ui, body, &mut st);
+        viz::paint(ui, body, &mut st, 5);
     });
     assert_eq!(cursor, egui::CursorIcon::PointingHand);
 }
@@ -176,15 +180,18 @@ fn sunburst_arc_click_drills_in_parity() {
     let body = body();
     let plot = Rect::from_min_size(
         Pos2::ZERO,
-        Vec2::new(body.width(), body.height() - viz::sunburst::LEGEND_H),
+        Vec2::new(
+            body.width(),
+            body.height() - viz::sunburst::legend_height(1),
+        ),
     );
-    let g = viz::sunburst::geom(plot);
+    let g = viz::sunburst::geom(plot, 2);
     let state = FileUsageState::mock_completed();
-    let paints = viz::sunburst::allocate(&viz::data(&state), &g);
+    let paints = viz::sunburst::allocate(&state, &g, 2);
     let q = &paints[0]; // ring-0 first arc = Projects
     let p = viz::sunburst::point_at(&g, (q.inner + q.outer) / 2.0, (q.start + q.end) / 2.0);
     let mut st = FileUsageState::mock_completed();
-    click_at(body, p, |ui| viz::paint(ui, body, &mut st));
+    click_at(body, p, |ui| viz::paint(ui, body, &mut st, 2));
     assert_eq!(st.current(), IDX_PROJECTS);
 }
 
@@ -195,11 +202,89 @@ fn empty_state_paints_the_no_data_note() {
     let body = body();
     let mut st = FileUsageState::new("~");
     click_at(body, Pos2::new(150.0, 150.0), |ui| {
-        viz::paint(ui, body, &mut st)
+        viz::paint(ui, body, &mut st, 5)
     });
     assert!(st.drill().is_empty());
     st.select_mode(Some(VizMode::Treemap.index()));
     click_at(body, Pos2::new(150.0, 150.0), |ui| {
-        viz::paint(ui, body, &mut st)
+        viz::paint(ui, body, &mut st, 5)
     });
+}
+
+/// FU3: the depth wiring — `allocate` emits rings hub-outward capped by
+/// the sized tree depth (the §9 mock bottoms out at ring 1); every band
+/// rides its sqrt-depth boundary and deeper arcs stay inside their
+/// parent's ring-0 arc.
+#[test]
+fn sunburst_depth_wiring_tiles_the_tree() {
+    let state = FileUsageState::mock_completed();
+    // Depth 5 on the mock tree: the rings stop where the sized tree ends.
+    let g5 = viz::sunburst::geom(body(), 5);
+    assert_eq!(g5.radii.len(), 6, "five rings carry six boundaries");
+    let paints = viz::sunburst::allocate(&state, &g5, 5);
+    let ring0: Vec<_> = paints.iter().filter(|p| p.ring == 0).collect();
+    let ring1: Vec<_> = paints.iter().filter(|p| p.ring == 1).collect();
+    assert_eq!(ring0.len(), 7, "the mock's sized children tile ring 0");
+    assert_eq!(ring1.len(), 3, "Projects' sized kids tile ring 1");
+    assert!(
+        paints.iter().all(|p| p.ring <= 1),
+        "the sized tree ends at ring 1"
+    );
+    // The bands ride the sqrt-depth boundaries.
+    for p in &paints {
+        assert_eq!(p.inner, g5.radii[p.ring] as f64);
+        assert_eq!(p.outer, g5.radii[p.ring + 1] as f64);
+    }
+    // Every ring-1 arc sits inside its ring-0 parent's arc (Projects
+    // leads); the θ telescope sums to within float rounding, so the
+    // containment check rides a tiny epsilon.
+    let projects = ring0[0];
+    for p in &ring1 {
+        assert!(
+            p.start >= projects.start - 1e-9 && p.end <= projects.end + 1e-9,
+            "ring-1 arc [{}, {}) escaped the parent arc [{}, {})",
+            p.start,
+            p.end,
+            projects.start,
+            projects.end
+        );
+    }
+    // Depth 1 collapses to the bare ring 0.
+    let g1 = viz::sunburst::geom(body(), 1);
+    let paints1 = viz::sunburst::allocate(&state, &g1, 1);
+    assert_eq!(paints1.len(), 7);
+    assert!(paints1.iter().all(|p| p.ring == 0));
+}
+
+/// FU3: the wrapped legend — entries wrap into rows that fit the pane
+/// width (every row inside the side padding, nothing dropped when the
+/// pane is wide), and the row cap drops the overflow honestly on a
+/// narrow pane.
+#[test]
+fn legend_wraps_inside_the_pane_and_caps_honestly() {
+    let state = FileUsageState::mock_completed();
+    let data = viz::data(&state);
+    let body = body();
+    let avail = body.width() - 2.0 * viz::sunburst::LEGEND_PAD_X;
+    // Wide pane: all 7 entries kept, rows within the cap + padding.
+    let mut wide = Vec::new();
+    click_at(body, Pos2::new(4.0, 4.0), |ui| {
+        wide = viz::sunburst::legend_layout(ui, body.width(), &data);
+    });
+    assert!(!wide.is_empty());
+    assert!(wide.len() <= viz::sunburst::LEGEND_MAX_ROWS);
+    assert!(wide.iter().all(|r| r.total <= avail));
+    let kept: usize = wide.iter().map(|r| r.items.len()).sum();
+    assert_eq!(kept, data.kids.len(), "a wide pane drops nothing");
+    // Narrow pane: one entry per row, capped — the overflow drops.
+    let mut narrow = Vec::new();
+    click_at(body, Pos2::new(4.0, 4.0), |ui| {
+        narrow = viz::sunburst::legend_layout(ui, 150.0, &data);
+    });
+    assert_eq!(narrow.len(), viz::sunburst::LEGEND_MAX_ROWS);
+    assert!(narrow
+        .iter()
+        .all(|r| r.total <= 150.0 - 2.0 * viz::sunburst::LEGEND_PAD_X));
+    let kept: usize = narrow.iter().map(|r| r.items.len()).sum();
+    assert!(kept < data.kids.len(), "the row cap drops overflow");
 }

@@ -1,10 +1,12 @@
-//! FU5 visualization painters: the monochrome luminance-ranked sunburst and
-//! squarified treemap inside the framed viz body (the FU4 frame owns
-//! everything around it). Both painters share one cell model ([`VizData`]):
-//! the current node's size-desc children with positive size (boundary stubs
-//! excluded — `NO SIZE = NO AREA`; the ledger chip carries their story)
-//! plus the subdivision branch (the largest kid that owns sized children),
-//! which ring 2 / the depth-2 blocks draw.
+//! FU5 visualization painters: the Option A hued sunburst (FU3 — the
+//! approved muted branch-hue exception via [`palette`]; every other
+//! surface stays monochrome) and the squarified treemap inside the framed
+//! viz body (the FU4 frame owns everything around it). Both painters share
+//! one cell model ([`VizData`]): the current node's size-desc children
+//! with positive size (boundary stubs excluded — `NO SIZE = NO AREA`; the
+//! ledger chip carries their story) plus the subdivision branch (the
+//! largest kid that owns sized children), which the treemap's depth-2
+//! blocks draw.
 //!
 //! Interaction parity: every cell is a click target routed through
 //! [`FileUsageState::drill_into_deep`], so the breadcrumb + ledger re-root
@@ -12,6 +14,7 @@
 //! sharp monochrome tooltip readout. `#c40606` never fires in this feature
 //! (the r2 palette note — no ≥90% / critical / firing state here).
 
+pub mod palette;
 pub mod sunburst;
 pub mod treemap;
 
@@ -244,13 +247,15 @@ pub fn paint_no_data(ui: &mut egui::Ui, rect: Rect) {
 }
 
 /// Renders the viz body for the current mode. The narrow-viewport drop
-/// guard leaves the framed body empty rather than drawing a crushed graphic.
-pub fn paint(ui: &mut egui::Ui, rect: Rect, state: &mut FileUsageState) {
+/// guard leaves the framed body empty rather than drawing a crushed
+/// graphic. `sunburst_depth` is the FU1 config depth the sunburst ring
+/// layout reads (the treemap keeps its FU4 depth-2 grammar until FU4).
+pub fn paint(ui: &mut egui::Ui, rect: Rect, state: &mut FileUsageState, sunburst_depth: usize) {
     if rect.width() < 80.0 || rect.height() < 80.0 {
         return;
     }
     match state.mode() {
-        VizMode::Sunburst => sunburst::paint(ui, rect, state),
+        VizMode::Sunburst => sunburst::paint(ui, rect, state, sunburst_depth),
         VizMode::Treemap => treemap::paint(ui, rect, state),
     }
 }

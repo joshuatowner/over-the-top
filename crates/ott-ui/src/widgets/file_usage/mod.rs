@@ -19,9 +19,10 @@
 //! readout and their chips (`COMPLETED` / `CANCELLED` / `PARTIAL` / `ERROR`).
 //!
 //! Red discipline: `#c40606` never fires in this feature (no ≥90% / critical
-//! / firing state — the r2 palette note); the ledger bars share the
-//! white→`#383838` luminance rank ladder ([`rank_color`]) with the FU5
-//! fills. Row actions are the only per-row affordances and are strictly
+//! / firing state — the r2 palette note); the ledger bars ride the
+//! white→`#383838` luminance rank ladder ([`rank_color`]) — the sunburst's
+//! FU3 Option A branch hues ([`viz::palette`]) are the one approved colour
+//! exception. Row actions are the only per-row affordances, strictly
 //! non-destructive (E14 §5: Reveal + Copy path; zero delete/move/rename).
 
 pub mod chrome;
@@ -448,14 +449,16 @@ fn empty_node() -> FileNode {
 
 /// Renders the whole file-usage surface into the shell content `rect`:
 /// header-band extras (meta + mode toggle) → FU2 partition band → stats
-/// band → breadcrumb bar → body (viz frame left, ledger right). Interaction
-/// (toggle, breadcrumb, drill, row actions) is owned here; the painters stay
-/// pure over [`FileUsageState`].
+/// band → breadcrumb bar → body (viz frame left, ledger right).
+/// `sunburst_depth` is the FU1 config depth the sunburst ring layout
+/// reads. Interaction (toggle, breadcrumb, drill, row actions) is owned
+/// here; the painters stay pure over [`FileUsageState`].
 pub fn render(
     ui: &mut egui::Ui,
     rect: Rect,
     state: &mut FileUsageState,
     opener: &dyn RevealOpener,
+    sunburst_depth: usize,
 ) {
     chrome::paint_header_band(ui, rect, state);
     let part_rect = Rect::from_min_size(
@@ -487,7 +490,7 @@ pub fn render(
         ),
     );
     chrome::paint_viz_frame(ui, left);
-    viz::paint(ui, left, state);
+    viz::paint(ui, left, state, sunburst_depth);
     ledger::paint_ledger(ui, right, state, opener);
 }
 

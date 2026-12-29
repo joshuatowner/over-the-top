@@ -1945,7 +1945,7 @@ fn sysinfo_full_viewport_at_compact_size_and_export() {
 /// The S4 settings form label grammar, asserted when the shell opens. The
 /// GPU strip has no toggle row (visibility is probe-driven) — only its poll
 /// cadence remains editable.
-const SETTINGS_FORM_LABELS: [&str; 17] = [
+const SETTINGS_FORM_LABELS: [&str; 19] = [
     "SETTINGS",
     "POLLING",
     "POLL INTERVAL",
@@ -1961,6 +1961,8 @@ const SETTINGS_FORM_LABELS: [&str; 17] = [
     "WINDOW MODE",
     "FILE",
     "CONFIG PATH",
+    "SUNBURST DEPTH",
+    "TREEMAP DEPTH",
     "RESET DEFAULTS",
     "SAVE",
 ];

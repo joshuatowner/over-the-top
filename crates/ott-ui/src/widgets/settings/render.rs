@@ -27,9 +27,11 @@ const VALUE_INK: Color32 = theme::PRIMARY;
 const ERROR: Color32 = theme::ERROR;
 /// Disabled-ink `#5C5C5C`.
 const DISABLED_INK: Color32 = theme::INK_DIM;
-/// Stepper step sizes: 100ms for intervals, 10 for the sample ring.
+/// Stepper step sizes: 100ms for intervals, 10 for the sample ring, 1 for
+/// the FU1 depth fields.
 pub const STEP_MS: i64 = 100;
 pub const STEP_SAMPLES: i64 = 10;
+pub const STEP_DEPTH: i64 = 1;
 /// Selector labels in [`ott_core::DetailWindowMode`] variant order.
 pub const MODE_LABELS: [&str; 4] = ["Auto", "Inline Modal", "Inline Full", "Native Window"];
 
@@ -174,11 +176,12 @@ fn section(ui: &egui::Ui, at: Pos2, width: f32, title: &str) {
     );
 }
 
-/// The five stepper rows: label, clickable `[-]`/`[+]`, value box. Two
+/// The seven stepper rows: label, clickable `[-]`/`[+]`, value box. Two
 /// passes — hit-tests first, painting second — so the painter's immutable
 /// borrow of `ui` never outlives a mutable `allocate_rect`. The GPU poll
 /// interval stays editable regardless of GPU presence (the strip's
-/// visibility is probe-driven, but the cadence is always configurable).
+/// visibility is probe-driven, but the cadence is always configurable). The
+/// FU1 File Usage depth steppers ride the FILE section (right column).
 fn paint_steppers(ui: &mut egui::Ui, state: &mut SettingsState, geo: &FieldRects) {
     let rows = [
         (Field::Poll, "POLL INTERVAL", STEP_MS, geo.poll),
@@ -191,6 +194,18 @@ fn paint_steppers(ui: &mut egui::Ui, state: &mut SettingsState, geo: &FieldRects
             geo.process,
         ),
         (Field::GpuPoll, "GPU POLL INTERVAL", STEP_MS, geo.gpu_poll),
+        (
+            Field::SunburstDepth,
+            "SUNBURST DEPTH",
+            STEP_DEPTH,
+            geo.sunburst,
+        ),
+        (
+            Field::TreemapDepth,
+            "TREEMAP DEPTH",
+            STEP_DEPTH,
+            geo.treemap,
+        ),
     ];
     for (field, _, step, row) in rows {
         if clicked(ui, row.minus, true) {

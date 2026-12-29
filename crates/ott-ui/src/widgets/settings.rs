@@ -18,14 +18,17 @@
 
 use std::path::PathBuf;
 
-use ott_core::{Config, DetailWindowMode, MIN_POLL_INTERVAL_MS};
+use ott_core::{
+    Config, DetailWindowMode, MAX_SUNBURST_DEPTH, MAX_TREEMAP_DEPTH, MIN_POLL_INTERVAL_MS,
+    MIN_SUNBURST_DEPTH, MIN_TREEMAP_DEPTH,
+};
 
 mod layout;
 mod render;
 mod rules;
 
 pub use layout::{layout, FieldRects, RowRects};
-pub use render::{render_settings, MODE_LABELS, STEP_MS, STEP_SAMPLES};
+pub use render::{render_settings, MODE_LABELS, STEP_DEPTH, STEP_MS, STEP_SAMPLES};
 pub use rules::{paint_section_toggle, render_rules_editor, RuleAction};
 
 /// QW8b/M2: the Settings modal panel size — content-fitted to the two-column
@@ -42,7 +45,7 @@ const HISTORY_MAX: u64 = 1_000;
 /// Save feedback (status line, dim ink — the banner stays error-only).
 const SAVED_MSG: &str = "saved — display mode live; intervals & probes on restart";
 
-/// The five stepper-editable numeric fields.
+/// The seven stepper-editable numeric fields.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Field {
     /// `poll_interval_ms` (floor [`MIN_POLL_INTERVAL_MS`]).
@@ -56,6 +59,12 @@ pub enum Field {
     /// `gpu_poll_interval_ms` — always editable (the strip's visibility is
     /// probe-driven, the cadence stays configurable).
     GpuPoll,
+    /// FU1: `sunburst_depth` — the File Usage sunburst ring depth
+    /// (`1..=8`, the FILE section's viz control).
+    SunburstDepth,
+    /// FU1: `treemap_depth` — the File Usage treemap nesting depth
+    /// (`1..=6`, under the sunburst row).
+    TreemapDepth,
 }
 
 /// The editable Settings form: draft config + selector choices + file/status
@@ -128,6 +137,13 @@ impl SettingsState {
                 errs.push(format!("{name} must not be empty"));
             }
         }
+        // FU1: the FILE section's depth steppers validate last — their rows
+        // paint after the NETWORK text targets.
+        for field in [Field::SunburstDepth, Field::TreemapDepth] {
+            if let Some(err) = field_error(field, &self.draft) {
+                errs.push(err);
+            }
+        }
         errs
     }
 
@@ -151,6 +167,8 @@ impl SettingsState {
             Field::Process => nudge_u64(&mut self.draft.process_poll_interval_ms, delta),
             Field::GpuPoll => nudge_u64(&mut self.draft.gpu_poll_interval_ms, delta),
             Field::History => nudge_usize(&mut self.draft.history_samples, delta),
+            Field::SunburstDepth => nudge_usize(&mut self.draft.sunburst_depth, delta),
+            Field::TreemapDepth => nudge_usize(&mut self.draft.treemap_depth, delta),
         }
         self.status = None;
     }
@@ -273,6 +291,21 @@ pub fn field_error(field: Field, c: &Config) -> Option<String> {
             MAX_INTERVAL_MS,
             " ms",
         ),
+        // FU1: the File Usage viz depths — dimensionless ring/level counts.
+        Field::SunburstDepth => (
+            "sunburst_depth",
+            c.sunburst_depth as u64,
+            MIN_SUNBURST_DEPTH as u64,
+            MAX_SUNBURST_DEPTH as u64,
+            "",
+        ),
+        Field::TreemapDepth => (
+            "treemap_depth",
+            c.treemap_depth as u64,
+            MIN_TREEMAP_DEPTH as u64,
+            MAX_TREEMAP_DEPTH as u64,
+            "",
+        ),
     };
     if value < min || value > max {
         Some(format!("{key} = {value} must be {min}-{max}{unit}"))
@@ -289,9 +322,11 @@ pub fn field_value(field: Field, c: &Config) -> String {
         Field::Memory => c.memory_poll_interval_ms,
         Field::Process => c.process_poll_interval_ms,
         Field::GpuPoll => c.gpu_poll_interval_ms,
+        Field::SunburstDepth => c.sunburst_depth as u64,
+        Field::TreemapDepth => c.treemap_depth as u64,
     };
     match field {
-        Field::History => value.to_string(),
+        Field::History | Field::SunburstDepth | Field::TreemapDepth => value.to_string(),
         _ => format!("{value} ms"),
     }
 }

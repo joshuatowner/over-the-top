@@ -66,6 +66,24 @@ pub const DEFAULT_PROCESS_POLL_INTERVAL_MS: u64 = 3_000;
 /// Milliseconds between GPU/VRAM polls (v1 `gpu.timing.updateInterval`: 4000).
 pub const DEFAULT_GPU_POLL_INTERVAL_MS: u64 = 4_000;
 
+/// FU1: default File Usage sunburst ring depth — the concentric rings drawn
+/// from the mount root outward (clamped to
+/// `MIN_SUNBURST_DEPTH..=MAX_SUNBURST_DEPTH` at load and use).
+pub const DEFAULT_SUNBURST_DEPTH: usize = 5;
+
+/// FU1: default File Usage treemap nesting depth — the container header
+/// strips rendered before the leaf cells (clamped to
+/// `MIN_TREEMAP_DEPTH..=MAX_TREEMAP_DEPTH` at load and use).
+pub const DEFAULT_TREEMAP_DEPTH: usize = 2;
+
+/// FU1: sunburst ring-depth bounds (inclusive).
+pub const MIN_SUNBURST_DEPTH: usize = 1;
+pub const MAX_SUNBURST_DEPTH: usize = 8;
+
+/// FU1: treemap nesting-depth bounds (inclusive).
+pub const MIN_TREEMAP_DEPTH: usize = 1;
+pub const MAX_TREEMAP_DEPTH: usize = 6;
+
 /// W3: default logical UI zoom — `0.0` means **auto**: windowed runs keep
 /// var_c's ~1920pt sweet-spot proportions on huge raw-pixel displays (a 4K
 /// panel zooms to 2.0), while explicit values (`> 0.0`) pin the scale.
@@ -155,6 +173,19 @@ pub struct Config {
     /// loading with the chrome off.
     #[serde(default)]
     pub alerts_bar_enabled: bool,
+    /// FU1: File Usage sunburst ring depth (default 5, clamped `1..=8`).
+    /// The sunburst layout reads this through
+    /// [`effective_sunburst_depth`](Self::effective_sunburst_depth). No
+    /// field-level `#[serde(default)]` here on purpose: the container-level
+    /// attribute back-fills missing fields from `Config::default()` (a
+    /// field-level one would fall back to `usize::default()` = 0).
+    pub sunburst_depth: usize,
+    /// FU1: File Usage treemap nesting depth (default 2, clamped `1..=6`).
+    /// The treemap layout reads this through
+    /// [`effective_treemap_depth`](Self::effective_treemap_depth); the
+    /// container-level `#[serde(default)]` back-fills it like the other
+    /// interval fields.
+    pub treemap_depth: usize,
 }
 
 impl Default for Config {
@@ -179,6 +210,10 @@ impl Default for Config {
             // default layout stays bar-free until the user opts in (Alt+A /
             // corner chip), and existing snapshots remain untouched.
             alerts_bar_enabled: false,
+            // FU1: the File Usage viz depths — the sunburst keeps five rings,
+            // the treemap two nesting levels until the user edits them.
+            sunburst_depth: DEFAULT_SUNBURST_DEPTH,
+            treemap_depth: DEFAULT_TREEMAP_DEPTH,
         }
     }
 }
@@ -231,6 +266,15 @@ impl Config {
         match toml::from_str::<Self>(&text) {
             Ok(mut config) => {
                 config.poll_interval_ms = config.poll_interval_ms.max(MIN_POLL_INTERVAL_MS);
+                // FU1: the depth fields clamp into their sane bands — a
+                // hand-edited file can never ask for a zero-ring sunburst or
+                // an absurdly deep treemap.
+                config.sunburst_depth = config
+                    .sunburst_depth
+                    .clamp(MIN_SUNBURST_DEPTH, MAX_SUNBURST_DEPTH);
+                config.treemap_depth = config
+                    .treemap_depth
+                    .clamp(MIN_TREEMAP_DEPTH, MAX_TREEMAP_DEPTH);
                 (config, None)
             }
             Err(err) => (
@@ -262,6 +306,21 @@ impl Config {
     /// in code, which [`Self::load`] already normalizes).
     pub fn effective_poll_interval_ms(&self) -> u64 {
         self.poll_interval_ms.max(MIN_POLL_INTERVAL_MS)
+    }
+
+    /// FU1: the sunburst ring depth actually applied: the configured value
+    /// clamped to `MIN_SUNBURST_DEPTH..=MAX_SUNBURST_DEPTH` (covers configs
+    /// built in code, which [`Self::load`] already normalizes).
+    pub fn effective_sunburst_depth(&self) -> usize {
+        self.sunburst_depth
+            .clamp(MIN_SUNBURST_DEPTH, MAX_SUNBURST_DEPTH)
+    }
+
+    /// FU1: the treemap nesting depth actually applied: the configured value
+    /// clamped to `MIN_TREEMAP_DEPTH..=MAX_TREEMAP_DEPTH`.
+    pub fn effective_treemap_depth(&self) -> usize {
+        self.treemap_depth
+            .clamp(MIN_TREEMAP_DEPTH, MAX_TREEMAP_DEPTH)
     }
 
     /// Load from the platform default config path, or defaults if absent.

@@ -23,6 +23,9 @@ fn defaults_are_applied() {
     // v1's 4s cadence.
     assert_eq!(cfg.gpu_poll_interval_ms, 4_000);
     // C3 §2: detail surfaces open in the size-aware auto mode.
+    // (The FU1 depth defaults ride their dedicated
+    // `depths_default_backfill_and_clamp` test — this function sits at the
+    // workspace cognitive-complexity ceiling.)
     assert_eq!(cfg.detail_window_mode, DetailWindowMode::Auto);
 }
 
@@ -50,7 +53,9 @@ fn partial_toml_fills_in_defaults() {
         defaults.process_poll_interval_ms
     );
     assert_eq!(cfg.gpu_poll_interval_ms, DEFAULT_GPU_POLL_INTERVAL_MS);
-    // C3 §2: pre-C3 TOML keeps loading — the new field falls back.
+    // C3 §2: pre-C3 TOML keeps loading — the new field falls back. (The FU1
+    // depth back-fill rides `depths_default_backfill_and_clamp` — this
+    // function sits at the workspace cognitive-complexity ceiling.)
     assert_eq!(cfg.detail_window_mode, DetailWindowMode::Auto);
 }
 
@@ -193,6 +198,8 @@ fn round_trips_through_toml() {
         detail_window_mode: DetailWindowMode::InlineFull,
         ui_scale: 1.5,
         alerts_bar_enabled: true,
+        sunburst_depth: 6,
+        treemap_depth: 3,
     };
     let text = cfg.to_toml().unwrap();
     let parsed: Config = toml::from_str(&text).unwrap();
@@ -218,6 +225,46 @@ fn ui_scale_defaults_and_backfills() {
     assert_eq!(Config::default().ui_scale, DEFAULT_UI_SCALE);
     let cfg: Config = toml::from_str("poll_interval_ms = 500").unwrap();
     assert_eq!(cfg.ui_scale, DEFAULT_UI_SCALE);
+}
+
+/// FU1: the File Usage depth fields default (sunburst 5, treemap 2),
+/// back-fill from `Default` in partial TOML files, clamp out-of-band values
+/// into their bands on load, and the effective accessors cover code-built
+/// configs.
+#[test]
+fn depths_default_backfill_and_clamp() {
+    assert_eq!(Config::default().sunburst_depth, DEFAULT_SUNBURST_DEPTH);
+    assert_eq!(Config::default().treemap_depth, DEFAULT_TREEMAP_DEPTH);
+    let cfg: Config = toml::from_str("poll_interval_ms = 500").unwrap();
+    assert_eq!(cfg.sunburst_depth, DEFAULT_SUNBURST_DEPTH);
+    assert_eq!(cfg.treemap_depth, DEFAULT_TREEMAP_DEPTH);
+
+    // Out-of-band values clamp into their bands on load.
+    let dir = std::env::temp_dir().join("ott-config-depth-test");
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("config.toml");
+    std::fs::write(&path, "sunburst_depth = 99\ntreemap_depth = 0\n").unwrap();
+    let cfg = Config::load(&path);
+    assert_eq!(cfg.sunburst_depth, MAX_SUNBURST_DEPTH);
+    assert_eq!(cfg.treemap_depth, MIN_TREEMAP_DEPTH);
+    std::fs::remove_dir_all(&dir).ok();
+
+    // Code-built configs clamp at use time instead.
+    let wild = Config {
+        sunburst_depth: 0,
+        treemap_depth: 100,
+        ..Config::default()
+    };
+    assert_eq!(wild.effective_sunburst_depth(), MIN_SUNBURST_DEPTH);
+    assert_eq!(wild.effective_treemap_depth(), MAX_TREEMAP_DEPTH);
+    assert_eq!(
+        Config::default().effective_sunburst_depth(),
+        DEFAULT_SUNBURST_DEPTH
+    );
+    assert_eq!(
+        Config::default().effective_treemap_depth(),
+        DEFAULT_TREEMAP_DEPTH
+    );
 }
 
 /// C3 §2: `detail_window_mode` serializes as lowercase snake_case and

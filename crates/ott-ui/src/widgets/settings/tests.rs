@@ -73,6 +73,42 @@ fn steppers_nudge_and_saturate() {
     assert_eq!(st.draft.history_samples, 10);
 }
 
+/// FU1: the depth steppers nudge by 1 and validate against their bands —
+/// stepping the sunburst below 1 flags `sunburst_depth = 0 must be 1-8`
+/// (the banner trigger), and the stepper climbing past the ceiling is
+/// caught by the same range check.
+#[test]
+fn depth_steppers_nudge_and_validate() {
+    let mut st = state();
+    assert_eq!(st.draft.sunburst_depth, 5);
+    assert_eq!(st.draft.treemap_depth, 2);
+    assert_eq!(field_value(Field::SunburstDepth, &st.draft), "5");
+    assert_eq!(field_value(Field::TreemapDepth, &st.draft), "2");
+
+    // Below the floor: saturating nudge + the range check.
+    for _ in 0..6 {
+        st.step(Field::SunburstDepth, -STEP_DEPTH);
+    }
+    assert_eq!(st.draft.sunburst_depth, 0, "saturates, never wraps");
+    let errs = st.errors();
+    assert!(
+        errs.iter().any(|e| e == "sunburst_depth = 0 must be 1-8"),
+        "got: {errs:?}"
+    );
+    st.step(Field::SunburstDepth, STEP_DEPTH);
+    assert!(st.errors().is_empty(), "1 is the floor, valid again");
+
+    // Past the ceiling the same check catches it (the treemap tops at 6).
+    for _ in 0..5 {
+        st.step(Field::TreemapDepth, STEP_DEPTH);
+    }
+    assert_eq!(st.draft.treemap_depth, 7);
+    assert!(st
+        .errors()
+        .iter()
+        .any(|e| e == "treemap_depth = 7 must be 1-6"));
+}
+
 /// RESET DEFAULTS restores the draft and reports a dim status line; the
 /// banner is no longer an error.
 #[test]
@@ -187,6 +223,12 @@ fn layout_keeps_controls_inside_content() {
         geo.mode,
         geo.config_path,
         geo.geoip,
+        geo.sunburst.minus,
+        geo.sunburst.value,
+        geo.sunburst.plus,
+        geo.treemap.minus,
+        geo.treemap.value,
+        geo.treemap.plus,
         geo.reset,
         geo.save,
         geo.banner,
@@ -199,6 +241,10 @@ fn layout_keeps_controls_inside_content() {
     // PA10: the geo row + its footnote stay inside the content too.
     assert!(content.contains_rect(geo.geoip));
     assert!(geo.geoip_note.y <= content.max.y);
+    // FU1: the depth steppers ride under the geo footnote, above the band.
+    assert!(geo.sunburst.value.min.y > geo.geoip_note.y);
+    assert!(geo.treemap.value.min.y > geo.sunburst.value.min.y);
+    assert!(geo.treemap.plus.max.y <= geo.reset.min.y);
     // Left-to-right order inside a row: value box, `[-]`, `[+]`.
     assert!(geo.poll.value.max.x <= geo.poll.minus.min.x);
     assert!(geo.poll.minus.max.x <= geo.poll.plus.min.x);
@@ -235,6 +281,8 @@ fn controls_report_expected_cursor_icons() {
         ("poll [+]", geo.poll.plus.center()),
         ("GPU poll [-]", geo.gpu_poll.minus.center()),
         ("GPU poll [+]", geo.gpu_poll.plus.center()),
+        ("sunburst depth [-]", geo.sunburst.minus.center()),
+        ("treemap depth [+]", geo.treemap.plus.center()),
         ("interface selector", geo.interface.center()),
         ("window-mode selector", geo.mode.center()),
         ("RESET DEFAULTS", geo.reset.center()),

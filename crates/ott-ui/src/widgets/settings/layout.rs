@@ -69,6 +69,11 @@ pub struct FieldRects {
     pub geoip: Rect,
     /// PA10: the geo attribution footnote anchor (under the geoip row).
     pub geoip_note: Pos2,
+    /// FU1: the `SUNBURST DEPTH` stepper row (FILE section, under the geo
+    /// footnote).
+    pub sunburst: RowRects,
+    /// FU1: the `TREEMAP DEPTH` stepper row (under the sunburst row).
+    pub treemap: RowRects,
     /// RESET DEFAULTS button.
     pub reset: Rect,
     /// SAVE button.
@@ -136,6 +141,8 @@ pub fn layout(content: Rect) -> FieldRects {
         config_path: right.config_path,
         geoip: right.geoip,
         geoip_note: right.geoip_note,
+        sunburst: right.sunburst,
+        treemap: right.treemap,
         reset,
         save,
         banner,
@@ -176,6 +183,10 @@ struct RightColumn {
     geoip: Rect,
     /// PA10: the attribution footnote anchor (under the geoip row).
     geoip_note: Pos2,
+    /// FU1: the `SUNBURST DEPTH` stepper row (under the geo footnote).
+    sunburst: RowRects,
+    /// FU1: the `TREEMAP DEPTH` stepper row (under the sunburst row).
+    treemap: RowRects,
     file_title: Pos2,
 }
 
@@ -204,6 +215,12 @@ fn right_column(rx: f32, col_w: f32, first_row_y: f32) -> RightColumn {
         Vec2::new(col_w, FIELD_H),
     );
     let geoip_note = Pos2::new(rx, geoip.max.y + 8.0);
+    // FU1: the File Usage depth steppers ride under the geo footnote — the
+    // FILE section's viz-depth controls (the settings modal's only depth UI;
+    // the File Usage modal itself carries no inline steppers).
+    let depth_y = geoip_note.y + 12.0;
+    let sunburst = row_rects(rx, depth_y, col_w);
+    let treemap = row_rects(rx, depth_y + ROW_PITCH, col_w);
     RightColumn {
         interface,
         ping,
@@ -211,6 +228,8 @@ fn right_column(rx: f32, col_w: f32, first_row_y: f32) -> RightColumn {
         config_path,
         geoip,
         geoip_note,
+        sunburst,
+        treemap,
         file_title: Pos2::new(rx, file_y),
     }
 }

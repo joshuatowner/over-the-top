@@ -32,15 +32,19 @@ impl RevealOpener for RecordingReveal {
     }
 }
 
-/// Render seam pinned to the contract sunburst depth (FU3) — the chrome
-/// tests pin the surface grammar, not the ring count.
+/// Render seam pinned to the contract depths (FU3/FU4) — the chrome tests
+/// pin the surface grammar, not the ring/nest counts.
 fn render_at_depth(
     ui: &mut egui::Ui,
     rect: Rect,
     state: &mut FileUsageState,
     opener: &dyn RevealOpener,
 ) {
-    crate::widgets::file_usage::render(ui, rect, state, opener, ott_core::DEFAULT_SUNBURST_DEPTH)
+    let depths = crate::widgets::file_usage::viz::VizDepths {
+        sunburst: ott_core::DEFAULT_SUNBURST_DEPTH,
+        treemap: ott_core::DEFAULT_TREEMAP_DEPTH,
+    };
+    crate::widgets::file_usage::render(ui, rect, state, opener, depths)
 }
 
 /// The mock contract's arena indices (E12 §9 pre-order).

@@ -1,18 +1,24 @@
-//! FU5 treemap painter: the squarified area = GB treemap (FU3 Bruls solver,
-//! R05 `2 PX GAPS`) over the shared [`VizData`] cells — QW8b/M5: the
-//! child-level taxonomy, the same nodes the ledger lists and the sunburst's
-//! ring 0 tiles (the mode toggle never swaps taxonomies under one
-//! breadcrumb); the subdivision branch stays a drill target, never a flat
-//! replacement. Fills from the [`super::rank_color`] ladder with
-//! contrast-safe labels and the `1 SKIPPED` chip on skipped cells (FU2:
-//! the mount-boundary footnote is stripped — boundary stubs carry no size,
-//! so `NO SIZE = NO AREA` is the whole story). Hover outlines the cell +
-//! tooltip; clicks drill via [`FileUsageState::drill_into_deep`].
-//! `#c40606` never fires here.
+//! FU4/FU5 treemap painter: the squarified area = GB treemap (FU3 Bruls
+//! solver, R05 `2 PX GAPS`) over the shared [`VizData`] cells — QW8b/M5:
+//! the child-level taxonomy, the same nodes the ledger lists and the
+//! sunburst's ring 0 tiles (the mode toggle never swaps taxonomies under
+//! one breadcrumb); the subdivision branch stays a drill target, never a
+//! flat replacement. FU4: at `treemap_depth >= 2` every container that
+//! clears the micro-sliver guard reserves a title strip (name left, GB
+//! right, closed by a 1px rule) and squarifies its own sized children
+//! into the body below on the shared luminance ladder, recursively to the
+//! configured depth (strictly monochrome — the FU3 hue exception stays
+//! sunburst-only). Fills otherwise come from the
+//! [`super::rank_color`] ladder with contrast-safe labels, the `1 SKIPPED`
+//! chip on skipped cells and the PA5 FU-3 legend for dropped names. Hover
+//! outlines the cell + tooltip; clicks drill via
+//! [`FileUsageState::drill_into_deep`]. `#c40606` never fires here.
 
 use eframe::egui::{self, Align2, Color32, Pos2, Rect, Sense, Stroke, StrokeKind, Vec2};
 
-use ott_core::squarified_treemap;
+use ott_core::{nested_treemap, NestedTile, MAX_TREEMAP_DEPTH, MIN_TREEMAP_DEPTH};
+
+use super::treemap_tree::{build_tree, nested_opts, to_groups, TreeNode};
 
 use crate::{
     theme,
@@ -47,6 +53,42 @@ pub const CHIP_MIN_H: f32 = 78.0;
 pub const CHIP_TOP: f32 = 58.0;
 /// Fill brightness above which labels invert to the dark ink.
 pub const BRIGHT_FLOOR: u8 = 140;
+/// FU4: the container title-strip height (the mock's header band).
+pub const HEADER_H: f32 = 16.0;
+/// FU4 nesting guard: a container narrower than this stays flat.
+pub const NEST_MIN_W: f32 = 72.0;
+/// FU4 nesting guard: a container with less body below the header strip
+/// stays flat (together with [`NEST_MIN_W`] this is the micro-sliver
+/// defence — small containers never subdivide into slivers).
+pub const NEST_MIN_BODY_H: f32 = 34.0;
+/// Child label padding inside a nested cell.
+pub const CHILD_PAD: f32 = 6.0;
+/// Child label drop guards (the `name` + `GB` micro pair).
+pub const CHILD_LABEL_MIN_W: f32 = 40.0;
+pub const CHILD_LABEL_MIN_H: f32 = 28.0;
+
+/// One legend entry: a cell whose in-block name could not render whole.
+struct Unlabeled {
+    name: String,
+    bytes: u64,
+    fill: Color32,
+}
+
+/// One laid tile paired with its arena metadata — the painter's recursion
+/// unit (keeps every paint fn inside the workspace argument lint).
+struct TileNode<'a> {
+    tile: &'a NestedTile,
+    node: &'a TreeNode,
+}
+
+/// Paint-time shared context: pointer, tooltip bounds, drill state and
+/// the legend collector.
+struct Ctx<'a> {
+    pointer: Option<Pos2>,
+    bounds: Rect,
+    state: &'a mut FileUsageState,
+    unlabeled: &'a mut Vec<Unlabeled>,
+}
 
 /// The draw list: the child-level taxonomy (QW8b/M5) — exactly the nodes
 /// the ledger lists and the sunburst's ring 0 tiles — globally re-ranked
@@ -70,73 +112,62 @@ pub fn draw_cells(data: &viz::VizData) -> (Vec<viz::Cell>, Vec<usize>) {
     (flat, ranks)
 }
 
-/// Paints the treemap body: squarified cells, labels, chips + per-cell
-/// hover/click interaction.
-pub fn paint(ui: &mut egui::Ui, rect: Rect, state: &mut FileUsageState) {
+/// The tiling field: the body minus the inset and the legend row.
+fn field_rect(rect: Rect) -> Rect {
+    let field_h = (rect.height() - 2.0 * INSET - LEG_H).max(0.0);
+    Rect::from_min_size(
+        rect.min + Vec2::new(INSET, INSET),
+        Vec2::new((rect.width() - 2.0 * INSET).max(0.0), field_h),
+    )
+}
+
+fn to_core(r: Rect) -> ott_core::Rect {
+    ott_core::Rect {
+        x: r.min.x as f64,
+        y: r.min.y as f64,
+        w: r.width() as f64,
+        h: r.height() as f64,
+    }
+}
+
+fn to_egui(r: ott_core::Rect) -> Rect {
+    Rect::from_min_size(
+        Pos2::new(r.x as f32, r.y as f32),
+        Vec2::new(r.w as f32, r.h as f32),
+    )
+}
+
+/// Paints the treemap body: squarified cells (nested containers at
+/// `depth >= 2`), labels, chips + per-cell hover/click interaction.
+pub fn paint(ui: &mut egui::Ui, rect: Rect, state: &mut FileUsageState, depth: usize) {
     let data = viz::data(state);
     if data.kids.is_empty() {
         viz::paint_no_data(ui, rect);
         return;
     }
+    let depth = depth.clamp(MIN_TREEMAP_DEPTH, MAX_TREEMAP_DEPTH);
     let (flat, ranks) = draw_cells(&data);
     let n = flat.len();
-    let field_h = (rect.height() - 2.0 * INSET - LEG_H).max(0.0);
-    let field = Rect::from_min_size(
-        rect.min + Vec2::new(INSET, INSET),
-        Vec2::new((rect.width() - 2.0 * INSET).max(0.0), field_h),
-    );
-    let vals: Vec<f64> = flat.iter().map(|c| c.bytes as f64).collect();
-    let rects = squarified_treemap(
-        &vals,
-        ott_core::Rect {
-            x: field.min.x as f64,
-            y: field.min.y as f64,
-            w: field.width() as f64,
-            h: field.height() as f64,
-        },
-        GAP,
-    );
-    let pointer = ui.ctx().input(|i| i.pointer.interact_pos());
-    let mut unlabeled: Vec<(&viz::Cell, Color32)> = Vec::new();
-    for (i, cell) in flat.iter().enumerate() {
-        let r = &rects[i];
-        if r.w <= 0.0 || r.h <= 0.0 {
-            continue;
-        }
-        let cell_rect = Rect::from_min_size(
-            Pos2::new(r.x as f32, r.y as f32),
-            Vec2::new(r.w as f32, r.h as f32),
-        );
-        let resp = ui
-            .allocate_rect(cell_rect, Sense::click())
-            .on_hover_cursor(egui::CursorIcon::PointingHand);
-        let fill = rank_color(ranks[i], n);
-        ui.painter()
-            .rect_filled(cell_rect, theme::RADIUS_SHARP, fill);
-        if resp.hovered() {
-            ui.painter().rect_stroke(
-                cell_rect,
-                theme::RADIUS_SHARP,
-                Stroke::new(1.0, theme::PRIMARY),
-                StrokeKind::Middle,
+    let field = field_rect(rect);
+    let tree = build_tree(state, &flat, depth);
+    let tiles = nested_treemap(&to_groups(&tree), to_core(field), nested_opts(), GAP, depth);
+    let mut unlabeled: Vec<Unlabeled> = Vec::new();
+    {
+        let mut ctx = Ctx {
+            pointer: ui.ctx().input(|i| i.pointer.interact_pos()),
+            bounds: rect,
+            state,
+            unlabeled: &mut unlabeled,
+        };
+        for (i, (tile, node)) in tiles.iter().zip(&tree).enumerate() {
+            let fill = rank_color(ranks[i], n);
+            paint_tile(
+                ui,
+                TileNode { tile, node },
+                to_egui(tile.rect),
+                fill,
+                &mut ctx,
             );
-        }
-        let readable = cell_rect.width() >= LABEL_MIN_W
-            && cell_rect.height() >= LABEL_MIN_H
-            && paint_labels(ui, cell_rect, cell, fill);
-        if !readable {
-            unlabeled.push((cell, fill));
-        }
-        if cell.skipped > 0 && cell_rect.height() >= CHIP_MIN_H {
-            paint_skip_chip(ui, cell_rect, cell.skipped);
-        }
-        if resp.hovered() {
-            if let Some(p) = pointer {
-                super::paint_tooltip(ui, rect, p, &super::tooltip_lines(state, cell.idx));
-            }
-        }
-        if resp.clicked() {
-            state.drill_into_deep(cell.idx);
         }
     }
     if !unlabeled.is_empty() {
@@ -144,25 +175,214 @@ pub fn paint(ui: &mut egui::Ui, rect: Rect, state: &mut FileUsageState) {
     }
 }
 
+/// One tile: flat cell when it has no kids, nested container otherwise.
+fn paint_tile(ui: &mut egui::Ui, tn: TileNode, r: Rect, fill: Color32, ctx: &mut Ctx) {
+    if r.width() <= 0.0 || r.height() <= 0.0 {
+        return;
+    }
+    if tn.tile.kids.is_empty() {
+        paint_flat_cell(ui, tn, r, fill, ctx);
+    } else {
+        paint_container(ui, tn, r, ctx);
+    }
+}
+
+/// The flat cell: fill, contrast-safe labels, the `1 SKIPPED` chip and the
+/// hover/click interaction (the FU5 body).
+fn paint_flat_cell(ui: &mut egui::Ui, tn: TileNode, r: Rect, fill: Color32, ctx: &mut Ctx) {
+    let resp = ui
+        .allocate_rect(r, Sense::click())
+        .on_hover_cursor(egui::CursorIcon::PointingHand);
+    ui.painter().rect_filled(r, theme::RADIUS_SHARP, fill);
+    if resp.hovered() {
+        ui.painter().rect_stroke(
+            r,
+            theme::RADIUS_SHARP,
+            Stroke::new(1.0, theme::PRIMARY),
+            StrokeKind::Middle,
+        );
+    }
+    let readable =
+        r.width() >= LABEL_MIN_W && r.height() >= LABEL_MIN_H && paint_labels(ui, r, tn.node, fill);
+    if !readable {
+        ctx.unlabeled.push(Unlabeled {
+            name: tn.node.name.clone(),
+            bytes: tn.node.bytes,
+            fill,
+        });
+    }
+    if tn.node.skipped > 0 && r.height() >= CHIP_MIN_H {
+        paint_skip_chip(ui, r, tn.node.skipped);
+    }
+    hover_drill(ui, tn.node, resp, ctx);
+}
+
+/// The FU4 nested container: the raised card body (distinct from the BG
+/// field, so neighbouring containers never merge), the title strip as the
+/// container's drill target, and the squarified kids below on the shared
+/// luminance ladder (nested containers recurse, leaves get the child
+/// label grammar).
+fn paint_container(ui: &mut egui::Ui, tn: TileNode, r: Rect, ctx: &mut Ctx) {
+    ui.painter()
+        .rect_filled(r, theme::RADIUS_SHARP, theme::CARD_RAISED);
+    let resp = paint_container_header(ui, r, tn.node);
+    if resp.clicked() {
+        ctx.state.drill_into_deep(tn.node.idx);
+    }
+    let n_kids = tn.tile.kids.len();
+    for (j, (ktile, knode)) in tn.tile.kids.iter().zip(&tn.node.kids).enumerate() {
+        let kr = to_egui(ktile.rect);
+        if kr.width() <= 0.0 || kr.height() <= 0.0 {
+            continue;
+        }
+        let ktn = TileNode {
+            tile: ktile,
+            node: knode,
+        };
+        let kfill = rank_color(j, n_kids);
+        if ktile.kids.is_empty() {
+            paint_leaf_child(ui, ktn, kr, kfill, ctx);
+        } else {
+            paint_container(ui, ktn, kr, ctx);
+        }
+    }
+    hover_drill(ui, tn.node, resp, ctx);
+}
+
+/// A nested leaf: dimmed family fill, the micro `name` + `GB` pair where
+/// they fit, and the hover/click interaction.
+fn paint_leaf_child(ui: &mut egui::Ui, tn: TileNode, r: Rect, fill: Color32, ctx: &mut Ctx) {
+    let resp = ui
+        .allocate_rect(r, Sense::click())
+        .on_hover_cursor(egui::CursorIcon::PointingHand);
+    ui.painter().rect_filled(r, theme::RADIUS_SHARP, fill);
+    if resp.hovered() {
+        ui.painter().rect_stroke(
+            r,
+            theme::RADIUS_SHARP,
+            Stroke::new(1.0, theme::PRIMARY),
+            StrokeKind::Middle,
+        );
+    }
+    if !paint_child_label(ui, r, tn.node, fill) {
+        ctx.unlabeled.push(Unlabeled {
+            name: tn.node.name.clone(),
+            bytes: tn.node.bytes,
+            fill,
+        });
+    }
+    hover_drill(ui, tn.node, resp, ctx);
+}
+
+/// The shared hover outline + tooltip and the click drill for one cell.
+fn hover_drill(ui: &mut egui::Ui, node: &TreeNode, resp: egui::Response, ctx: &mut Ctx) {
+    if resp.hovered() {
+        if let Some(p) = ctx.pointer {
+            viz::paint_tooltip(ui, ctx.bounds, p, &viz::tooltip_lines(ctx.state, node.idx));
+        }
+    }
+    if resp.clicked() {
+        ctx.state.drill_into_deep(node.idx);
+    }
+}
+
+/// The container title strip: a BG band with the upper-cased name left and
+/// the decimal GB right (the mock's header band); the returned response is
+/// the container's drill target.
+fn paint_container_header(ui: &mut egui::Ui, r: Rect, node: &TreeNode) -> egui::Response {
+    let head = Rect::from_min_size(r.min, Vec2::new(r.width(), HEADER_H.min(r.height())));
+    ui.painter()
+        .rect_filled(head, theme::RADIUS_SHARP, theme::BG);
+    let ctx = ui.ctx();
+    let font = theme::exo(theme::MICRO_SIZE);
+    let gb = gb1(node.bytes);
+    let gb_w = processes::measure(ctx, font.clone(), &gb);
+    let max_name = (head.width() - 2.0 * CHILD_PAD - gb_w - 8.0).max(0.0);
+    let name = node.name.to_uppercase();
+    let name = if processes::measure(ctx, font.clone(), &name) <= max_name {
+        name
+    } else {
+        processes::truncate(ctx, &font, &name, max_name)
+    };
+    for (text, align, x) in [
+        (name.as_str(), Align2::LEFT_CENTER, head.min.x + CHILD_PAD),
+        (gb.as_str(), Align2::RIGHT_CENTER, head.max.x - CHILD_PAD),
+    ] {
+        label_node(ctx, text);
+        ui.painter().text(
+            Pos2::new(x, head.center().y),
+            align,
+            text,
+            font.clone(),
+            theme::PRIMARY,
+        );
+    }
+    // The 1px rule closing the title strip off the body (the mock's band
+    // edge — the strip and the body share the card tone).
+    let rule = Rect::from_min_size(
+        Pos2::new(r.min.x, r.min.y + HEADER_H - 1.0),
+        Vec2::new(r.width(), 1.0),
+    );
+    ui.painter()
+        .rect_filled(rule, theme::RADIUS_SHARP, theme::GUIDE_PRIMARY);
+    ui.allocate_rect(head, Sense::click())
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
+/// Contrast-safe child labels: the micro `name` over `GB` (the mock's
+/// child grammar). Returns `true` when the name rendered whole (else the
+/// legend row carries the full string).
+fn paint_child_label(ui: &mut egui::Ui, cell: Rect, node: &TreeNode, fill: Color32) -> bool {
+    if cell.width() < CHILD_LABEL_MIN_W || cell.height() < CHILD_LABEL_MIN_H {
+        return false;
+    }
+    let ink = if fill.r() >= BRIGHT_FLOOR {
+        theme::BG
+    } else {
+        theme::PRIMARY
+    };
+    let ctx = ui.ctx();
+    let font = theme::exo(theme::MICRO_SIZE);
+    let name_full = node.name.to_uppercase();
+    let max_w = cell.width() - 2.0 * CHILD_PAD;
+    let (name, whole) = if processes::measure(ctx, font.clone(), &name_full) <= max_w {
+        (name_full, true)
+    } else {
+        (processes::truncate(ctx, &font, &name_full, max_w), false)
+    };
+    let gb = gb1(node.bytes);
+    for (text, dy) in [(name.as_str(), 11.0), (gb.as_str(), 23.0)] {
+        label_node(ctx, text);
+        ui.painter().text(
+            Pos2::new(cell.min.x + CHILD_PAD, cell.min.y + dy),
+            Align2::LEFT_CENTER,
+            text,
+            font.clone(),
+            ink,
+        );
+    }
+    whole
+}
+
 /// PA5 FU-3 legend row: the cells whose in-block name could not render
 /// whole (guard-dropped or ellipsized) listed as swatch + full `NAME GB` in
 /// their own fill, so no visible cell is ever an unlabeled void or a
 /// truncated lie. Overflow entries drop honestly (the ledger carries the
 /// full truth); an empty set reserves the row as plain gutter.
-fn paint_missing_legend(ui: &mut egui::Ui, rect: Rect, cells: &[(&viz::Cell, Color32)]) {
+fn paint_missing_legend(ui: &mut egui::Ui, rect: Rect, entries: &[Unlabeled]) {
     let ctx = ui.ctx();
     let painter = ui.painter();
     let cy = rect.max.y - LEG_H / 2.0;
     let font = theme::exo(theme::MICRO_SIZE);
     let mut x = rect.min.x + 4.0;
-    for (cell, fill) in cells {
-        let text = format!("{} {}", cell.name.to_uppercase(), gb1(cell.bytes));
+    for entry in entries {
+        let text = format!("{} {}", entry.name.to_uppercase(), gb1(entry.bytes));
         let w = LEG_SWATCH + 6.0 + processes::measure(ctx, font.clone(), &text);
         if x + w > rect.max.x - 4.0 {
             break;
         }
         let sw = Rect::from_min_size(Pos2::new(x, cy - LEG_SWATCH / 2.0), Vec2::splat(LEG_SWATCH));
-        painter.rect_filled(sw, theme::RADIUS_SHARP, *fill);
+        painter.rect_filled(sw, theme::RADIUS_SHARP, entry.fill);
         label_node(ctx, &text);
         painter.text(
             Pos2::new(x + LEG_SWATCH + 6.0, cy),
@@ -179,7 +399,7 @@ fn paint_missing_legend(ui: &mut egui::Ui, rect: Rect, cells: &[(&viz::Cell, Col
 /// (dark ink on bright fills, white on dark — the r2 grammar). Returns
 /// `true` when the name rendered whole (PA5 FU-3: a truncated name joins
 /// the legend row so the full string stays reachable).
-fn paint_labels(ui: &mut egui::Ui, cell: Rect, node: &viz::Cell, fill: Color32) -> bool {
+fn paint_labels(ui: &mut egui::Ui, cell: Rect, node: &TreeNode, fill: Color32) -> bool {
     let bright = fill.r() >= BRIGHT_FLOOR;
     let ink = if bright { theme::BG } else { theme::PRIMARY };
     let meta_ink = if bright {

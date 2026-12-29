@@ -45,8 +45,8 @@ mod state;
 
 pub use job::ScanJob;
 pub use layout::{
-    squarified_treemap, sunburst_ring_radii, sunburst_rings, sunburst_spans, Rect, SunburstArc,
-    SunburstRing,
+    nested_treemap, squarified_treemap, sunburst_ring_radii, sunburst_rings, sunburst_spans,
+    NestedGroup, NestedOpts, NestedTile, Rect, SunburstArc, SunburstRing,
 };
 pub use mock::{mock_file_usage_tree, MockFileUsage, MockFileUsageTree, MOCK_GB};
 pub use probe::recommended_workers;

@@ -33,7 +33,7 @@ mod treemap;
 pub use sunburst::{
     sunburst_ring_radii, sunburst_rings, sunburst_spans, SunburstArc, SunburstRing,
 };
-pub use treemap::squarified_treemap;
+pub use treemap::{nested_treemap, squarified_treemap, NestedGroup, NestedOpts, NestedTile};
 
 /// Containment tolerance for floating-point layout dust (FU3 tests and
 /// [`Rect::contains`]).

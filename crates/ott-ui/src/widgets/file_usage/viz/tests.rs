@@ -12,6 +12,11 @@ use crate::widgets::{
     testutil::{click_at, cursor_icon_at},
 };
 
+/// The FU1 config depths for the paint tests.
+fn depths(sunburst: usize, treemap: usize) -> viz::VizDepths {
+    viz::VizDepths { sunburst, treemap }
+}
+
 const IDX_PROJECTS: u32 = 1;
 const IDX_MODELS: u32 = 2;
 
@@ -153,25 +158,86 @@ fn tooltip_lines_follow_the_ledger_grammar() {
     assert_eq!(lines[1], "52.3 GB · 4,812 F · 311 D");
 }
 
-/// Painted parity: a treemap cell click drills into the cell (the largest
-/// block owns the top-left strip), and hover claims the pointing hand.
+/// Painted parity: the container's title strip drills the container, a
+/// nested kid drills itself, and hover claims the pointing hand.
 #[test]
 fn treemap_cell_click_drills_in_parity() {
     let body = body();
+    // QW8b/M5: the top-left strip is the largest *child* (Projects); at
+    // depth 2 its BG header band (y ≈ 3–19) is the container's drill.
     let mut state = FileUsageState::mock_completed();
     state.select_mode(Some(VizMode::Treemap.index()));
-    click_at(body, Pos2::new(40.0, 200.0), |ui| {
-        viz::paint(ui, body, &mut state, 5)
+    click_at(body, Pos2::new(40.0, 10.0), |ui| {
+        viz::paint(ui, body, &mut state, depths(5, 2))
     });
-    // QW8b/M5: the top-left strip is now the largest *child* (Projects),
-    // the taxonomy the ledger and sunburst ring 0 share.
     assert_eq!(state.current(), IDX_PROJECTS);
+    // A nested kid below the header drills itself (models owns the top of
+    // the Projects body).
+    let mut deep = FileUsageState::mock_completed();
+    deep.select_mode(Some(VizMode::Treemap.index()));
+    click_at(body, Pos2::new(40.0, 200.0), |ui| {
+        viz::paint(ui, body, &mut deep, depths(5, 2))
+    });
+    assert_eq!(deep.current(), IDX_MODELS);
     let cursor = cursor_icon_at(body, Pos2::new(40.0, 200.0), |ui| {
         let mut st = FileUsageState::mock_completed();
         st.select_mode(Some(VizMode::Treemap.index()));
-        viz::paint(ui, body, &mut st, 5);
+        viz::paint(ui, body, &mut st, depths(5, 2));
     });
     assert_eq!(cursor, egui::CursorIcon::PointingHand);
+}
+
+/// FU4: depth 2 nests the subdivision branch — the §9 mock's only
+/// kid-with-kids (Projects) carries its kids inside a body below the
+/// header strip, contained and index-aligned; depth 1 stays flat.
+#[test]
+fn treemap_depth_two_nests_the_subdivision_branch() {
+    let state = FileUsageState::mock_completed();
+    let d = viz::data(&state);
+    let (flat, _) = viz::treemap::draw_cells(&d);
+    let field = ott_core::Rect {
+        x: 0.0,
+        y: 0.0,
+        w: 636.0,
+        h: 518.0,
+    };
+    let groups = viz::treemap_tree::to_groups(&viz::treemap_tree::build_tree(&state, &flat, 2));
+    let tiles = ott_core::nested_treemap(
+        &groups,
+        field,
+        viz::treemap_tree::nested_opts(),
+        viz::treemap::GAP,
+        2,
+    );
+    let nested: Vec<_> = tiles
+        .iter()
+        .zip(&groups)
+        .filter(|(t, _)| !t.kids.is_empty())
+        .collect();
+    assert_eq!(nested.len(), 1, "only Projects owns sized kids");
+    assert_eq!(nested[0].1.children.len(), 3);
+    assert_eq!(nested[0].1.value, flat[0].bytes as f64);
+    for k in &nested[0].0.kids {
+        assert!(
+            nested[0].0.rect.contains(k.rect),
+            "kid escapes its container"
+        );
+        assert!(
+            k.rect.y >= nested[0].0.rect.y + viz::treemap::HEADER_H as f64 - 1e-9,
+            "kid sits above the header strip"
+        );
+    }
+    let flat_tiles = ott_core::nested_treemap(
+        &groups,
+        field,
+        viz::treemap_tree::nested_opts(),
+        viz::treemap::GAP,
+        1,
+    );
+    assert!(
+        flat_tiles.iter().all(|t| t.kids.is_empty()),
+        "depth 1 stays flat"
+    );
 }
 
 /// Painted parity: a sunburst arc click drills into the arc's cell.
@@ -191,7 +257,7 @@ fn sunburst_arc_click_drills_in_parity() {
     let q = &paints[0]; // ring-0 first arc = Projects
     let p = viz::sunburst::point_at(&g, (q.inner + q.outer) / 2.0, (q.start + q.end) / 2.0);
     let mut st = FileUsageState::mock_completed();
-    click_at(body, p, |ui| viz::paint(ui, body, &mut st, 2));
+    click_at(body, p, |ui| viz::paint(ui, body, &mut st, depths(2, 2)));
     assert_eq!(st.current(), IDX_PROJECTS);
 }
 
@@ -202,12 +268,12 @@ fn empty_state_paints_the_no_data_note() {
     let body = body();
     let mut st = FileUsageState::new("~");
     click_at(body, Pos2::new(150.0, 150.0), |ui| {
-        viz::paint(ui, body, &mut st, 5)
+        viz::paint(ui, body, &mut st, depths(5, 5))
     });
     assert!(st.drill().is_empty());
     st.select_mode(Some(VizMode::Treemap.index()));
     click_at(body, Pos2::new(150.0, 150.0), |ui| {
-        viz::paint(ui, body, &mut st, 5)
+        viz::paint(ui, body, &mut st, depths(5, 5))
     });
 }
 

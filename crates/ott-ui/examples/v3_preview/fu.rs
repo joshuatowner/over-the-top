@@ -60,20 +60,26 @@ pub(super) fn paint_file_usage(
         id: "file_usage",
     };
     let opener = ott_ui::widgets::file_usage::NoopReveal;
+    let depths = ott_ui::widgets::file_usage::viz::VizDepths {
+        sunburst: ott_core::DEFAULT_SUNBURST_DEPTH,
+        treemap: ott_core::DEFAULT_TREEMAP_DEPTH,
+    };
     let _ = ott_ui::widgets::detail_shell::show_detail_shell(
         ui,
         ui.max_rect(),
         &spec,
-        &mut |ui, rect| {
-            ott_ui::widgets::file_usage::render(
-                ui,
-                rect,
-                state,
-                &opener,
-                ott_core::DEFAULT_SUNBURST_DEPTH,
-            )
-        },
+        &mut |ui, rect| ott_ui::widgets::file_usage::render(ui, rect, state, &opener, depths),
     );
+}
+
+/// FU4 target: the treemap over the `treemap.png` mock dataset — the
+/// depth-2 nested containers (header strips + squarified children) at the
+/// mock's canvas.
+pub(super) fn build_file_usage_treemap_deep(cc: &mut eframe::CreationContext<'_>) -> PreviewApp {
+    ott_ui::theme::install(cc);
+    let mut state = deep_sunburst_state();
+    state.select_mode(Some(ott_ui::widgets::file_usage::VizMode::Treemap.index()));
+    PreviewApp::FileUsage(Box::new(state))
 }
 
 /// FU3 target: the Option A sunburst over a synthetic five-level tree —

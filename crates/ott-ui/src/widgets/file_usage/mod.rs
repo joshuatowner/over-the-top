@@ -450,15 +450,15 @@ fn empty_node() -> FileNode {
 /// Renders the whole file-usage surface into the shell content `rect`:
 /// header-band extras (meta + mode toggle) → FU2 partition band → stats
 /// band → breadcrumb bar → body (viz frame left, ledger right).
-/// `sunburst_depth` is the FU1 config depth the sunburst ring layout
-/// reads. Interaction (toggle, breadcrumb, drill, row actions) is owned
+/// `depths` carries the FU1 config depths the viz painters read.
+/// Interaction (toggle, breadcrumb, drill, row actions) is owned
 /// here; the painters stay pure over [`FileUsageState`].
 pub fn render(
     ui: &mut egui::Ui,
     rect: Rect,
     state: &mut FileUsageState,
     opener: &dyn RevealOpener,
-    sunburst_depth: usize,
+    depths: viz::VizDepths,
 ) {
     chrome::paint_header_band(ui, rect, state);
     let part_rect = Rect::from_min_size(
@@ -490,7 +490,7 @@ pub fn render(
         ),
     );
     chrome::paint_viz_frame(ui, left);
-    viz::paint(ui, left, state, sunburst_depth);
+    viz::paint(ui, left, state, depths);
     ledger::paint_ledger(ui, right, state, opener);
 }
 

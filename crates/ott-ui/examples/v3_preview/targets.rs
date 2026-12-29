@@ -152,6 +152,12 @@ pub(crate) const TARGETS: &[TargetSpec] = &[
         build: fu::build_file_usage_sunburst_deep,
     },
     TargetSpec {
+        name: "file_usage_treemap_deep_1280x760",
+        size: [1280.0, 760.0],
+        run: fu::run_file_usage,
+        build: fu::build_file_usage_treemap_deep,
+    },
+    TargetSpec {
         name: "global_net_2d_map_1280x760",
         size: [1280.0, 760.0],
         run: net::run_global_net,

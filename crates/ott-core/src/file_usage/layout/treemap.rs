@@ -137,3 +137,92 @@ pub fn squarified_treemap(values: &[f64], rect: Rect, gap: f64) -> Vec<Rect> {
     }
     out
 }
+
+/// FU4 nested treemap input node: a container value plus its own sized
+/// children, recursively (the UI projects its arena tree onto this; the
+/// solver never sees names, indices or pixels).
+#[derive(Debug, Clone, PartialEq)]
+pub struct NestedGroup {
+    /// Container value (area ∝ this within its parent band).
+    pub value: f64,
+    /// The container's sized children, size-descending (empty = leaf).
+    pub children: Vec<NestedGroup>,
+}
+
+/// One laid tile mirroring a [`NestedGroup`]: the container rect plus the
+/// children's tiles (index-aligned with the group's children; an empty
+/// `kids` means the container stays flat).
+#[derive(Debug, Clone, PartialEq)]
+pub struct NestedTile {
+    /// The container rect.
+    pub rect: Rect,
+    /// The children's tiles, index-aligned with the group's children.
+    pub kids: Vec<NestedTile>,
+}
+
+/// FU4 nested-layout knobs — the pixel decisions the UI owns, so the
+/// solver stays pure geometry.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct NestedOpts {
+    /// Height of the container title strip reserved above its children.
+    pub header: f64,
+    /// Minimum container width to nest at all (narrower stays flat).
+    pub min_w: f64,
+    /// Minimum body height below the header strip to nest (shorter stays
+    /// flat). Together the two guards **are** the micro-sliver defence: a
+    /// container too small to host readable children never subdivides into
+    /// slivers — it simply stays a flat cell.
+    pub min_body_h: f64,
+}
+
+/// FU4 nested treemap: [`squarified_treemap`] over the group values, then
+/// every group that can host readable children reserves an `opts.header`
+/// strip and squarifies its children into the body below, recursively to
+/// `depth` levels (level 1 = the roots; `depth == 1` tiles flat). Containers
+/// that fail the [`NestedOpts`] guard — or sit at the depth limit — stay
+/// flat (`kids` empty), so degenerate micro-slivers are refused at every
+/// level; non-positive child values still degrade to zero-area rects via
+/// the base solver.
+pub fn nested_treemap(
+    groups: &[NestedGroup],
+    rect: Rect,
+    opts: NestedOpts,
+    gap: f64,
+    depth: usize,
+) -> Vec<NestedTile> {
+    let values: Vec<f64> = groups.iter().map(|g| g.value).collect();
+    let roots = squarified_treemap(&values, rect, gap);
+    groups
+        .iter()
+        .zip(roots)
+        .map(|(g, r)| NestedTile {
+            rect: r,
+            kids: nest_children(g, r, opts, gap, depth.saturating_sub(1)),
+        })
+        .collect()
+}
+
+/// One container's children pass: flat unless children exist, depth
+/// remains, and the rect clears the [`NestedOpts`] guard.
+fn nest_children(
+    g: &NestedGroup,
+    r: Rect,
+    opts: NestedOpts,
+    gap: f64,
+    depth: usize,
+) -> Vec<NestedTile> {
+    let flat = depth == 0
+        || g.children.is_empty()
+        || r.w < opts.min_w
+        || r.h - opts.header < opts.min_body_h;
+    if flat {
+        return Vec::new();
+    }
+    let body = Rect {
+        x: r.x,
+        y: r.y + opts.header,
+        w: r.w,
+        h: r.h - opts.header,
+    };
+    nested_treemap(&g.children, body, opts, gap, depth)
+}

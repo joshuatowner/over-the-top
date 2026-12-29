@@ -3,7 +3,31 @@
 //! pins (non-overlap, bounds containment, total-area conservation), the
 //! R05 `2 px gaps` variant, and degenerate-input degradation.
 
-use super::{squarified_treemap, Rect, EPS};
+use super::{nested_treemap, squarified_treemap, NestedGroup, NestedOpts, Rect, EPS};
+
+/// The FU4 nested-layout knobs used by the tests (generous guard so the
+/// guards themselves are what the tests probe, not the rect size).
+fn opts() -> NestedOpts {
+    NestedOpts {
+        header: 16.0,
+        min_w: 72.0,
+        min_body_h: 34.0,
+    }
+}
+
+/// One container group with `kids` sized children.
+fn group(value: f64, kids: &[f64]) -> NestedGroup {
+    NestedGroup {
+        value,
+        children: kids
+            .iter()
+            .map(|&v| NestedGroup {
+                value: v,
+                children: vec![],
+            })
+            .collect(),
+    }
+}
 
 /// Pairwise-intersection area helper (overlap predicate for the pins).
 fn overlap(a: Rect, b: Rect) -> f64 {
@@ -188,6 +212,127 @@ fn empty_and_all_zero_inputs_degenerate_cleanly() {
         0.0,
     );
     assert_eq!(out[0].area(), 0.0);
+}
+
+/// FU4: depth 1 tiles flat — every container stays a leaf rect even when
+/// its group carries children (the nesting level simply does not exist).
+#[test]
+fn nested_depth_one_never_nests() {
+    let groups = [group(6.0, &[4.0, 2.0]), group(4.0, &[])];
+    let rect = Rect {
+        x: 0.0,
+        y: 0.0,
+        w: 100.0,
+        h: 80.0,
+    };
+    let tiles = nested_treemap(&groups, rect, opts(), 0.0, 1);
+    assert_eq!(tiles.len(), 2);
+    assert!(
+        tiles.iter().all(|t| t.kids.is_empty()),
+        "depth 1 stays flat"
+    );
+}
+
+/// FU4: depth 2 reserves the header strip and squarifies the children into
+/// the body below — index-aligned, contained, non-overlapping and (gap 0)
+/// area-conserving against the body rect.
+#[test]
+fn nested_depth_two_reserves_header_and_aligns_kids() {
+    let groups = [group(6.0, &[4.0, 2.0]), group(3.0, &[2.0, 1.0])];
+    let rect = Rect {
+        x: 0.0,
+        y: 0.0,
+        w: 300.0,
+        h: 200.0,
+    };
+    let tiles = nested_treemap(&groups, rect, opts(), 0.0, 2);
+    for (t, g) in tiles.iter().zip(&groups) {
+        assert_eq!(t.kids.len(), g.children.len(), "index-aligned kids");
+        let body = Rect {
+            x: t.rect.x,
+            y: t.rect.y + opts().header,
+            w: t.rect.w,
+            h: t.rect.h - opts().header,
+        };
+        let sum: f64 = t.kids.iter().map(|k| k.rect.area()).sum();
+        assert!(
+            (sum - body.area()).abs() <= EPS * body.area().max(1.0),
+            "kids conserve the body area: {sum} != {}",
+            body.area()
+        );
+        for i in 0..t.kids.len() {
+            for j in (i + 1)..t.kids.len() {
+                assert!(overlap(t.kids[i].rect, t.kids[j].rect) <= EPS);
+            }
+            assert!(body.contains(t.kids[i].rect), "kid escapes its body");
+            assert!(
+                t.kids[i].rect.y >= t.rect.y + opts().header - EPS,
+                "kid sits above the header strip"
+            );
+        }
+    }
+}
+
+/// FU4: the micro-sliver guard — a container narrower than `min_w` or with
+/// less body than `min_body_h` below the header stays flat instead of
+/// subdividing into slivers.
+#[test]
+fn nested_guard_flattens_micro_slivers() {
+    let rect = Rect {
+        x: 0.0,
+        y: 0.0,
+        w: 400.0,
+        h: 40.0,
+    };
+    // A wide-but-short band: 40 leaves only 24 below the 16px header, so
+    // neither strip can host a readable body.
+    let groups = [group(10.0, &[6.0, 4.0]), group(6.0, &[3.0, 3.0])];
+    let tiles = nested_treemap(&groups, rect, opts(), 0.0, 2);
+    assert!(
+        tiles.iter().all(|t| t.kids.is_empty()),
+        "short containers stay flat"
+    );
+    // A narrow column: too thin for readable children.
+    let tall = Rect {
+        x: 0.0,
+        y: 0.0,
+        w: 40.0,
+        h: 400.0,
+    };
+    let tiles = nested_treemap(&groups, tall, opts(), 0.0, 2);
+    assert!(
+        tiles.iter().all(|t| t.kids.is_empty()),
+        "narrow containers stay flat"
+    );
+}
+
+/// FU4: recursion caps at the configured depth — a three-level tree shows
+/// grandchildren only at depth 3, never at depth 2.
+#[test]
+fn nested_recursion_caps_at_depth() {
+    let inner = NestedGroup {
+        value: 3.0,
+        children: vec![NestedGroup {
+            value: 2.0,
+            children: vec![],
+        }],
+    };
+    let groups = [NestedGroup {
+        value: 8.0,
+        children: vec![inner],
+    }];
+    let rect = Rect {
+        x: 0.0,
+        y: 0.0,
+        w: 200.0,
+        h: 200.0,
+    };
+    let d2 = nested_treemap(&groups, rect, opts(), 0.0, 2);
+    assert_eq!(d2[0].kids.len(), 1, "depth 2 shows the children");
+    assert!(d2[0].kids[0].kids.is_empty(), "no grandchildren at depth 2");
+    let d3 = nested_treemap(&groups, rect, opts(), 0.0, 3);
+    assert_eq!(d3[0].kids.len(), 1);
+    assert_eq!(d3[0].kids[0].kids.len(), 1, "depth 3 shows grandchildren");
 }
 
 #[test]

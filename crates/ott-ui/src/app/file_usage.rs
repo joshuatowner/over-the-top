@@ -141,9 +141,12 @@ impl OverTheTopApp {
             return;
         };
         let opener = widgets::file_usage::NoopReveal;
-        // FU3: the sunburst ring layout reads the FU1 config depth (the
-        // effective accessor keeps a hand-built config inside its band).
-        let sunburst_depth = self.config.effective_sunburst_depth();
+        // FU3/FU4: the viz painters read the FU1 config depths (the
+        // effective accessors keep a hand-built config inside its band).
+        let depths = widgets::file_usage::viz::VizDepths {
+            sunburst: self.config.effective_sunburst_depth(),
+            treemap: self.config.effective_treemap_depth(),
+        };
         let spec = widgets::detail_shell::ShellSpec {
             mode: self.config.detail_window_mode,
             title: widgets::file_usage::TITLE,
@@ -152,7 +155,7 @@ impl OverTheTopApp {
             id: "file_usage",
         };
         let close = widgets::detail_shell::show_detail_shell(ui, screen, &spec, &mut |ui, rect| {
-            widgets::file_usage::render(ui, rect, &mut overlay.state, &opener, sunburst_depth)
+            widgets::file_usage::render(ui, rect, &mut overlay.state, &opener, depths)
         });
         if !close {
             self.overlays.file_usage = Some(overlay);

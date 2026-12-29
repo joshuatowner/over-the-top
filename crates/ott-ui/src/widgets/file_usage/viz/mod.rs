@@ -17,6 +17,7 @@
 pub mod palette;
 pub mod sunburst;
 pub mod treemap;
+pub(crate) mod treemap_tree;
 
 #[cfg(test)]
 mod tests;
@@ -246,16 +247,28 @@ pub fn paint_no_data(ui: &mut egui::Ui, rect: Rect) {
     );
 }
 
+/// The FU1 config depths the two viz painters read (FU4: the app layer
+/// builds this from `Config`'s effective accessors, so a hand-built config
+/// stays inside its clamp band).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct VizDepths {
+    /// Sunburst ring depth.
+    pub sunburst: usize,
+    /// Treemap nesting depth.
+    pub treemap: usize,
+}
+
 /// Renders the viz body for the current mode. The narrow-viewport drop
 /// guard leaves the framed body empty rather than drawing a crushed
-/// graphic. `sunburst_depth` is the FU1 config depth the sunburst ring
-/// layout reads (the treemap keeps its FU4 depth-2 grammar until FU4).
-pub fn paint(ui: &mut egui::Ui, rect: Rect, state: &mut FileUsageState, sunburst_depth: usize) {
+/// graphic. `depths` carries the FU1 config depths: the sunburst ring
+/// layout reads `depths.sunburst`, the FU4 nested treemap reads
+/// `depths.treemap`.
+pub fn paint(ui: &mut egui::Ui, rect: Rect, state: &mut FileUsageState, depths: VizDepths) {
     if rect.width() < 80.0 || rect.height() < 80.0 {
         return;
     }
     match state.mode() {
-        VizMode::Sunburst => sunburst::paint(ui, rect, state, sunburst_depth),
-        VizMode::Treemap => treemap::paint(ui, rect, state),
+        VizMode::Sunburst => sunburst::paint(ui, rect, state, depths.sunburst),
+        VizMode::Treemap => treemap::paint(ui, rect, state, depths.treemap),
     }
 }

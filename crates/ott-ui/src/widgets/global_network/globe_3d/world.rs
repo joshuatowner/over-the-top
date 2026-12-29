@@ -12,7 +12,7 @@ use crate::{
     widgets::{
         file_usage::viz,
         global_network::{
-            label_node,
+            clusters, label_node,
             map_2d::{self, arc_style},
             GlobalNetworkState,
         },
@@ -77,7 +77,13 @@ pub(super) fn paint_globe(
     let hot = pointer
         .and_then(|p| hover::hit_test(p, ortho, plan, home_geo))
         .map(hover::Hit::index);
-    let hot_of = |i: usize| hot.is_some_and(|h| h == i);
+    // W2 Option 4: the screen-space proximity grouping over the near-side
+    // markers — tight clusters keep their busiest city ringed, the neighbours
+    // drop to micro-pinpoints, and hovering any member lights the whole
+    // group and fans the roster tooltip (the 2D map's grammar).
+    let markers: Vec<(Pos2, usize)> = plan.near.iter().map(|a| (a.at, a.count)).collect();
+    let dense = clusters::group_dense(&markers, clusters::CLUSTER_R);
+    let hot_of = |i: usize| hot.is_some_and(|h| h == i || dense.same_cluster(h, i));
     // G2 fix 2: a far-side destination's great circle still draws its visible
     // near-side stretch — the run wraps from the home up to the horizon limb,
     // so rotating the globe reveals arcs continuing around the back of the
@@ -110,26 +116,16 @@ pub(super) fn paint_globe(
         ));
     }
     let mut labelled: Vec<&str> = Vec::new();
-    for (i, arc) in plan.near.iter().enumerate() {
-        let is_hot = hot_of(i);
-        let (ink, _) = arc_style(arc.crisp, is_hot);
-        painter.circle_stroke(
-            arc.at,
-            3.0,
-            Stroke::new(if is_hot { 1.6 } else { 1.0 }, ink),
-        );
-        painter.circle_filled(arc.at, 1.2, ink);
-        if is_hot {
-            // The lock ring: one step outside the marker grammar (the r2
-            // sheet's hover vocabulary — a brighter ring, never a fill).
-            painter.circle_stroke(arc.at, 5.5, Stroke::new(1.0, theme::PRIMARY));
-        }
-        if !labelled.contains(&arc.cc.as_str())
-            && map_2d::place_cc_label(ui, ortho.body, arc.at, &arc.cc, ink, &mut placed)
-        {
-            labelled.push(&arc.cc);
-        }
-    }
+    paint_near_markers(
+        ui,
+        &painter,
+        ortho,
+        plan,
+        &dense,
+        &hot_of,
+        &mut placed,
+        &mut labelled,
+    );
     // G2 fix 1: the home marker (ring + crosshair ticks + caption) paints
     // only on the near side — a far-side home draws nothing at all.
     if let Some(home) = home {
@@ -137,8 +133,83 @@ pub(super) fn paint_globe(
     }
     // QW6c: the tooltip rides last — the crisp readout on top of every globe
     // primitive, clamped inside the body (the shared sharp-tooltip grammar).
+    // W2: a marker inside a tight cluster fans the multi-city roster;
+    // isolated cities keep the single-city readout unchanged.
     if let (Some(idx), Some(p)) = (hot, pointer) {
-        viz::paint_tooltip(ui, ortho.body, p, &hover::tooltip_lines(plan, idx));
+        viz::paint_tooltip(ui, ortho.body, p, &hover_tooltip(plan, &dense, idx));
+    }
+}
+
+/// QW6c + W2: the hover tooltip readout for one near-side entry — a tight
+/// cluster's marker fans the multi-city roster (`CLUSTER · {n} CITIES` over
+/// the members' `{place} · {count}` lines, count-desc), an isolated city
+/// keeps the single-city `CC · n` / meta readout unchanged.
+fn hover_tooltip(plan: &GlobeArcPlan, dense: &clusters::DenseGroups, idx: usize) -> Vec<String> {
+    match dense.cluster_roster(idx) {
+        Some(members) => clusters::roster_lines(
+            &members
+                .iter()
+                .map(|&m| {
+                    (
+                        map_2d::hover::place_label(&plan.near[m].cc, plan.near[m].city.as_deref()),
+                        plan.near[m].count,
+                    )
+                })
+                .collect::<Vec<_>>(),
+        ),
+        None => hover::tooltip_lines(plan, idx),
+    }
+}
+
+/// PA5 GN-1 + W2: the near-side markers in plan order — the ringed grammar
+/// (1px sweep + 1.2px core) for the primaries / isolated cities and the r1.5
+/// micro-pinpoint for a tight cluster's neighbours (no competing outer
+/// ring), with the QW6c lock ring on the hovered entry. The cc-label pass
+/// runs for the primaries only (the micro-pinpoints skip it — the study's
+/// honest skip); `placed` / `labelled` carry the cluster-spread placement
+/// set the home caption seeds.
+#[allow(clippy::too_many_arguments)]
+fn paint_near_markers<'a>(
+    ui: &mut egui::Ui,
+    painter: &egui::Painter,
+    ortho: &Ortho,
+    plan: &'a GlobeArcPlan,
+    dense: &clusters::DenseGroups,
+    hot_of: &dyn Fn(usize) -> bool,
+    placed: &mut Vec<Rect>,
+    labelled: &mut Vec<&'a str>,
+) {
+    for (i, arc) in plan.near.iter().enumerate() {
+        let is_hot = hot_of(i);
+        if dense.role(i) == clusters::MarkerRole::Micro {
+            // W2: the secondary cities' clean micro-pinpoint — a filled
+            // dot, no competing outer ring (the study's r1.5 pinpoint).
+            painter.circle_filled(
+                arc.at,
+                clusters::MICRO_R,
+                map_2d::micro_ink(arc.crisp, is_hot),
+            );
+        } else {
+            let (ink, _) = arc_style(arc.crisp, is_hot);
+            painter.circle_stroke(
+                arc.at,
+                3.0,
+                Stroke::new(if is_hot { 1.6 } else { 1.0 }, ink),
+            );
+            painter.circle_filled(arc.at, 1.2, ink);
+            // W2: only the primaries label — the micro-pinpoints skip the
+            // pass (the tally band still carries the cc).
+            if !labelled.contains(&arc.cc.as_str())
+                && map_2d::place_cc_label(ui, ortho.body, arc.at, &arc.cc, ink, placed)
+            {
+                labelled.push(&arc.cc);
+            }
+        }
+        if is_hot {
+            // The lock ring: one step outside the marker grammar (the r2
+            // sheet's hover vocabulary — a brighter ring, never a fill).
+            painter.circle_stroke(arc.at, 5.5, Stroke::new(1.0, theme::PRIMARY));
+        }
     }
 }
 

@@ -48,6 +48,11 @@
 //! the City-DB showcase table: exact city coordinates plot on both lenses,
 //! the tooltips + ledger carry `city, cc` and the lens meta reads
 //! `city coordinates`.
+//! W2 targets: `w2_dense_{2d_map,2d_map_bay_hover,2d_map_eu_hover,
+//! 3d_globe,3d_globe_hover}_1280x760` — the dense-city fixture (Bay Area
+//! ×5 and Western Europe ×4 tight clusters plus two spread cities): the
+//! Option 4 primary-ring / micro-pinpoint render and the cluster-roster
+//! hover on both lenses.
 //! GN6/GN7 target: `dashboard_1440x900_embedded_global_net` — the production
 //! dashboard with the embedded lens seated in the bottom band (the mock
 //! provider feeds the E15 §6 table on the first cadence tick).
@@ -79,6 +84,8 @@ mod al4;
 mod bat;
 mod cpu;
 mod dd;
+/// W2: the dense nearby-city Option 4 fixture (the `w2_dense_*` targets).
+mod dense;
 mod fi1;
 mod fu;
 mod gpu_strip;

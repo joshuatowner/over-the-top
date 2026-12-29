@@ -7,7 +7,7 @@ use eframe::egui;
 use egui_kittest::Harness;
 use ott_core::mock_provider::PRESEED_SAMPLES;
 
-use super::{showcase, PreviewApp};
+use super::{dense, showcase, PreviewApp};
 
 /// GN3/GN4 target: the 2D-map sheet over the QW5e showcase table (the
 /// §6 seed + the CA/AU/high-latitude-EU/Asia rows — every marker-lens
@@ -207,6 +207,107 @@ pub(super) fn run_global_net_city_hover(harness: &mut Harness<'_, PreviewApp>) {
         .find(|a| a.city.as_deref() == Some("Mountain View"))
         .expect("the city fixture plots Mountain View");
     harness.hover_at(mv.at);
+    harness.step();
+    harness.step();
+}
+
+/// W2 target: the 2D map over the dense-city fixture — the Bay Area ×5 and
+/// Western Europe ×4 tight clusters render Option 4: the busiest city keeps
+/// its ring + cc label, the neighbours drop to micro-pinpoints (the before
+/// shot's overlapping-ring smudge, resolved with no zoom dependency).
+pub(super) fn build_global_net_dense(cc: &mut eframe::CreationContext<'_>) -> PreviewApp {
+    ott_ui::theme::install(cc);
+    PreviewApp::GlobalNet(Box::new(dense::state()))
+}
+
+/// W2 target: the 3D globe over the dense-city fixture — the same Option 4
+/// grammar on the near-side markers (the tight clusters compress exactly as
+/// the study measured at world scale).
+pub(super) fn build_global_net_dense_3d(cc: &mut eframe::CreationContext<'_>) -> PreviewApp {
+    ott_ui::theme::install(cc);
+    let mut state = dense::state();
+    state.set_lens_mode(ott_ui::widgets::global_network::LensMode::Globe3D);
+    PreviewApp::GlobalNet(Box::new(state))
+}
+
+/// The W2 hover probe (2D map): the lens-body geometry seam the painters
+/// ride (shell content → body split → lens body → arc plan) → the marker at
+/// `city`. Hovering any cluster member must light the whole group + fan the
+/// roster (the Option 4 hover grammar).
+fn run_dense_map_hover(harness: &mut Harness<'_, PreviewApp>, city: &str) {
+    harness.step();
+    let state = dense::state();
+    let screen = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(1280.0, 760.0));
+    let geo = ott_ui::widgets::detail_shell::shell_geometry(
+        ott_ui::widgets::detail_shell::ResolvedMode::InlineFull,
+        screen,
+        egui::Vec2::ZERO,
+    );
+    use ott_ui::widgets::global_network::chrome;
+    let body_top = geo.content.min.y + chrome::TOOLBAR_H + chrome::FILT_H + 6.0;
+    let honest_top = geo.content.max.y - chrome::HONEST_H;
+    let body = egui::Rect::from_min_max(
+        egui::pos2(geo.content.min.x, body_top),
+        egui::pos2(geo.content.max.x, (honest_top - 8.0).max(body_top)),
+    );
+    let split = (body.width() - chrome::COL_GAP) * chrome::LEFT_COL_FRAC;
+    let left = egui::Rect::from_min_size(body.min, egui::vec2(split, body.height()));
+    use ott_ui::widgets::global_network::map_2d;
+    let proj = map_2d::Projection::new(map_2d::lens_body(left));
+    let plan = map_2d::arc_plan(&state, proj);
+    let at = plan
+        .iter()
+        .find(|a| a.city.as_deref() == Some(city))
+        .unwrap_or_else(|| panic!("the dense fixture plots {city}"))
+        .at;
+    harness.hover_at(at);
+    harness.step();
+    harness.step();
+}
+
+/// W2 target: the 2D map with the pointer on San Jose — a micro-pinpoint
+/// inside the Bay Area cluster: the hover lights the whole cluster and fans
+/// the `CLUSTER · 5 CITIES` roster (count-desc).
+pub(super) fn run_dense_map_bay_hover(harness: &mut Harness<'_, PreviewApp>) {
+    run_dense_map_hover(harness, "San Jose");
+}
+
+/// W2 target: the 2D map with the pointer on Cologne — a micro-pinpoint in
+/// the chained Western Europe cluster: the roster lists all four cities.
+pub(super) fn run_dense_map_eu_hover(harness: &mut Harness<'_, PreviewApp>) {
+    run_dense_map_hover(harness, "Cologne");
+}
+
+/// W2 target: the globe with the pointer on Cologne — the near-side
+/// micro-pinpoint fans the same roster grammar on the 3D lens.
+pub(super) fn run_dense_3d_hover(harness: &mut Harness<'_, PreviewApp>) {
+    harness.step();
+    let state = dense::state();
+    let screen = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(1280.0, 760.0));
+    let geo = ott_ui::widgets::detail_shell::shell_geometry(
+        ott_ui::widgets::detail_shell::ResolvedMode::InlineFull,
+        screen,
+        egui::Vec2::ZERO,
+    );
+    use ott_ui::widgets::global_network::chrome;
+    let body_top = geo.content.min.y + chrome::TOOLBAR_H + chrome::FILT_H + 6.0;
+    let honest_top = geo.content.max.y - chrome::HONEST_H;
+    let body = egui::Rect::from_min_max(
+        egui::pos2(geo.content.min.x, body_top),
+        egui::pos2(geo.content.max.x, (honest_top - 8.0).max(body_top)),
+    );
+    let split = (body.width() - chrome::COL_GAP) * chrome::LEFT_COL_FRAC;
+    let left = egui::Rect::from_min_size(body.min, egui::vec2(split, body.height()));
+    use ott_ui::widgets::global_network::{globe_3d, map_2d};
+    let ortho = globe_3d::Ortho::new(map_2d::lens_body(left), *state.globe());
+    let plan = globe_3d::arc_plan(&state, &ortho);
+    let at = plan
+        .near
+        .iter()
+        .find(|a| a.city.as_deref() == Some("Cologne"))
+        .expect("the dense fixture plots Cologne on the near side")
+        .at;
+    harness.hover_at(at);
     harness.step();
     harness.step();
 }

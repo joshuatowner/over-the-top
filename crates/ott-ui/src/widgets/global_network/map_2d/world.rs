@@ -10,14 +10,14 @@ use crate::{
     theme,
     widgets::{
         file_usage::viz,
-        global_network::{label_node, GlobalNetworkState},
+        global_network::{clusters, label_node, GlobalNetworkState},
         processes,
     },
 };
 
 use super::{
     arc_plan, bezier_points, bow_controls_fit, contained, est_tally,
-    hover::{hit_test, tooltip_lines},
+    hover::{hit_test, place_label, tooltip_lines},
     land_mesh, ArcPlan, Projection, HOME_LAT, HOME_LON, HOME_PAD, LAT_BOT, LAT_TOP,
 };
 
@@ -131,6 +131,21 @@ pub fn arc_style(crisp: bool, hot: bool) -> (Color32, f32) {
     }
 }
 
+/// W2 Option 4: the micro-pinpoint ink — one step below the ring grammar
+/// when crisp (the study's `#9A9A9A` pinpoint, so the primaries pop over
+/// the neighbours), the quiet dim tier under an active filter and pure
+/// PRIMARY while its cluster is hot under the pointer (dim-not-hide +
+/// hover-outranks preserved).
+pub fn micro_ink(crisp: bool, hot: bool) -> Color32 {
+    if hot {
+        theme::PRIMARY
+    } else if crisp {
+        theme::INK_SUB
+    } else {
+        theme::INK_DIM
+    }
+}
+
 /// Renders the whole world body inside the lens: faint graticule →
 /// dot-matrix continents → bezier arcs → ringed markers → the home marker
 /// on top, with the QW5d hover layer (the pointer locks the nearest
@@ -161,12 +176,21 @@ pub(super) fn paint_world(ui: &mut egui::Ui, proj: &Projection, state: &GlobalNe
         proj.body,
         HOME_PAD,
     );
+    // W2 Option 4: the screen-space proximity grouping over the deduped city
+    // markers — tight clusters keep their busiest city ringed, the neighbours
+    // drop to micro-pinpoints, and hovering any member lights the whole
+    // group (the cluster's arcs + markers) and fans the roster tooltip.
+    let markers: Vec<(Pos2, usize)> = plan.iter().map(|a| (a.at, a.count)).collect();
+    let dense = clusters::group_dense(&markers, clusters::CLUSTER_R);
     // QW5d nearest-target selection: the hovered plan index + the pointer
     // (the tooltip anchor). `None` = the pointer is off the lens or over
     // empty map — nothing highlights.
     let hover: Option<(usize, Pos2)> =
         pointer.and_then(|p| hit_test(p, &plan, home, proj.body).map(|h| (h.index(), p)));
-    let hot_of = |i: usize| hover.is_some_and(|(h, _)| h == i);
+    // W2: the hot gate rides the whole tight cluster — a hovered member
+    // lights every cluster member (isolated markers keep the single-target
+    // grammar).
+    let hot_of = |i: usize| hover.is_some_and(|(h, _)| h == i || dense.same_cluster(h, i));
     for (i, arc) in plan.iter().enumerate() {
         let (ink, w) = arc_style(arc.crisp, hot_of(i));
         let (c0, c1) = bow_controls_fit(home, arc.at, proj.body);
@@ -177,25 +201,59 @@ pub(super) fn paint_world(ui: &mut egui::Ui, proj: &Projection, state: &GlobalNe
     }
     // Markers in plan order (the hover indices stay plan-locked), then the
     // cc labels in tally-priority order (QW8a-H2).
-    paint_marker_rings(&painter, &plan, &hot_of);
-    place_cc_labels(ui, proj.body, &plan, home, state, &hot_of);
+    paint_marker_rings(&painter, &plan, &dense, &hot_of);
+    place_cc_labels(ui, proj.body, &plan, home, state, &hot_of, &dense);
     paint_home_marker(&painter, ui.ctx(), home, state.host(), proj.body);
     // QW5d: the tooltip rides last — the crisp readout on top of every lens
     // primitive, clamped inside the body (the shared sharp-tooltip grammar).
+    // W2: a marker inside a tight cluster fans the multi-city roster;
+    // isolated cities keep the single-city readout unchanged.
     if let Some((idx, p)) = hover {
-        viz::paint_tooltip(ui, proj.body, p, &tooltip_lines(&plan, idx));
+        viz::paint_tooltip(ui, proj.body, p, &hover_tooltip(&plan, &dense, idx));
     }
 }
 
-/// The ringed endpoint markers in plan order (the hover indices stay
-/// plan-locked) — the r2 marker grammar (1px sweep + 1.2px core), with the
-/// QW5d lock ring on the hovered entry.
-fn paint_marker_rings(painter: &egui::Painter, plan: &[ArcPlan], hot_of: &dyn Fn(usize) -> bool) {
+/// QW5d + G1 + W2: the hover tooltip readout for one plan entry — a tight
+/// cluster's marker fans the multi-city roster (`CLUSTER · {n} CITIES` over
+/// the members' `{place} · {count}` lines, count-desc), an isolated city
+/// keeps the single-city `CC · n` / meta readout unchanged.
+fn hover_tooltip(plan: &[ArcPlan], dense: &clusters::DenseGroups, idx: usize) -> Vec<String> {
+    match dense.cluster_roster(idx) {
+        Some(members) => clusters::roster_lines(
+            &members
+                .iter()
+                .map(|&m| {
+                    (
+                        place_label(&plan[m].cc, plan[m].city.as_deref()),
+                        plan[m].count,
+                    )
+                })
+                .collect::<Vec<_>>(),
+        ),
+        None => tooltip_lines(plan, idx),
+    }
+}
+
+/// The endpoint markers in plan order (the hover indices stay
+/// plan-locked) — the r2 marker grammar (1px sweep + 1.2px core) with the
+/// QW5d lock ring on the hovered entry. W2: the micro-pinpoints (a tight
+/// cluster's secondary cities) drop to a clean r1.5 filled dot — no
+/// competing outer ring — so overlapping metro cities stay legible.
+fn paint_marker_rings(
+    painter: &egui::Painter,
+    plan: &[ArcPlan],
+    dense: &clusters::DenseGroups,
+    hot_of: &dyn Fn(usize) -> bool,
+) {
     for (i, arc) in plan.iter().enumerate() {
         let hot = hot_of(i);
-        let (ink, _) = arc_style(arc.crisp, hot);
-        painter.circle_stroke(arc.at, 3.0, Stroke::new(if hot { 1.6 } else { 1.0 }, ink));
-        painter.circle_filled(arc.at, 1.2, ink);
+        if dense.role(i) == clusters::MarkerRole::Micro {
+            painter.circle_filled(arc.at, clusters::MICRO_R, micro_ink(arc.crisp, hot));
+        } else {
+            let (ink, _) = arc_style(arc.crisp, hot);
+            painter.circle_stroke(arc.at, 3.0, Stroke::new(if hot { 1.6 } else { 1.0 }, ink));
+            painter.circle_filled(arc.at, 1.2, ink);
+        }
         if hot {
             // The lock ring: one step outside the marker grammar (the r2
             // sheet's hover vocabulary — a brighter ring, never a fill).
@@ -222,6 +280,7 @@ fn place_cc_labels(
     home: Pos2,
     state: &GlobalNetworkState,
     hot_of: &dyn Fn(usize) -> bool,
+    dense: &clusters::DenseGroups,
 ) {
     let home_caption = format!("HOME · {}", state.host());
     let cap_w = processes::measure(ui.ctx(), theme::exo(theme::MICRO_SIZE), &home_caption);
@@ -249,6 +308,12 @@ fn place_cc_labels(
     let mut labelled: Vec<&str> = Vec::new();
     for &i in &order {
         let arc = &plan[i];
+        // W2: the micro-pinpoints skip the label pass — the primaries label
+        // (the study's honest skip: a cc whose every city is a micro-pinpoint
+        // stays ledger-only, the tally band still carries its count).
+        if dense.role(i) == clusters::MarkerRole::Micro {
+            continue;
+        }
         if labelled.contains(&arc.cc.as_str()) {
             continue;
         }

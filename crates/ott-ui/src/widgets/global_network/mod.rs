@@ -27,6 +27,10 @@
 //! fires; dim tones carry the caveat states (TIME_WAIT / unresolved pid).
 
 pub mod chrome;
+/// W2: the dense nearby-city Option 4 grouping — the screen-space proximity
+/// clustering + micro-pinpoint roles + the cluster roster the 2D map and the
+/// 3D globe share (the `u4_dense_cities` study's shipped option).
+pub mod clusters;
 /// UN5: the DIAG tab body — gateway / DNS / internet-path cards over the
 /// honest collector readings (per-section collapse, DIAG §5).
 pub mod diag;
@@ -58,6 +62,10 @@ pub use tokens::{geo_labels, resolve_geo_labels, state_token, GeoLabel};
 /// the per-module test files).
 #[cfg(test)]
 mod city_geo_tests;
+/// W2: the dense-city grouping pins — proximity clustering, the
+/// primary-vs-micro ranking and the roster tooltip grammar.
+#[cfg(test)]
+mod clusters_tests;
 #[cfg(test)]
 mod diag_tests;
 #[cfg(test)]

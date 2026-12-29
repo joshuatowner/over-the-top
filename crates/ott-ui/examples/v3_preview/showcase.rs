@@ -83,7 +83,7 @@ impl GeoDb for ShowcaseGeo {
 
 /// One ESTABLISHED TCP row from the mock home address (the §6
 /// `home_tcp` grammar, fixed to the showcase's established-only rows).
-fn home_tcp(lport: u16, remote: [u8; 4], rport: u16, owner: (u32, &str)) -> SocketRow {
+pub(super) fn home_tcp(lport: u16, remote: [u8; 4], rport: u16, owner: (u32, &str)) -> SocketRow {
     SocketRow {
         proto: Proto::Tcp,
         laddr: IpAddr::V4(HOME),

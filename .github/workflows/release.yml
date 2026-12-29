@@ -136,6 +136,7 @@ jobs:
             -d Version="$env:VERSION" `
             -o "../pkg/over-the-top-$env:VERSION-windows-x86_64.msi"
           Pop-Location
+          Remove-Item -Force -ErrorAction SilentlyContinue pkg/*.wixpdb
 
       - name: Upload artifacts
         uses: actions/upload-artifact@v4

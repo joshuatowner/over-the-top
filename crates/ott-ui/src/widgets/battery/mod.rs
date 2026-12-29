@@ -6,8 +6,9 @@
 //! `GPU` / `GLOBAL NET` — the `BATTERY` title with the live status stat
 //! ([`rail_stat`]: SoC% · `AC ON/OFF` · signed `±W` rate, honest drops)
 //! cut into the hairline at the rect top. The hero row (state-tinted bolt,
-//! SoC% hero, `ETA`/`FULL IN` readout, the sharp `CHG`/`DIS`/`LOW` state
-//! chip and `HEALTH`) starts on [`framing::content_top`] below the rail.
+//! SoC% hero, signed `±W` wattage, `ETA`/`FULL IN` readout, the sharp
+//! `CHG`/`DIS`/`LOW` chip — dropped at `Full` — and `HEALTH`) starts on
+//! [`framing::content_top`] below the rail.
 //! The BA4 horizon sparkline paints below [`HEADER_BAND_H`]; BA5 wires the
 //! widget into the var_c layout.
 //!
@@ -21,8 +22,8 @@
 //! - **Hard zero-gap collapse (E06 §4):** a `None` input paints *nothing* —
 //!   no frame, no border, no separator, no empty header (the desktop
 //!   auto-hide; BA5 reserves 0px for it).
-//! - **Hidden rows, never blanks:** every optional read (rate, ETA, AC,
-//!   HEALTH) drops its slot when the driver exposes no source.
+//! - **Hidden rows, never blanks:** every optional read (rate, wattage,
+//!   ETA, AC, HEALTH) drops its slot when the driver exposes no source.
 
 use eframe::egui::accesskit;
 use eframe::egui::epaint::{PathShape, PathStroke};
@@ -55,8 +56,8 @@ const BOLT_W: f32 = 6.12;
 const BOLT_H: f32 = 10.8;
 /// Gap between the bolt and the SoC hero.
 const BOLT_GAP: f32 = 6.0;
-/// Gap between the SoC hero and the ETA readout.
-const ETA_GAP: f32 = 8.0;
+/// Gap between adjacent hero-row reads (SoC → wattage, wattage → ETA).
+const READ_GAP: f32 = 8.0;
 /// Clear gap the state chip keeps from the HEALTH readout / content edge.
 const CHIP_GAP: f32 = 8.0;
 
@@ -93,6 +94,9 @@ pub struct HeaderLayout {
     pub bolt: Pos2,
     /// `LEFT_CENTER` anchor of the SoC hero (the bolt sits left).
     pub soc: Pos2,
+    /// `LEFT_CENTER` anchor of the signed wattage readout (`None` → dropped:
+    /// no power source or no room).
+    pub wattage: Option<Pos2>,
     /// `LEFT_CENTER` anchor of the ETA readout (`None` → dropped: no room).
     pub eta: Option<Pos2>,
     /// Sharp chip rect for the state annunciator (`None` → dropped: no room).
@@ -144,15 +148,28 @@ pub fn ac_label(snap: &BatterySnapshot) -> Option<&'static str> {
     }
 }
 
+/// The resolved power reading (E06 §3): the EWMA-smoothed history power
+/// once samples land, the raw driver value as fallback, `None` when neither
+/// source exists.
+fn resolved_power_w(snap: &BatterySnapshot, history: Option<&BatteryHistory>) -> Option<f32> {
+    history.and_then(|h| h.smoothed_power_w()).or(snap.power_w)
+}
+
 /// Live signed rate readout — `DIS -14.2 W` / `CHG +34.0 W` (the r2
 /// convention: negative = discharging, positive = charging, explicit sign).
 /// Prefers the EWMA-smoothed history power (E06 §3), falls back to the raw
 /// driver value; `None` (slot hidden) when neither source exists.
 pub fn rate_readout(snap: &BatterySnapshot, history: Option<&BatteryHistory>) -> Option<String> {
-    let watts = history
-        .and_then(|h| h.smoothed_power_w())
-        .or(snap.power_w)?;
+    let watts = resolved_power_w(snap, history)?;
     Some(format!("{} {watts:+.1} W", rate_prefix(snap.state, watts)))
+}
+
+/// The hero row's overall-wattage readout — bare signed `-14.2 W` /
+/// `+34.0 W` (the same EWMA-smoothed resolution as [`rate_readout`], minus
+/// the state prefix the hero's chip already carries); `None` (slot hidden)
+/// when the driver exposes no power source.
+pub fn wattage_readout(snap: &BatterySnapshot, history: Option<&BatteryHistory>) -> Option<String> {
+    resolved_power_w(snap, history).map(|watts| format!("{watts:+.1} W"))
 }
 
 /// Rate prefix: the charge state when decisive, the sign of the reading as
@@ -198,20 +215,22 @@ pub fn health_readout(snap: &BatterySnapshot) -> Option<String> {
     snap.health_pct.map(|health| format!("HEALTH {health}%"))
 }
 
-/// The state annunciator: label + P0.1 tone. `LOW` fires the `#c40606`
+/// The state annunciator: label + P0.1 tone — or `None`: **`Full` carries
+/// no chip** (a full pack at rest tells its story through the rail's `AC ON`
+/// and the 100% hero, not a badge). `LOW` fires the `#c40606`
 /// [`ChipTone::Critical`] strictly below [`LOW_SOC_PCT`] (the r2 low-state
 /// contract — `12% LOW -18.5W` renders red) and wins over the charge state;
-/// `CHG`/`DIS` are [`ChipTone::Live`], `FULL`/`UNKNOWN` degrade to
+/// `CHG`/`DIS` are [`ChipTone::Live`], `UNKNOWN` degrades to
 /// [`ChipTone::Quiet`].
-pub fn state_chip(snap: &BatterySnapshot) -> (String, ChipTone) {
+pub fn state_chip(snap: &BatterySnapshot) -> Option<(String, ChipTone)> {
     if snap.soc_pct < LOW_SOC_PCT {
-        return ("LOW".to_owned(), ChipTone::Critical);
+        return Some(("LOW".to_owned(), ChipTone::Critical));
     }
     match snap.state {
-        BatteryState::Charging => ("CHG".to_owned(), ChipTone::Live),
-        BatteryState::Discharging => ("DIS".to_owned(), ChipTone::Live),
-        BatteryState::Full => ("FULL".to_owned(), ChipTone::Quiet),
-        BatteryState::Unknown => ("UNKNOWN".to_owned(), ChipTone::Quiet),
+        BatteryState::Charging => Some(("CHG".to_owned(), ChipTone::Live)),
+        BatteryState::Discharging => Some(("DIS".to_owned(), ChipTone::Live)),
+        BatteryState::Full => None,
+        BatteryState::Unknown => Some(("UNKNOWN".to_owned(), ChipTone::Quiet)),
     }
 }
 
@@ -225,9 +244,9 @@ pub fn bolt_color(snap: &BatterySnapshot) -> Color32 {
 }
 
 /// Resolves the full header layout for `rect`: measured anchors with the
-/// M3-style non-overlap guards — the ETA + chip drop cleanly when the hero
-/// row runs out of room before the HEALTH readout. The hero row is the
-/// first content row: it starts on the shared [`framing::content_top`]
+/// M3-style non-overlap guards — the wattage, ETA + chip drop cleanly when
+/// the hero row runs out of room before the HEALTH readout. The hero row is
+/// the first content row: it starts on the shared [`framing::content_top`]
 /// rhythm below the tag rule (U6).
 pub fn header_layout(
     ctx: &egui::Context,
@@ -241,8 +260,8 @@ pub fn header_layout(
     let right = (rect.max.x - PAD_X).max(left);
     let hero_cy = rect.min.y + HERO_CY;
 
-    // Hero row: bolt + SoC hero left, HEALTH right; ETA + chip fill the
-    // middle and drop cleanly when the room runs out.
+    // Hero row: bolt + SoC hero left, HEALTH right; the wattage, ETA + chip
+    // fill the middle and drop cleanly when the room runs out.
     let soc = format!("{}%", snap.soc_pct);
     let hero_w = processes::measure(ctx, theme::exo_bold(theme::HERO_SIZE), &soc);
     let soc_x = left + BOLT_W + BOLT_GAP;
@@ -258,27 +277,42 @@ pub fn header_layout(
         right
     };
 
+    let watt = wattage_readout(snap, history);
+    let watt_w = watt
+        .as_ref()
+        .map(|w| processes::measure(ctx, theme::exo(theme::MICRO_SIZE), w))
+        .unwrap_or(0.0);
+    let watt_x = soc_x + hero_w + READ_GAP;
+    let watt_anchor =
+        (watt.is_some() && watt_x + watt_w <= bound).then(|| Pos2::new(watt_x, hero_cy));
+
     let eta = eta_readout(snap, history);
     let eta_w = eta
         .as_ref()
         .map(|e| processes::measure(ctx, theme::exo(theme::MICRO_SIZE), e))
         .unwrap_or(0.0);
-    let eta_x = soc_x + hero_w + ETA_GAP;
+    let eta_x = if watt_anchor.is_some() {
+        watt_x + watt_w + READ_GAP
+    } else {
+        soc_x + hero_w + READ_GAP
+    };
     let eta_anchor = (eta.is_some() && eta_x + eta_w <= bound).then(|| Pos2::new(eta_x, hero_cy));
 
-    let (chip_label, _) = state_chip(snap);
-    let chip_size = chip_rect(ctx, Pos2::ZERO, &chip_label, true).size();
-    let chip_x = if eta_anchor.is_some() {
-        eta_x + eta_w + CHIP_GAP
-    } else {
-        eta_x
-    };
-    let chip = (chip_x + chip_size.x <= bound)
-        .then(|| Rect::from_min_size(Pos2::new(chip_x, hero_cy - chip_size.y / 2.0), chip_size));
+    let chip = state_chip(snap).and_then(|(chip_label, _)| {
+        let chip_size = chip_rect(ctx, Pos2::ZERO, &chip_label, true).size();
+        let chip_x = match (eta_anchor, watt_anchor) {
+            (Some(_), _) => eta_x + eta_w + CHIP_GAP,
+            (None, Some(_)) => watt_x + watt_w + CHIP_GAP,
+            (None, None) => eta_x,
+        };
+        (chip_x + chip_size.x <= bound)
+            .then(|| Rect::from_min_size(Pos2::new(chip_x, hero_cy - chip_size.y / 2.0), chip_size))
+    });
 
     HeaderLayout {
         bolt: Pos2::new(left, hero_cy - BOLT_H / 2.0),
         soc: Pos2::new(soc_x, hero_cy),
+        wattage: watt_anchor,
         eta: eta_anchor,
         chip,
         health: health_anchor,
@@ -316,8 +350,8 @@ pub fn paint(
         &rail_stat(snap, input.history),
     );
 
-    // Hero row: state-tinted bolt + SoC hero, ETA, state chip, HEALTH —
-    // the first content row on the shared title-bar rhythm.
+    // Hero row: state-tinted bolt + SoC hero, wattage, ETA, state chip,
+    // HEALTH — the first content row on the shared title-bar rhythm.
     paint_bolt(painter, layout.bolt, bolt_color(snap));
     let soc = format!("{}%", snap.soc_pct);
     label_node(ctx, &soc);
@@ -328,6 +362,16 @@ pub fn paint(
         theme::exo_bold(theme::HERO_SIZE),
         theme::PRIMARY,
     );
+    if let (Some(watt), Some(anchor)) = (wattage_readout(snap, input.history), layout.wattage) {
+        label_node(ctx, &watt);
+        painter.text(
+            anchor,
+            Align2::LEFT_CENTER,
+            &watt,
+            theme::exo(theme::MICRO_SIZE),
+            theme::INK_SUB,
+        );
+    }
     if let (Some(eta), Some(anchor)) = (eta_readout(snap, input.history), layout.eta) {
         label_node(ctx, &eta);
         painter.text(
@@ -338,8 +382,7 @@ pub fn paint(
             theme::INK_SUB,
         );
     }
-    if let Some(chip) = layout.chip {
-        let (label, tone) = state_chip(snap);
+    if let (Some(chip), Some((label, tone))) = (layout.chip, state_chip(snap)) {
         label_node(ctx, &label);
         paint_annunciator_chip(painter, chip, &label, tone, true);
     }

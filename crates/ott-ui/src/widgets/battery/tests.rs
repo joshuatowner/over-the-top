@@ -1,7 +1,7 @@
 //! BA3/U6 unit tests: the rail-stat resolver (the shared tag rule's live
 //! status readout, including the honest drop grammar), the header resolvers
-//! (rate / ETA / health / chip, including the `<LOW_SOC_PCT` red boundary
-//! and the smoothed-history precedence), the measure-then-paint layout drop
+//! (rate / wattage / ETA / health / chip, the `<LOW_SOC_PCT` red boundary,
+//! the smoothed-history precedence), the measure-then-paint layout drop
 //! guards + the content-top rhythm, the bolt tessellation and the headless
 //! paint contracts (E06 §4 strict zero-gap collapse + the red-only-on-LOW
 //! discipline + the straddling rail).
@@ -109,6 +109,21 @@ fn rate_prefers_the_smoothed_history() {
     );
 }
 
+/// FUP5: the hero-row wattage slot — the bare signed `-14.2 W` / `+34.0 W`
+/// grammar (EWMA-smoothed like the rate readout, E06 §3); hidden without a source.
+#[test]
+fn wattage_readout_is_signed_and_hides_without_a_source() {
+    let dis = wattage_readout(&discharging(), None);
+    assert_eq!(dis.as_deref(), Some("-14.2 W"));
+    let chg = wattage_readout(&charging(), None);
+    assert_eq!(chg.as_deref(), Some("+34.0 W"));
+    let rest = BatterySnapshot {
+        power_w: None,
+        ..discharging()
+    };
+    assert_eq!(wattage_readout(&rest, None), None);
+}
+
 /// ETA readout: `ETA 3h 05m` discharging, `FULL IN 1h 42m` charging,
 /// sub-hour `38m`; hidden at rest and without a source.
 #[test]
@@ -168,51 +183,61 @@ fn health_readout_hides_without_a_source() {
     assert_eq!(health_readout(&bare), None);
 }
 
-/// State chip: every state resolves to its label + P0.1 tone, `LOW` fires
-/// the `#c40606` Critical strictly below [`LOW_SOC_PCT`] and wins over the
-/// charge state, `FULL`/`UNKNOWN` degrade to Quiet.
+/// State chip: every state resolves to its label + P0.1 tone — or `None` at
+/// `Full` (FUP5: no badge at rest). `LOW` fires the `#c40606` Critical
+/// strictly below [`LOW_SOC_PCT`] and wins over the charge state.
 #[test]
 fn state_chip_covers_every_state_with_red_only_below_15() {
-    assert_eq!(
-        state_chip(&discharging()),
-        ("DIS".to_owned(), ChipTone::Live)
-    );
-    assert_eq!(state_chip(&charging()), ("CHG".to_owned(), ChipTone::Live));
-    assert_eq!(state_chip(&low()), ("LOW".to_owned(), ChipTone::Critical));
-    // Boundary: LOW fires strictly below LOW_SOC_PCT (15).
+    assert_eq!(state_chip(&discharging()).unwrap().0, "DIS");
+    assert_eq!(state_chip(&discharging()).unwrap().1, ChipTone::Live);
+    assert_eq!(state_chip(&charging()).unwrap().0, "CHG");
+    assert_eq!(state_chip(&charging()).unwrap().1, ChipTone::Live);
+    assert_eq!(state_chip(&low()).unwrap().0, "LOW");
+    assert_eq!(state_chip(&low()).unwrap().1, ChipTone::Critical);
+    let unknown = BatterySnapshot {
+        state: BatteryState::Unknown,
+        ..discharging()
+    };
+    assert_eq!(state_chip(&unknown).unwrap().0, "UNKNOWN");
+    assert_eq!(state_chip(&unknown).unwrap().1, ChipTone::Quiet);
+}
+
+/// The LOW boundary (strictly below [`LOW_SOC_PCT`], critical wins over the
+/// charge state) + FUP5: Full drops the chip — but LOW still fires below it.
+#[test]
+fn state_chip_low_boundary_and_the_full_drop() {
     let at_15 = BatterySnapshot {
         soc_pct: LOW_SOC_PCT,
         ..discharging()
     };
-    assert_eq!(state_chip(&at_15).0, "DIS");
+    assert_eq!(state_chip(&at_15).unwrap().0, "DIS");
     let at_14 = BatterySnapshot {
         soc_pct: LOW_SOC_PCT - 1,
         ..discharging()
     };
-    assert_eq!(state_chip(&at_14), ("LOW".to_owned(), ChipTone::Critical));
+    assert_eq!(state_chip(&at_14).unwrap().0, "LOW");
+    assert_eq!(state_chip(&at_14).unwrap().1, ChipTone::Critical);
     // Charging at low SoC still announces LOW (critical wins over state).
     let charging_low = BatterySnapshot {
         soc_pct: 12,
         state: BatteryState::Charging,
         ..charging()
     };
-    assert_eq!(
-        state_chip(&charging_low),
-        ("LOW".to_owned(), ChipTone::Critical)
-    );
+    assert_eq!(state_chip(&charging_low).unwrap().0, "LOW");
+    assert_eq!(state_chip(&charging_low).unwrap().1, ChipTone::Critical);
+    // FUP5: Full carries NO chip.
     let full = BatterySnapshot {
         state: BatteryState::Full,
         ..discharging()
     };
-    assert_eq!(state_chip(&full), ("FULL".to_owned(), ChipTone::Quiet));
-    let unknown = BatterySnapshot {
-        state: BatteryState::Unknown,
-        ..discharging()
+    assert_eq!(state_chip(&full), None, "Full drops the chip");
+    let full_low = BatterySnapshot {
+        soc_pct: 10,
+        state: BatteryState::Full,
+        ..charging()
     };
-    assert_eq!(
-        state_chip(&unknown),
-        ("UNKNOWN".to_owned(), ChipTone::Quiet)
-    );
+    assert_eq!(state_chip(&full_low).unwrap().0, "LOW");
+    assert_eq!(state_chip(&full_low).unwrap().1, ChipTone::Critical);
 }
 
 /// The bolt tints white only while charging (the r2 white-bolt convention);
@@ -253,7 +278,7 @@ fn layout_at_reference_width_paints_every_element() {
     let rect = band_rect(420.0);
     let snap = discharging();
     let layout = header_layout(&ctx, rect, &snap, None);
-    assert!(layout.eta.is_some());
+    assert!(layout.wattage.is_some() && layout.eta.is_some());
     assert!(layout.chip.is_some() && layout.health.is_some());
 
     let hero_w = processes::measure(&ctx, theme::exo_bold(theme::HERO_SIZE), "46%");
@@ -263,9 +288,15 @@ fn layout_at_reference_width_paints_every_element() {
     // The bolt hugs the left inset; the SoC hero rides clear of it.
     assert_eq!(layout.bolt, Pos2::new(PAD_X, HERO_CY - BOLT_H / 2.0));
     assert_eq!(layout.soc.x, PAD_X + BOLT_W + BOLT_GAP);
-    // Hero row: hero, ETA, chip, HEALTH — left to right with clear gaps.
+    // Hero row: hero, wattage, ETA, chip, HEALTH — clear gaps left to right.
+    let watt = layout.wattage.expect("wattage anchor");
+    let watt_w = processes::measure(&ctx, theme::exo(theme::MICRO_SIZE), "-14.2 W");
+    assert!(
+        watt.x >= layout.soc.x + hero_w,
+        "wattage collides with the hero"
+    );
     let eta = layout.eta.expect("ETA anchor");
-    assert!(eta.x >= layout.soc.x + hero_w, "ETA collides with the hero");
+    assert!(eta.x >= watt.x + watt_w, "ETA collides with the wattage");
     let chip = layout.chip.expect("chip rect");
     assert!(chip.min.x >= eta.x + eta_w, "chip collides with the ETA");
     assert!(
@@ -290,6 +321,7 @@ fn layout_anchors_follow_the_rect_offset() {
     let origin = header_layout(&ctx, band_rect(420.0), &discharging(), None);
     assert_eq!(layout.bolt, origin.bolt + shift);
     assert_eq!(layout.soc, origin.soc + shift);
+    assert_eq!(layout.wattage, origin.wattage.map(|p| p + shift));
     assert_eq!(layout.eta, origin.eta.map(|p| p + shift));
     assert_eq!(layout.chip, origin.chip.map(|r| r.translate(shift)));
     assert_eq!(layout.health, origin.health.map(|p| p + shift));
@@ -302,6 +334,7 @@ fn layout_anchors_follow_the_rect_offset() {
 fn narrow_rect_drops_the_optional_reads_cleanly() {
     let ctx = test_ctx();
     let layout = header_layout(&ctx, band_rect(120.0), &discharging(), None);
+    assert!(layout.wattage.is_none(), "wattage drops with the room");
     assert!(layout.eta.is_none(), "ETA drops when the room runs out");
     assert!(
         layout.chip.is_none(),
@@ -325,6 +358,10 @@ fn unknown_state_keeps_the_hero_row() {
     };
     let layout = header_layout(&ctx, band_rect(420.0), &unknown, None);
     assert!(layout.eta.is_none());
+    assert!(
+        layout.wattage.is_none(),
+        "no power source hides the wattage"
+    );
     assert!(layout.chip.is_some() && layout.health.is_some());
 }
 
@@ -430,4 +467,32 @@ fn paint_low_fires_red_on_the_chip_only() {
         reds, 2,
         "exactly the chip frame stroke + LED square carry red"
     );
+}
+
+/// FUP5: the wattage slot paints on its layout anchor with a power source;
+/// the Full-at-rest frame paints nothing there — both dropped slots stay clean.
+#[test]
+fn paint_wattage_slot_follows_the_power_source() {
+    let rect = band_rect(420.0);
+    let with_power = discharging();
+    let layout = header_layout(&test_ctx(), rect, &with_power, None);
+    let anchor = layout.wattage.expect("the wattage anchor");
+    let paints_at = |o: &egui::FullOutput, x: f32| {
+        o.shapes.iter().any(|c| {
+            matches!(
+                &c.shape,
+                egui::epaint::Shape::Text(t) if (t.pos.x - x).abs() < 0.5
+            )
+        })
+    };
+    let some = paint_frame(Some(BatteryHeader::new(&with_power)), rect);
+    assert!(paints_at(&some, anchor.x), "wattage paints on anchor");
+    let full_rest = BatterySnapshot {
+        soc_pct: 100,
+        power_w: None,
+        state: BatteryState::Full,
+        ..discharging()
+    };
+    let none = paint_frame(Some(BatteryHeader::new(&full_rest)), rect);
+    assert!(!paints_at(&none, anchor.x), "hides at Full rest");
 }

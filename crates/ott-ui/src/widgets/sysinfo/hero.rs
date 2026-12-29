@@ -1,20 +1,20 @@
-//! W3 SysInfo **Var 1** (locked Item B) — the clean hairline hero card,
+//! W3 SysInfo **Var 1** (locked Item B) — the clean borderless hero card,
 //! per `refactor/research/v0134_ux/sysinfo_opt2_riffs/var_1_right_aligned_keys`
 //! and the user's lock: *"I definitely prefer 1 over 2 … let's be careful on
 //! spacing and black space to make sure it looks consistent padding."*
 //!
 //! The top of the unified scroll: a content-fit card (`#2B2B2B` raised fill
-//! closed by an ultra-subtle `1 px #363636` hairline perimeter — **zero**
-//! corner brackets, crosshairs or internal dividers) holding the left
-//! identity column (the monochrome OS crest, ~90 px, with the wide-tracked
-//! machine hostname centered cleanly below it) and the right spec column
-//! (**bold ALL-CAPS keys right-aligned** to a crisp `18 px` gutter next to
-//! crisp white left-aligned values). The width is measured around the real
-//! content (symmetric outer padding, balanced crest↔key breathing room —
-//! zero lopsided dead black space), clamped to ~500 px and to narrow
-//! viewports. Pure painter code — no interactivity.
+//! on the `#242424` canvas — a clean borderless surface: **zero** perimeter
+//! hairline, corner brackets, crosshairs or internal dividers) holding the
+//! left identity column (the monochrome OS crest, ~90 px, with the
+//! wide-tracked machine hostname centered cleanly below it) and the right
+//! spec column (**bold ALL-CAPS keys right-aligned** to a crisp `18 px`
+//! gutter next to crisp white left-aligned values). The width is measured
+//! around the real content (symmetric outer padding, balanced crest↔key
+//! breathing room — zero lopsided dead black space), clamped to ~500 px and
+//! to narrow viewports. Pure painter code — no interactivity.
 
-use eframe::egui::{self, Align2, Color32, FontId, Pos2, Rect, Stroke};
+use eframe::egui::{self, Align2, Color32, FontId, Pos2, Rect};
 use ott_core::SystemInfoSnapshot;
 
 use crate::{theme, widgets::processes};
@@ -22,11 +22,10 @@ use crate::{theme, widgets::processes};
 use super::label_node;
 use super::os_icons::OsIcon;
 
-/// The Var 1 raised fill `#2B2B2B` — the hairline plaque's slightly-lighter
-/// monochrome surface over the `#242424` canvas.
+/// The Var 1 raised fill `#2B2B2B` — the plaque's slightly-lighter
+/// monochrome surface over the `#242424` canvas (borderless: no perimeter
+/// hairline, zero brackets).
 const CARD_FILL: Color32 = Color32::from_rgb(0x2B, 0x2B, 0x2B);
-/// The ultra-subtle `#363636` hairline perimeter (1px, zero brackets).
-const CARD_HAIRLINE: Color32 = Color32::from_rgb(0x36, 0x36, 0x36);
 
 /// Hero card maximum width (the Var 1 plaque band: ~464–500px, clamped on
 /// narrow viewports).
@@ -191,12 +190,12 @@ fn paint_tracked(painter: &egui::Painter, center: Pos2, text: &str, font: &FontI
     }
 }
 
-/// Paints the hero card filling `card`: the `#2B2B2B` raised fill closed by
-/// the ultra-subtle `#363636` hairline perimeter (zero brackets, zero
-/// dividers), the left-column crest over its wide-tracked hostname, and the
-/// right column's right-aligned bold keys / left-aligned white values. Long
-/// strings ellipsize into their column; every text reaches the semantic tree
-/// as a `Role::Label` node.
+/// Paints the hero card filling `card`: the `#2B2B2B` raised fill as a clean
+/// borderless surface (no perimeter stroke, zero brackets, zero dividers),
+/// the left-column crest over its wide-tracked hostname, and the right
+/// column's right-aligned bold keys / left-aligned white values. Long strings
+/// ellipsize into their column; every text reaches the semantic tree as a
+/// `Role::Label` node.
 pub fn paint_hero(
     ui: &mut egui::Ui,
     card: Rect,
@@ -208,16 +207,10 @@ pub fn paint_hero(
     let hostname = super::identity_title(snap);
     let cols = hero_columns(ctx, rows, &hostname);
     let layout = hero_layout(card.width(), &cols, rows.len());
-    // Var 1 framing: the raised `#2B2B2B` fill over the `#242424` canvas
-    // closed by the ultra-subtle 1px `#363636` hairline perimeter — no
-    // corner brackets, no crosshairs, no internal dividers.
+    // Var 1 framing: the raised `#2B2B2B` fill over the `#242424` canvas as
+    // a clean borderless surface — no perimeter hairline, no corner brackets,
+    // no crosshairs, no internal dividers.
     painter.rect_filled(card, theme::RADIUS_SHARP, CARD_FILL);
-    painter.rect_stroke(
-        card,
-        theme::RADIUS_SHARP,
-        Stroke::new(1.0, CARD_HAIRLINE),
-        egui::StrokeKind::Middle,
-    );
     // Left identity column: the authentic monochrome crest centered over
     // the wide-tracked hostname caps, the block vertically centered.
     OsIcon::from_os_name(snap.os_name.as_deref().unwrap_or_default()).paint(

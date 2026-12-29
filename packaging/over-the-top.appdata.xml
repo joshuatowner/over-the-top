@@ -26,6 +26,11 @@
   <url type="homepage">https://github.com/joshuatowner/over-the-top</url>
   <launchable type="desktop-id">over-the-top.desktop</launchable>
   <releases>
+    <release version="0.13.6" date="2026-12-29">
+      <description>
+        <p>Disk Deep-Dive Option A1+S2 redesign (health KPIs + SMART sub-view link, 60 s I/O sparkline, interactive 66 px min-floor space map with seamless tab-merged partition inspector &amp; scrollable Drive Hardware), File Usage sunburst explicit-mesh sliver fix + polish (no legend/in-arc labels, single unified top usage strip, no COMPLETED pill, no breadcrumb bridge line, compact 30 px rows, clickable NAME/SIZE sorting, spelled-out files/dirs), unframed modal Expand icon matching Close, Battery overall wattage readout without FULL badge, and borderless SysInfo hero card.</p>
+      </description>
+    </release>
     <release version="0.13.5" date="2026-12-29">
       <description>
         <p>File Usage Option A redesign (muted 5-level sunburst, depth-2 nested treemap, partition usage bar, clean scrollable ledger, depth in Settings), untextured WHITE_UV land-dot fix, modal scroll bleed fix, 2D map &amp; 3D globe zoom/pan, complete-linkage bundled trunks &amp; Algo 3 hover sub-lines (pop-out &amp; embedded), and SysInfo Var 1 clean hairline badge.</p>

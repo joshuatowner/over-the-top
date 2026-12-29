@@ -20,12 +20,66 @@
 //! carries its own `ctx.data` slot — a shared slot would thrash (every
 //! frame invalidating the other's mesh). Rebuilds happen only on
 //! resize/move/DPI change; steady-state frames pay one shape add.
+//!
+//! Lattice (V1, embedded_minimap_options opt 1): the 2° mask only stays
+//! readable while its screen pitch keeps clear of the dot diameter — at the
+//! production embedded body (360px) the 180-column lattice lands at a 2.0px
+//! pitch under 2.4px dots and the continents fuse into solid mush. Below a
+//! 3.5px pitch [`lattice`] therefore switches the compact lens to the
+//! adaptive coarse dot matrix: the same mask resampled onto a clean 4.5px
+//! square lattice, a cell drawing a dot when ≥50% of the 2° mask cells it
+//! covers are land — 2.1px crisp dark gaps keep the Mediterranean and the
+//! coasts readable at 1:1. The large pop-out lens keeps the full 2° density.
 
 use std::sync::Arc;
 
-use eframe::egui::{self, Rect};
+use eframe::egui::{self, Pos2, Rect};
 
 use super::{mask, Projection, DOT_R, LAND_INK, LAT_BOT, LAT_TOP};
+
+/// V1 (opt 1): the 2° mask's screen pitch (px) at or above which the dense
+/// lattice stays — below it the dots overlap and the coarse matrix takes
+/// over (the compact embedded lens sits at ~2.0px, the pop-out at ~4.3px).
+pub(super) const COARSE_PITCH_MAX: f32 = 3.5;
+/// The coarse matrix's target lattice pitch (px) — opt 1's 4.5px square
+/// grid (80×26 cells on the 360×118 embedded body).
+pub(super) const COARSE_PITCH: f32 = 4.5;
+/// A coarse cell is land when at least this fraction of the 2° mask cells it
+/// covers are land — opt 1's ≥50% area rule, the gap-preserving membership.
+const COARSE_LAND_FRACTION: f32 = 0.5;
+
+/// The resolved dot lattice for a body rect: the full 2° mask resampling
+/// (the pop-out lens) or the adaptive coarse matrix (the compact lens, V1
+/// opt 1). The mesh builder and the lattice tests ride this one seam; the
+/// mode is a pure function of the body, so the `(body, ppp)` cache key
+/// stays honest.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) enum Lattice {
+    /// Full 2° mask resampling: [`mask::COLS`] columns, square-pitch rows.
+    Dense,
+    /// Coarse matrix: `cols × rows` cells at the derived screen pitch.
+    Coarse {
+        cols: usize,
+        rows: usize,
+        pitch_x: f32,
+        pitch_y: f32,
+    },
+}
+
+/// Resolve the lattice for `body` (the mode switch + the coarse geometry).
+pub(super) fn lattice(body: Rect) -> Lattice {
+    if !body.is_positive() || body.width() / mask::COLS as f32 >= COARSE_PITCH_MAX {
+        return Lattice::Dense;
+    }
+    let cols = (body.width() / COARSE_PITCH).round().max(1.0) as usize;
+    let rows = (body.height() / COARSE_PITCH).round().max(1.0) as usize;
+    Lattice::Coarse {
+        cols,
+        rows,
+        pitch_x: body.width() / cols as f32,
+        pitch_y: body.height() / rows as f32,
+    }
+}
 
 /// The pop-out 2D lens's cache slot (`world::paint_world`).
 const MAP_2D_SLOT: &str = "gn_map_2d_land_dots";
@@ -89,6 +143,21 @@ impl LandDotSlot {
     }
 }
 
+/// The dot emission for `body`: the dense 2° resampling or the adaptive
+/// coarse matrix per [`lattice`] (V1 opt 1) — the single builder seam both
+/// the cached mesh and the lattice tests ride.
+pub(super) fn dot_shapes(body: Rect) -> Vec<egui::Shape> {
+    match lattice(body) {
+        Lattice::Dense => legacy_dot_shapes(body),
+        Lattice::Coarse {
+            cols,
+            rows,
+            pitch_x,
+            pitch_y,
+        } => coarse_dot_shapes(body, cols, rows, pitch_x, pitch_y),
+    }
+}
+
 /// The frozen legacy emission, verbatim: one `circle_filled` per land dot
 /// over the square-pitch resampling of the 2° mask (the row count derived
 /// from the column pitch, the mask rows resampled onto the finer latitude
@@ -118,6 +187,53 @@ fn legacy_dot_shapes(body: Rect) -> Vec<egui::Shape> {
     out
 }
 
+/// The adaptive coarse dot matrix (V1 opt 1): one dot per coarse cell whose
+/// 2° mask coverage clears [`COARSE_LAND_FRACTION`], centred on the cell —
+/// the square-pitch resampling the opt-1 study ran over its 0.25° fine
+/// raster, here over the production 2° mask (the same data the dense
+/// lattice resamples). The derived cell pitch keeps the dots ≥4px apart, so
+/// the 2.4px dots ride ≥2px crisp dark gaps and the coasts stay readable.
+fn coarse_dot_shapes(
+    body: Rect,
+    cols: usize,
+    rows: usize,
+    pitch_x: f32,
+    pitch_y: f32,
+) -> Vec<egui::Shape> {
+    let mut out = Vec::new();
+    let dlon = 360.0 / cols as f32;
+    let dlat = (LAT_TOP - LAT_BOT) / rows as f32;
+    for row in 0..rows {
+        let lat_hi = LAT_TOP - row as f32 * dlat;
+        let lat_lo = lat_hi - dlat;
+        let j0 = (((90.0 - lat_hi) / mask::STEP) as usize).min(mask::ROWS);
+        let j1 = (((90.0 - lat_lo) / mask::STEP).ceil() as usize).min(mask::ROWS);
+        for col in 0..cols {
+            let lon_lo = -180.0 + col as f32 * dlon;
+            let i0 = (((lon_lo + 180.0) / mask::STEP) as usize).min(mask::COLS);
+            let i1 = (((lon_lo + dlon + 180.0) / mask::STEP).ceil() as usize).min(mask::COLS);
+            if i0 >= i1 || j0 >= j1 {
+                continue;
+            }
+            let mut land = 0usize;
+            for mrow in j0..j1 {
+                for mcol in i0..i1 {
+                    land += mask::is_land(mcol, mrow) as usize;
+                }
+            }
+            let covered = (i1 - i0) * (j1 - j0);
+            if (land as f32) / covered as f32 >= COARSE_LAND_FRACTION {
+                let center = Pos2::new(
+                    body.min.x + (col as f32 + 0.5) * pitch_x,
+                    body.min.y + (row as f32 + 0.5) * pitch_y,
+                );
+                out.push(egui::Shape::circle_filled(center, DOT_R, LAND_INK));
+            }
+        }
+    }
+    out
+}
+
 /// Tessellate the dot shapes once through egui's own pipeline — the same
 /// `Context::tessellate` the frame runs (same options, same font-atlas
 /// prerasterized discs) — and merge the result into one mesh. Every dot
@@ -125,7 +241,7 @@ fn legacy_dot_shapes(body: Rect) -> Vec<egui::Shape> {
 /// single mesh primitive in practice; the append loop stays honest for any
 /// split.
 fn build_land_dot_mesh(ctx: &egui::Context, body: Rect) -> egui::Mesh {
-    let shapes: Vec<egui::epaint::ClippedShape> = legacy_dot_shapes(body)
+    let shapes: Vec<egui::epaint::ClippedShape> = dot_shapes(body)
         .into_iter()
         .map(|shape| egui::epaint::ClippedShape {
             clip_rect: body,

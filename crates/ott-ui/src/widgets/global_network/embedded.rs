@@ -18,8 +18,10 @@
 //! - **Lens preview:** the GN4 dot-matrix continents + bezier arcs over the
 //!   same [`map_2d`] projection primitives, stripped to the glance grammar
 //!   (no graticule / cc labels / home caption — those belong to the full
-//!   lens). Dim-not-hide: non-matching arcs dim under the active filter,
-//!   exactly like the full sheet.
+//!   lens). The continents ride V1 opt 1's adaptive coarse dot matrix at
+//!   this compact scale (the 2° pitch would fuse into solid mush — see
+//!   [`map_2d::land_mesh`]); dim-not-hide: non-matching arcs dim under the
+//!   active filter, exactly like the full sheet.
 //! - **Hover lock (QW5d):** the pointer over the lens body locks the nearest
 //!   arc sweep / endpoint dot — the row highlights together and the crisp
 //!   tooltip (the shared sharp-tooltip grammar) rides inside the frame.
@@ -256,9 +258,12 @@ fn paint_identity_band(ctx: &egui::Context, painter: &egui::Painter, layout: &Em
 
 /// The dot-matrix continents: P1 — the cached land-dot mesh (the embedded
 /// lens's own cache slot, keyed on this body rect + ppp; the GN4 square-pitch
-/// resampling lives verbatim in `map_2d::land_mesh`), stripped to land dots
-/// — no graticule, no labels at the compact scale. Rebuilds only on
-/// resize/move/DPI change; steady-state frames pay one `Shape::Mesh` add.
+/// resampling lives verbatim in `map_2d::land_mesh`, and at this compact
+/// scale the mesh's lattice resolves to V1 opt 1's adaptive coarse dot
+/// matrix — 4.5px pitch, ≥50% mask coverage — instead of the 2° mush),
+/// stripped to land dots — no graticule, no labels at the compact scale.
+/// Rebuilds only on resize/move/DPI change; steady-state frames pay one
+/// `Shape::Mesh` add.
 fn paint_dot_matrix(painter: &egui::Painter, proj: &map_2d::Projection) {
     map_2d::land_mesh::paint_embedded_dots(painter, proj.body);
 }

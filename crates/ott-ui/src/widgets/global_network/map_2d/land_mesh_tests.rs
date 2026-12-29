@@ -14,10 +14,33 @@ use crate::theme;
 
 use super::{land_mesh, mask, Projection, DOT_R, LAND_INK, LAT_BOT, LAT_TOP};
 
-/// A production-ish lens body at an off-origin position (fractional pixel
-/// rounding must match too — the memory O2 test's stance).
+/// A production-ish pop-out lens body at an off-origin position (fractional
+/// pixel rounding must match too — the memory O2 test's stance). The 778px
+/// width keeps the 2° pitch at ~4.3px, so the identity test pins the DENSE
+/// lattice; the compact lens's coarse matrix is pinned below.
 fn test_body() -> Rect {
-    Rect::from_min_size(Pos2::new(24.0, 18.0), Vec2::new(480.0, 270.0))
+    Rect::from_min_size(Pos2::new(24.0, 18.0), Vec2::new(778.0, 551.0))
+}
+
+/// The production embedded lens body (the 384×140 widget at 1440×900: the
+/// 12px side inset + the 16px identity band + the 6px foot — the opt-1
+/// study's 360×118 geometry at an off-origin position).
+fn embedded_body() -> Rect {
+    Rect::from_min_size(Pos2::new(12.0, 16.0), Vec2::new(360.0, 118.0))
+}
+
+/// The dot centres of a `circle_filled` emission (the overlap pins).
+fn centers(shapes: &[egui::Shape]) -> Vec<Pos2> {
+    shapes
+        .iter()
+        .map(|s| match s {
+            egui::Shape::Circle(c) => {
+                assert_eq!(c.radius, DOT_R, "the dot radius stays verbatim");
+                c.center
+            }
+            _ => panic!("land dots are circle_filled"),
+        })
+        .collect()
 }
 
 /// A context with the font atlas built (the prerasterized discs must exist
@@ -133,6 +156,80 @@ fn land_dot_cache_hits_and_invalidates_on_size_change() {
     );
     let again = land_mesh::land_dot_mesh(&ctx, id, body);
     assert!(Arc::ptr_eq(&back, &again), "the rebuild then hits");
+}
+
+/// V1 (opt 1): the compact embedded body's 2° pitch (2.0px) fuses the 2.4px
+/// dots into solid mush, so its lattice resolves to the coarse matrix —
+/// pitch ≥ 4.0px on both axes (the no-overlap floor) and every dot pair at
+/// least a dot diameter apart (the 2.1px crisp gaps), strictly fewer dots
+/// than the dense resampling would emit at the same body.
+#[test]
+fn compact_embedded_lattice_keeps_the_dots_crisp() {
+    let body = embedded_body();
+    let lat = land_mesh::lattice(body);
+    let land_mesh::Lattice::Coarse {
+        cols,
+        rows,
+        pitch_x,
+        pitch_y,
+    } = lat
+    else {
+        panic!("the 2.0px-pitch embedded body must take the coarse matrix");
+    };
+    assert_eq!((cols, rows), (80, 26), "the opt-1 lattice at 360×118");
+    assert!(
+        pitch_x >= 4.0 && pitch_y >= 4.0,
+        "pitch {pitch_x}×{pitch_y}"
+    );
+
+    let dots = centers(&land_mesh::dot_shapes(body));
+    assert!(!dots.is_empty(), "the coarse matrix still plots land");
+    for (i, a) in dots.iter().enumerate() {
+        for b in &dots[i + 1..] {
+            assert!(
+                a.distance(*b) >= 2.0 * DOT_R,
+                "dots overlap at {a} / {b} — the gaps must stay crisp"
+            );
+        }
+    }
+    assert!(
+        dots.len() < legacy_shapes(body).len(),
+        "the coarse matrix must be sparser than the 2° resampling"
+    );
+}
+
+/// V1: the large pop-out lens keeps the full 2° density — the dense lattice
+/// (not the coarse matrix) and exactly the frozen resampling's dot count.
+#[test]
+fn popout_rect_keeps_the_full_2deg_density() {
+    let body = test_body();
+    assert_eq!(land_mesh::lattice(body), land_mesh::Lattice::Dense);
+    let dense = land_mesh::dot_shapes(body).len();
+    assert_eq!(dense, legacy_shapes(body).len(), "the verbatim 2° lattice");
+    assert!(
+        dense > 3000,
+        "the pop-out lens carries the full mask: {dense}"
+    );
+}
+
+/// V1: the mode switch rides the 2° pitch threshold — a body at exactly the
+/// threshold pitch keeps the dense lattice, one hair below takes the coarse
+/// matrix (the compact lens sits far below, the pop-out above).
+#[test]
+fn lattice_mode_switches_at_the_pitch_threshold() {
+    let h = 300.0;
+    let at = mask::COLS as f32 * land_mesh::COARSE_PITCH_MAX;
+    let dense = land_mesh::lattice(Rect::from_min_size(Pos2::ZERO, Vec2::new(at, h)));
+    assert_eq!(
+        dense,
+        land_mesh::Lattice::Dense,
+        "the threshold stays dense"
+    );
+    let below = land_mesh::lattice(Rect::from_min_size(Pos2::ZERO, Vec2::new(at - 1.0, h)));
+    assert!(
+        matches!(below, land_mesh::Lattice::Coarse { .. }),
+        "one hair below the threshold takes the coarse matrix"
+    );
 }
 
 /// P1: a degenerate (non-positive) body carries no dots and never panics —

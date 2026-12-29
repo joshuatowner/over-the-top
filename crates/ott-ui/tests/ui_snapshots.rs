@@ -1730,7 +1730,8 @@ fn sysinfo_modal_short_screen_caps_panel_and_scrolls_ledger() {
 
     // The capped geometry: 480 − 2·50 = 380 tall, centered (y 50..430);
     // content rect y 119..410, unified scroll viewport y 119..352 over the
-    // 684px hero+grid content, pinned footer/note band y 352..410.
+    // 704px hero+grid content (500px Badge 5 card + 24 gap + 458 grid),
+    // pinned footer/note band y 352..410.
     let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::Vec2::new(1200.0, 480.0));
     let snap = ott_core::MockTelemetryProvider::new().system_info();
     let geo = ott_ui::widgets::detail_shell::shell_geometry(
@@ -1747,12 +1748,14 @@ fn sysinfo_modal_short_screen_caps_panel_and_scrolls_ledger() {
 
     let before: image::RgbImage = harness.render().expect("wgpu render").convert();
     // Wheel over the scroll body (the hero card zone) — egui only routes
-    // the delta to the scroll viewport under the pointer.
+    // the delta to the scroll viewport under the pointer. The 200px delta
+    // parks the content so the probe band below lands on the empty gap
+    // between the card's bottom edge and the grid's first section title.
     harness.hover_at(egui::Pos2::new(600.0, 250.0));
     harness.step();
     harness.event(egui::Event::MouseWheel {
         unit: egui::MouseWheelUnit::Point,
-        delta: egui::vec2(0.0, -600.0),
+        delta: egui::vec2(0.0, -200.0),
         phase: egui::TouchPhase::Move,
         source: egui::MouseWheelSource::Wheel,
         modifiers: egui::Modifiers::NONE,
@@ -1769,18 +1772,20 @@ fn sysinfo_modal_short_screen_caps_panel_and_scrolls_ledger() {
             .count()
     };
     // 1. Before: the hero card's bold header (white, right column) sits at
-    //    the top of the scroll content (card top y 119, header cy ~146,
-    //    text x ~432–502). The band x 430–520 stays clear of the grid's
-    //    dim keys (x 140–200) and right-aligned values (x ≥ 525) at every
-    //    scroll position.
+    //    the top of the scroll content (500px card centered → x 350–850,
+    //    card top y 119, header cy ~146, text x ~514–588). The band
+    //    x 510–600 stays clear of the grid's right-aligned values after
+    //    the 200px scroll (they end at x ≤ 590 only further down the
+    //    column, outside the band's content rows).
     assert!(
-        bright_count(&before, 430, 138, 520, 158) > 20,
+        bright_count(&before, 510, 138, 600, 158) > 20,
         "the hero card must start at the scroll-content top before scrolling"
     );
     // 2. After the wheel: the header scrolled away (clipped above the
-    //    viewport) — the card moved under the pinned footer/note.
+    //    viewport) — the band lands on the card-bottom/gap void and the
+    //    card moved under the pinned footer/note.
     assert_eq!(
-        bright_count(&after, 430, 138, 520, 158),
+        bright_count(&after, 510, 138, 600, 158),
         0,
         "wheel-scrolling must move the hero card off-screen"
     );

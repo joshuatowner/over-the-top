@@ -6,10 +6,11 @@
 //! A painter-only surface rendered inside the shared
 //! [`crate::widgets::detail_shell`] content rect as **one unified vertical
 //! scroll** ([`egui::ScrollArea`]): the top centered neofetch hero card
-//! ([`hero`]) — a limited-width (~640px, clamped on narrow viewports)
-//! monochrome framed card with the OS crest left, a vertical hairline
-//! divider and the bold `hostname` header over aligned `KEY   VALUE` rows —
-//! scrolling away naturally as the grouped spec grid
+//! ([`hero`]) — a sleek limited-width (~500px, clamped on narrow viewports)
+//! Badge 5 plaque: a slightly lighter `#2C2C2C` fill pinned by corner
+//! brackets (zero outline), the ~96px OS crest left, a vertical hairline
+//! divider and the bold `hostname` header over left-aligned `KEY   VALUE`
+//! rows — scrolling away naturally as the grouped spec grid
 //! ([`sections::grouped_sections`] + [`ledger::paint_grid`]) moves up
 //! beneath it. The grid is two columns on wide content (HARDWARE + OS &
 //! KERNEL left, GRAPHICS & DISPLAY + NETWORK & STORAGE right) and collapses

@@ -1,15 +1,19 @@
-//! W3 SysInfo Var C refined — the centered neofetch-style hero card.
+//! W3 SysInfo Var C refined — the centered neofetch-style hero card, in
+//! the v0134 Badge 5 ("mirror print") grammar with the user's refinement:
+//! *"05 with icon left and text arranged not centered. put it on a slightly
+//! lighter bkg card & increase OS icon slightly"*.
 //!
-//! The top of the unified scroll: a limited-width (~640px, clamped cleanly
-//! on narrow viewports) monochrome framed card — a crisp `1.0` border plus
-//! the C2 framing grammar's corner brackets — holding an authentic
-//! monochrome OS crest (~84px, vertically centered) in the left column, a
-//! clean vertical hairline divider, and the right column's neofetch stack:
+//! The top of the unified scroll: a sleek limited-width (~500px, clamped
+//! cleanly on narrow viewports) card — a slightly lighter `#2C2C2C` monochrome
+//! fill over the `#242424` canvas pinned by the C2 framing grammar's corner
+//! brackets, **zero harsh outline** — holding the authentic monochrome OS
+//! crest (~96px, vertically centered) in the left column, a clean vertical
+//! hairline divider, and the right column's left-aligned neofetch stack:
 //! bold `user@hostname`-style header over a hairline rule, then crisp
-//! aligned `KEY   VALUE` rows (values left-aligned on one column, à la
-//! neofetch). Pure painter code — no interactivity.
+//! `KEY   VALUE` rows (keys and values both left-aligned on their columns —
+//! never centered). Pure painter code — no interactivity.
 
-use eframe::egui::{self, Align2, Pos2, Rect, Stroke, StrokeKind};
+use eframe::egui::{self, Align2, Pos2, Rect, Stroke};
 use ott_core::SystemInfoSnapshot;
 
 use crate::{theme, widgets::framing, widgets::processes};
@@ -17,12 +21,12 @@ use crate::{theme, widgets::framing, widgets::processes};
 use super::label_node;
 use super::os_icons::OsIcon;
 
-/// Hero card maximum width (the U5 Var C plaque's limited-width discipline).
-pub const HERO_CARD_MAX_W: f32 = 640.0;
+/// Hero card maximum width (Badge 5's sleek plaque: ~480–510px band).
+pub const HERO_CARD_MAX_W: f32 = 500.0;
 /// Card inner padding (all four sides).
 pub const HERO_PAD: f32 = 20.0;
-/// OS crest size inside the card (the 80–88px neofetch crest band).
-pub const HERO_CREST: f32 = 84.0;
+/// OS crest size inside the card (the slightly-increased Badge 5 crest).
+pub const HERO_CREST: f32 = 96.0;
 /// Horizontal padding around the crest column.
 pub const HERO_CREST_PAD: f32 = 16.0;
 /// Gutter between the vertical divider and the right column.
@@ -40,7 +44,7 @@ pub const HERO_ROWS_LEAD: f32 = 8.0;
 
 /// The card width for `available` px of content width: clamped to
 /// [`HERO_CARD_MAX_W`] so narrow viewports shrink the card cleanly while
-/// wide ones keep the plaque's limited width.
+/// wide ones keep the sleek plaque's limited width.
 pub fn hero_card_width(available: f32) -> f32 {
     available.clamp(0.0, HERO_CARD_MAX_W)
 }
@@ -93,11 +97,12 @@ pub fn hero_layout(card_w: f32, row_count: usize) -> HeroLayout {
     }
 }
 
-/// Paints the hero card filling `card`: crisp 1.0 border + corner brackets,
-/// the left-column OS crest, the vertical hairline divider and the
-/// right-column neofetch stack (header + rule + aligned key/value rows).
-/// Long strings ellipsize into their column; every text reaches the
-/// semantic tree as a `Role::Label` node.
+/// Paints the hero card filling `card`: the slightly lighter Badge 5 fill
+/// pinned by the corner brackets (zero outline), the left-column OS crest,
+/// the vertical hairline divider and the right-column neofetch stack
+/// (header + rule + left-aligned key/value rows). Long strings ellipsize
+/// into their column; every text reaches the semantic tree as a
+/// `Role::Label` node.
 pub fn paint_hero(
     ui: &mut egui::Ui,
     card: Rect,
@@ -107,13 +112,10 @@ pub fn paint_hero(
     let painter = ui.painter();
     let ctx = ui.ctx();
     let layout = hero_layout(card.width(), rows.len());
-    // Crisp 1.0 border + the C2 framing grammar's corner brackets.
-    painter.rect_stroke(
-        card,
-        theme::RADIUS_SHARP,
-        Stroke::new(1.0, theme::GUIDE_PRIMARY),
-        StrokeKind::Middle,
-    );
+    // Badge 5 framing: the raised `#2C2C2C` fill over the `#242424` canvas
+    // pinned by the C2 corner brackets — no continuous border, no harsh
+    // outline.
+    painter.rect_filled(card, theme::RADIUS_SHARP, theme::CARD_RAISED);
     framing::paint_corner_brackets(painter, card);
     // Left column: the authentic monochrome crest, vertically centered.
     OsIcon::from_os_name(snap.os_name.as_deref().unwrap_or_default()).paint(

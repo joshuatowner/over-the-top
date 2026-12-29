@@ -1,4 +1,4 @@
-//! W3 hero-card unit tests: the centered width clamp, the neofetch
+//! W3 hero-card unit tests: the sleek Badge 5 width clamp, the neofetch
 //! side-by-side geometry and the headless paint guard.
 
 use eframe::egui::{self, Pos2, Rect, Vec2};
@@ -6,8 +6,9 @@ use eframe::egui::{self, Pos2, Rect, Vec2};
 use super::*;
 use crate::theme;
 
-/// The width clamp: wide viewports keep the ~640px plaque, narrow ones
-/// shrink the card cleanly (never wider than the available width).
+/// The width clamp: wide viewports keep the sleek ~500px Badge 5 plaque,
+/// narrow ones shrink the card cleanly (never wider than the available
+/// width).
 #[test]
 fn hero_card_width_clamps_to_the_plaque() {
     assert_eq!(hero_card_width(1280.0), HERO_CARD_MAX_W);
@@ -71,9 +72,10 @@ fn paint_hero_is_panic_free_headless() {
     }
 }
 
-/// The crest size stays inside the 80–88px neofetch crest band.
+/// The crest size stays inside the slightly-increased Badge 5 crest band
+/// (92–96px, the user's "increase OS icon slightly").
 #[test]
-fn crest_size_is_in_the_neofetch_band() {
-    assert!((80.0..=88.0).contains(&HERO_CREST));
+fn crest_size_is_in_the_badge5_band() {
+    assert!((92.0..=96.0).contains(&HERO_CREST));
     assert_eq!(theme::VALUE_SIZE, 15.0);
 }

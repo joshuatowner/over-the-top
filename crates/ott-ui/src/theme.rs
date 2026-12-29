@@ -16,6 +16,10 @@ pub const PRIMARY: Color32 = Color32::from_rgb(0xFF, 0xFF, 0xFF);
 pub const SECONDARY: Color32 = Color32::from_rgb(0x44, 0x44, 0x44);
 /// Reserved feature background `#333333` (v1 config `featureBackground`).
 pub const FEATURE_BG: Color32 = Color32::from_rgb(0x33, 0x33, 0x33);
+/// Raised card fill `#2C2C2C` (v0134 Badge 5): the sysinfo hero card's
+/// slightly-lighter monochrome surface over the `#242424` canvas — the fill
+/// replaces a harsh outline (the C2 corner brackets pin the card instead).
+pub const CARD_RAISED: Color32 = Color32::from_rgb(0x2C, 0x2C, 0x2C);
 /// CPU divider `#808080` (v1 `.cpu-divider` / history inner background).
 pub const CPU_DIVIDER: Color32 = Color32::from_rgb(0x80, 0x80, 0x80);
 /// Primary guide `#4D4D4D`: inactive speed bar, outer compass guides.

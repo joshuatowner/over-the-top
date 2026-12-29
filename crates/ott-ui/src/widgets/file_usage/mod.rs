@@ -1,27 +1,26 @@
 //! FU5: File Usage Calculator frame — the `detail_shell` chrome around the
-//! visualization: the `[SUNBURST │ TREEMAP]` mode toggle in the header band,
-//! the stats band, the breadcrumb drill bar and the crisp evenly-pitched
-//! scrolling children ledger (`NAME | bar | GiB | %`, v0134 mocks
-//! requirement 7), plus the indeterminate `SCANNING` treatment (E14 §3).
+//! visualization: the `[SUNBURST │ TREEMAP]` mode toggle, the unified top
+//! strip (FUP2: the volume story told once), the breadcrumb drill bar and
+//! the compact scrolling children ledger (FUP3: clickable NAME/SIZE sort
+//! headers, `NAME | bar | GiB | %` rows), plus the `SCANNING` treatment.
 //!
 //! Scope split per TASKS FU4/FU5: this surface owns everything *around* the
-//! graphic (chrome, state, ledger); the viz body is painted by [`viz`] (the
-//! FU5 sunburst/treemap painters). The scanner itself
-//! ([`ott_core::file_usage`], FU2) streams [`ScanEvent`]s into
-//! [`FileUsageState::apply`]; the deterministic E12 §9 mock replays the
-//! 128.0 GB contract tree so the frame never waits on a real walk.
+//! graphic (chrome, state, ledger); the viz body is painted by [`viz`]. The
+//! scanner ([`ott_core::file_usage`], FU2) streams [`ScanEvent`]s into
+//! [`FileUsageState::apply`]; the E12 §9 mock replays the 128.0 GB contract
+//! tree so the frame never waits on a real walk.
 //!
 //! State grammar (E14 §3): [`ScanState::Scanning`] is strictly indeterminate
-//! — live `GB SCANNED · DIRS · FILES` counters and a sweeping marker, never
-//! a percentage (the denominator does not exist until the walk ends); the
-//! terminal states settle the hero into the determinate `128.0 GB / 512 GB`
-//! readout and their chips (`COMPLETED` / `CANCELLED` / `PARTIAL` / `ERROR`).
+//! — live `DIRS · FILES` counters, the scanned-GB hero fallback and a
+//! sweeping marker, never a SCAN percentage (the denominator does not exist
+//! until the walk ends); the terminal states settle the strip into the
+//! determinate volume readout. Chips fire only for the abnormal states
+//! (`CANCELLED` / `PARTIAL` / `ERROR` — FUP2: `Completed` stays chip-free).
 //!
-//! Red discipline: `#c40606` never fires in this feature (no ≥90% / critical
-//! / firing state — the r2 palette note); the treemap blocks ride the
-//! white→`#383838` luminance rank ladder ([`rank_color`]) and the ledger
-//! bars a quiet uniform ink — the sunburst's FU3 Option A branch hues
-//! ([`viz::palette`]) are the one approved colour exception.
+//! Red discipline: `#c40606` never fires in this feature (the r2 palette
+//! note); the treemap blocks ride the white→`#383838` luminance rank ladder
+//! ([`rank_color`]), the ledger bars a quiet uniform ink — the sunburst's
+//! FU3 Option A branch hues ([`viz::palette`]) are the one colour exception.
 
 pub mod chrome;
 pub mod ledger;
@@ -77,6 +76,16 @@ pub enum ScanState {
     Failed(String),
 }
 
+/// The ledger's sortable column (FUP3: the clickable NAME/SIZE headers).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum SortCol {
+    /// The GB column — the ledger's default order (size-descending).
+    #[default]
+    Size,
+    /// The name column (A→Z when first activated).
+    Name,
+}
+
 /// One file-usage frame's owned state: the accumulated arena, the drill
 /// stack, the mode and the scan phase. The shell/ledger painters are pure
 /// over this; interaction mutates it in place.
@@ -87,6 +96,8 @@ pub struct FileUsageState {
     partition: Option<PartitionInfo>,
     dedup: bool,
     mode: VizMode,
+    sort_col: SortCol,
+    sort_asc: bool,
     drill: Vec<u32>,
     arena: Vec<FileNode>,
     top_files: Vec<TopFile>,
@@ -106,8 +117,8 @@ impl FileUsageState {
         }
     }
 
-    /// The deterministic E12 §9 mock as a completed frame (FU4 visuals and
-    /// tests never wait on a real scan).
+    /// The deterministic E12 §9 mock as a completed frame (tests never
+    /// wait on a real scan).
     pub fn mock_completed() -> Self {
         let tree = ott_core::mock_file_usage_tree();
         Self {
@@ -126,8 +137,7 @@ impl FileUsageState {
         }
     }
 
-    /// Assemble a state from an explicit arena (test seam + the FU6 app
-    /// trigger feeding the real scanner stream).
+    /// Assemble a state from an explicit arena (test seam + FU6 trigger).
     pub fn from_arena(
         root_label: &str,
         nodes: Vec<FileNode>,
@@ -190,8 +200,7 @@ impl FileUsageState {
         self.volume = Some(volume.into());
     }
 
-    /// Set the mounted-volume partition stats (FU2 top band: the real
-    /// statvfs join off the last good deep-dive frame).
+    /// Set the mounted-volume partition stats (FU2 top band: statvfs join).
     pub fn set_partition(&mut self, used_bytes: u64, total_bytes: u64) {
         self.partition = Some(PartitionInfo {
             used_bytes,
@@ -239,8 +248,8 @@ impl FileUsageState {
     }
 
     /// Current directory's children, size-descending with a name tiebreak
-    /// (the ledger/viz order; [`NodeFlags::MOUNT_BOUNDARY`] stubs included —
-    /// zero size sorts them last, the chips carry their story).
+    /// (the viz order — ring/rank stability; [`Self::sorted_children`] is
+    /// the ledger's sort-aware view; boundary stubs sort last).
     pub fn children(&self) -> Vec<u32> {
         let cur = self.current();
         let mut kids: Vec<u32> = (0..self.arena.len() as u32)
@@ -260,6 +269,40 @@ impl FileUsageState {
                     .name
                     .cmp(&self.arena[b as usize].name)
             })
+        });
+        kids
+    }
+
+    /// Toggle the ledger sort (FUP3): the active column flips asc/desc;
+    /// the other activates naturally (Size desc, Name asc).
+    pub fn toggle_sort(&mut self, col: SortCol) {
+        if self.sort_col == col {
+            self.sort_asc = !self.sort_asc;
+        } else {
+            self.sort_col = col;
+            self.sort_asc = col == SortCol::Name;
+        }
+    }
+
+    /// Children in the ledger's current sort order (a name tiebreak keeps
+    /// every direction deterministic); `children()` stays viz-stable.
+    pub fn sorted_children(&self) -> Vec<u32> {
+        let mut kids = self.children();
+        let (asc, col) = (self.sort_asc, self.sort_col);
+        kids.sort_by(|&a, &b| {
+            let na = &self.arena[a as usize].name;
+            let nb = &self.arena[b as usize].name;
+            let sa = self.arena[a as usize].size_bytes;
+            let sb = self.arena[b as usize].size_bytes;
+            let ord = match col {
+                SortCol::Name => na.cmp(nb),
+                SortCol::Size => sa.cmp(&sb),
+            };
+            let ord = if asc { ord } else { ord.reverse() };
+            match col {
+                SortCol::Size => ord.then_with(|| na.cmp(nb)),
+                SortCol::Name => ord,
+            }
         });
         kids
     }
@@ -413,21 +456,15 @@ fn empty_node() -> FileNode {
 }
 
 /// Renders the whole file-usage surface into the shell content `rect`:
-/// header-band extras (meta + mode toggle) → FU2 partition band → stats
-/// band → breadcrumb bar → body (viz frame left, ledger right).
-/// `depths` carries the FU1 config depths the viz painters read.
-/// Interaction (toggle, breadcrumb, drill) is owned here; the painters
-/// stay pure over [`FileUsageState`].
+/// header-band extras → unified top strip (FUP2: the volume story told
+/// once) → breadcrumb bar → body (viz frame left, ledger right).
+/// `depths` carries the FU1 config depths; interaction (toggle,
+/// breadcrumb, drill, sort) is owned here — the painters stay pure.
 pub fn render(ui: &mut egui::Ui, rect: Rect, state: &mut FileUsageState, depths: viz::VizDepths) {
     chrome::paint_header_band(ui, rect, state);
-    let part_rect = Rect::from_min_size(
-        rect.min,
-        eframe::egui::Vec2::new(rect.width(), partition::PART_H),
-    );
-    let stats_top = partition::paint(ui, part_rect, state);
     let stats_rect = Rect::from_min_size(
-        eframe::egui::pos2(rect.min.x, stats_top),
-        eframe::egui::Vec2::new(rect.width(), (rect.max.y - stats_top).max(0.0)),
+        rect.min,
+        eframe::egui::Vec2::new(rect.width(), chrome::STATS_H),
     );
     let stats_bottom = chrome::paint_stats(ui, stats_rect, state);
     let crumb_rect = Rect::from_min_size(
@@ -455,3 +492,5 @@ pub fn render(ui: &mut egui::Ui, rect: Rect, state: &mut FileUsageState, depths:
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod verify;

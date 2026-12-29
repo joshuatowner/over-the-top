@@ -1,18 +1,19 @@
-//! FU5 ledger column: the Option A redesign's crisp children list — evenly
-//! pitched single-line rows (`NAME | proportional bar | GiB | %`) inside a
-//! vertical scroll area, a hairline separator under every row, a subtle
-//! hover lift and click-to-drill. The r2 two-line row (name + coverage
-//! chips over an underline bar, GB + count meta, hover Reveal/Copy icons,
-//! copy-feedback footnote) is retired: coverage honesty lives in the viz
-//! (sunburst/treemap chips and boundary stubs), the ledger row stays a
-//! clean aligned grid (v0134 mocks requirement 7). Overflow scrolls — the
-//! old silent row drop is gone.
+//! FU5 ledger column: the Option A redesign's crisp children list — FUP3
+//! compact 30..34 px single-line rows (`NAME | proportional bar | GiB | %`)
+//! under clickable NAME/SIZE sort headers, inside a vertical scroll area,
+//! a hairline separator under every row, a subtle hover lift and
+//! click-to-drill. The r2 two-line row (name + coverage chips over an
+//! underline bar, GB + count meta, hover Reveal/Copy icons, copy-feedback
+//! footnote) is retired: coverage honesty lives in the viz (sunburst/
+//! treemap chips and boundary stubs), the ledger row stays a clean aligned
+//! grid (v0134 mocks requirement 7). Overflow scrolls — the old silent row
+//! drop is gone.
 
 use eframe::egui::{self, Align2, Color32, Pos2, Rect, Sense, Stroke, StrokeKind, Vec2};
 
 use crate::{theme, widgets::processes};
 
-use super::{comma, gb1, label_node, FileUsageState, ScanState};
+use super::{comma, gb1, label_node, FileUsageState, ScanState, SortCol};
 // QW8b/N7 line-budget split: the even-pitch grammar lives in `pitch`
 // (re-exported here so the widget's public surface stays put).
 pub use super::pitch::{ledger_pitch, ROW_PITCH_MAX, ROW_PITCH_MIN};
@@ -33,8 +34,6 @@ pub const GIB_INSET: f32 = 78.0;
 pub const GIB_GAP: f32 = 64.0;
 /// Scroll-viewport bottom inset (the mock's 3px clip margin).
 pub const VIEW_BOT_INSET: f32 = 3.0;
-/// The sort caption tail (r2: `CHILDREN OF ~ · SORTED GB` + the ▾ mark).
-pub const SORT_CAPTION: &str = "SORTED GB";
 /// Boundary-row count meta (r2: the dashed `— NOT SCANNED` stub).
 pub const NOT_SCANNED: &str = "NOT SCANNED";
 /// The rows scroll viewport's egui id.
@@ -49,8 +48,8 @@ pub fn paint_ledger(ui: &mut egui::Ui, rect: Rect, state: &mut FileUsageState) {
         Stroke::new(1.0, theme::SECONDARY),
         StrokeKind::Middle,
     );
-    paint_caption(ui, rect, state);
-    let kids = state.children();
+    paint_sort_headers(ui, rect, state);
+    let kids = state.sorted_children();
     let rows_top = rect.min.y + super::chrome::CAP_H + 1.0;
     let viewport = Rect::from_min_max(
         Pos2::new(rect.min.x + 1.0, rows_top),
@@ -131,50 +130,95 @@ pub fn paint_ledger(ui: &mut egui::Ui, rect: Rect, state: &mut FileUsageState) {
     body.spacing_mut().item_spacing = prev_spacing;
 }
 
-/// Caption strip: `CHILDREN OF <dir> · SORTED GB ▾` left, `<n> ENTRIES`
-/// right, over a hairline. The ▾ is a vector triangle (Exo lacks the glyph).
-fn paint_caption(ui: &mut egui::Ui, rect: Rect, state: &FileUsageState) {
-    let ctx = ui.ctx();
-    let painter = ui.painter();
-    let cur = state
-        .node(state.current())
-        .map(|n| n.name.as_str())
-        .unwrap_or(state.root_label());
-    let caption = format!("CHILDREN OF {cur} · {SORT_CAPTION}");
-    label_node(ctx, &caption);
+/// The FUP3 sort header strip: clickable `NAME` (left lane) and `SIZE`
+/// (right-anchored over the GB column), replacing the old `CHILDREN OF
+/// <dir> · SORTED GB ▾` caption. The active column's ink lifts to PRIMARY
+/// and carries a crisp ▼/▲ vector triangle; a click toggles asc/desc
+/// ([`FileUsageState::toggle_sort`]). The hairline closes the strip.
+fn paint_sort_headers(ui: &mut egui::Ui, rect: Rect, state: &mut FileUsageState) {
     let cy = rect.min.y + super::chrome::CAP_H / 2.0;
-    painter.text(
+    let font = theme::exo(theme::MICRO_SIZE);
+    let (col, asc) = (state.sort_col, state.sort_asc);
+    // NAME header: left lane, the arrow riding right of the label. (Every
+    // `ui.ctx()` is an inline temporary — the house idiom: the borrow must
+    // not stay live across the mutable `allocate_rect` widgets below.)
+    let name_w = processes::measure(ui.ctx(), font.clone(), "NAME");
+    let name_hit = Rect::from_min_size(
+        Pos2::new(rect.min.x + ROW_PAD_X - 4.0, rect.min.y),
+        Vec2::new(name_w + 20.0, super::chrome::CAP_H),
+    );
+    let name_resp = ui
+        .allocate_rect(name_hit, Sense::click())
+        .on_hover_cursor(egui::CursorIcon::PointingHand);
+    let name_ink = if col == SortCol::Name {
+        theme::PRIMARY
+    } else {
+        theme::INK_SUB
+    };
+    label_node(ui.ctx(), "NAME");
+    ui.painter().text(
         Pos2::new(rect.min.x + ROW_PAD_X, cy),
         Align2::LEFT_CENTER,
-        &caption,
-        theme::exo(theme::MICRO_SIZE),
-        theme::INK_SUB,
+        "NAME",
+        font.clone(),
+        name_ink,
     );
-    let w = processes::measure(ctx, theme::exo(theme::MICRO_SIZE), &caption);
-    let tx = rect.min.x + ROW_PAD_X + w + 8.0;
-    painter.add(egui::Shape::convex_polygon(
-        vec![
-            Pos2::new(tx, cy - 2.0),
-            Pos2::new(tx + 6.0, cy - 2.0),
-            Pos2::new(tx + 3.0, cy + 3.0),
-        ],
-        theme::INK_SUB,
-        Stroke::new(0.0, Color32::TRANSPARENT),
-    ));
-    let entries = format!("{} ENTRIES", state.children().len());
-    label_node(ctx, &entries);
-    painter.text(
-        Pos2::new(rect.max.x - ROW_PAD_X, cy),
+    if col == SortCol::Name {
+        paint_sort_arrow(ui.painter(), rect.min.x + ROW_PAD_X + name_w + 5.0, cy, asc);
+    }
+    if name_resp.clicked() {
+        state.toggle_sort(SortCol::Name);
+    }
+    // SIZE header: right-anchored over the GB column, arrow left of it.
+    let size_w = processes::measure(ui.ctx(), font.clone(), "SIZE");
+    let gib_right = rect.max.x - GIB_INSET;
+    let size_hit = Rect::from_min_size(
+        Pos2::new(gib_right - size_w - 20.0, rect.min.y),
+        Vec2::new(size_w + 24.0, super::chrome::CAP_H),
+    );
+    let size_resp = ui
+        .allocate_rect(size_hit, Sense::click())
+        .on_hover_cursor(egui::CursorIcon::PointingHand);
+    let size_ink = if col == SortCol::Size {
+        theme::PRIMARY
+    } else {
+        theme::INK_SUB
+    };
+    label_node(ui.ctx(), "SIZE");
+    ui.painter().text(
+        Pos2::new(gib_right, cy),
         Align2::RIGHT_CENTER,
-        &entries,
-        theme::exo(theme::MICRO_SIZE),
-        theme::INK_DIM,
+        "SIZE",
+        font,
+        size_ink,
     );
-    painter.hline(
+    if col == SortCol::Size {
+        paint_sort_arrow(ui.painter(), gib_right - size_w - 11.0, cy, asc);
+    }
+    if size_resp.clicked() {
+        state.toggle_sort(SortCol::Size);
+    }
+    ui.painter().hline(
         (rect.min.x)..=(rect.max.x),
         rect.min.y + super::chrome::CAP_H,
         Stroke::new(1.0, theme::HAIRLINE),
     );
+}
+
+/// A crisp sort triangle (`▼` descending / `▲` ascending — Exo lacks the
+/// glyphs): the old caption's ▾ grammar as a 6×5 px vector fill.
+fn paint_sort_arrow(painter: &egui::Painter, x: f32, cy: f32, asc: bool) {
+    let base = if asc { cy + 2.5 } else { cy - 2.5 };
+    let tip = if asc { cy - 2.5 } else { cy + 2.5 };
+    painter.add(egui::Shape::convex_polygon(
+        vec![
+            Pos2::new(x, base),
+            Pos2::new(x + 6.0, base),
+            Pos2::new(x + 3.0, tip),
+        ],
+        theme::PRIMARY,
+        Stroke::new(0.0, Color32::TRANSPARENT),
+    ));
 }
 
 /// The column scalars the row values need (bundled to keep the painter
@@ -315,16 +359,17 @@ fn paint_row_values(
     );
 }
 
-/// Row count meta: `<files> F · <dirs> D`, `—` for file-less dirs, the
-/// boundary story for the mount stub (r2 grammar). Still the viz tooltip's
-/// coverage line (the ledger row itself no longer paints it).
+/// Row count meta: `<files> files · <dirs> dirs`, `—` for file-less dirs,
+/// the boundary story for the mount stub (FUP3: spelled out — the r2 `F`/`D`
+/// abbreviations read as cryptic). Still the viz tooltip's coverage line
+/// (the ledger row itself no longer paints it).
 pub fn row_meta(node: &ott_core::FileNode) -> String {
     if node.flags.contains(ott_core::NodeFlags::MOUNT_BOUNDARY) {
         return NOT_SCANNED.to_owned();
     }
     match (node.file_count, node.dir_count) {
         (0, _) => "—".to_owned(),
-        (f, d) if d > 1 => format!("{} F · {} D", comma(f), comma(d)),
-        (f, _) => format!("{} F", comma(f)),
+        (f, d) if d > 1 => format!("{} files · {} dirs", comma(f), comma(d)),
+        (f, _) => format!("{} files", comma(f)),
     }
 }

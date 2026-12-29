@@ -47,9 +47,9 @@ pub const LABEL_MIN_W: f32 = 64.0;
 pub const LABEL_MIN_H: f32 = 40.0;
 /// The `1 SKIPPED` chip needs this much cell height.
 pub const CHIP_MIN_H: f32 = 78.0;
-/// Chip top offset inside a cell (QW8b/N6: clears the `N F · N D` count
-/// line — the meta run centers at dy 46 and spans ~41–51, so the chip's top
-/// border starts at 58 for a visible breathing gap).
+/// Chip top offset inside a cell (QW8b/N6: clears the `N files · N dirs`
+/// count line — the meta run centers at dy 46 and spans ~41–51, so the
+/// chip's top border starts at 58 for a visible breathing gap).
 pub const CHIP_TOP: f32 = 58.0;
 /// Fill brightness above which labels invert to the dark ink.
 pub const BRIGHT_FLOOR: u8 = 140;
@@ -432,8 +432,9 @@ fn paint_labels(ui: &mut egui::Ui, cell: Rect, node: &TreeNode, fill: Color32) -
     let gb = format!("{} GB", gb1(node.bytes));
     let meta = match (node.files, node.dirs) {
         (0, _) => "—".to_owned(),
-        (f, d) if d > 1 => format!("{} F · {} D", comma(f), comma(d)),
-        (f, _) => format!("{} F", comma(f)),
+        // FUP3: spelled out — the r2 `F`/`D` abbreviations read as cryptic.
+        (f, d) if d > 1 => format!("{} files · {} dirs", comma(f), comma(d)),
+        (f, _) => format!("{} files", comma(f)),
     };
     for (text, font, ink, dy) in [
         (name, font_name, ink, 16.0),

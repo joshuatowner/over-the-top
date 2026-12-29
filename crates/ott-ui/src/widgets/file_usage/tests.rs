@@ -17,7 +17,7 @@ use crate::widgets::{
         comma, elapsed_s, gb1, ledger,
         ledger::row_meta,
         partition::partition_pct,
-        rank_color, FileUsageState, ScanState, VizMode, TITLE,
+        rank_color, FileUsageState, ScanState, SortCol, VizMode, TITLE,
     },
     testutil::{click_at, cursor_icon_at},
 };
@@ -133,19 +133,40 @@ fn apply_settles_phases_from_the_event_stream() {
     assert!(matches!(state3.state(), ScanState::Failed(_)));
 }
 
-/// The honesty rule: nothing in the scanning stats band carries a `%` (the
-/// denominator does not exist until the walk ends — E14 §3).
+/// The honesty rule: nothing in the scanning strip carries a SCAN `%` (the
+/// denominator does not exist until the walk ends — E14 §3), and FUP2's chip
+/// set: `Completed` is chip-free while the abnormal states keep their pills.
 #[test]
 fn scanning_band_is_indeterminate_never_percent() {
     let state = FileUsageState::new("~");
-    let (chip, _, _) = stats_chip(&state);
+    let Some((chip, _, _)) = stats_chip(&state) else {
+        panic!("scanning carries the SCANNING chip");
+    };
     let hero = format!("{} GB", gb1(0));
     let band = format!("{hero} / — {} {chip}", scanning_counters(state.progress()));
     assert!(!band.contains('%'), "no fake percentage while scanning");
     assert_eq!(chip, "SCANNING");
-    // Terminal states settle into the determinate chip set.
+    // FUP2: the healthy terminal state is chip-free (the strip's used/total
+    // readout is the story); only the abnormal states announce themselves.
     let done = FileUsageState::mock_completed();
-    assert_eq!(stats_chip(&done).0, "COMPLETED");
+    assert_eq!(stats_chip(&done), None);
+    for (st, label) in [
+        (ScanState::Cancelled, "CANCELLED"),
+        (ScanState::Partial, "PARTIAL — NODE CAP"),
+    ] {
+        let s = FileUsageState::from_arena("~", vec![], vec![], None, st);
+        assert_eq!(stats_chip(&s).map(|c| c.0).as_deref(), Some(label));
+    }
+    let failed = FileUsageState::from_arena(
+        "~",
+        vec![],
+        vec![],
+        None,
+        ScanState::Failed("root unreadable".to_owned()),
+    );
+    assert!(stats_chip(&failed)
+        .map(|c| c.0)
+        .is_some_and(|c| c.starts_with("ERROR ·")));
     let s = done.summary().unwrap();
     assert_eq!(
         completed_counters(s),
@@ -153,13 +174,43 @@ fn scanning_band_is_indeterminate_never_percent() {
     );
 }
 
-/// The r2 row-count meta grammar (`F`/`D` suffixes, `—` degrade, boundary).
+/// FUP2: the unified strip's scanning path — with no partition stats the
+/// strip falls back to the live scanned-GB hero (the old two-band stack's
+/// doubled disk usage is gone), and the right zone keeps the sweep +
+/// `CANCEL` alive: a click on the chip's right edge raises the one-shot
+/// cancel request.
 #[test]
-fn row_meta_follows_the_r2_grammar() {
+fn scanning_strip_falls_back_and_keeps_cancel_alive() {
+    let rect = content();
+    let screen = Rect::from_min_size(Pos2::ZERO, egui::vec2(1120.0, 720.0));
+    let mut state = FileUsageState::new("~");
+    state.set_volume("512 GB");
+    state.apply(&ScanEvent::Progress(ott_core::Progress {
+        dirs_done: 312,
+        files_done: 41_982,
+        bytes_seen: 21_400_000_000,
+        dirs_per_sec: 132,
+    }));
+    // The strip centerline sits at STATS_H/2 - 1; the CANCEL chip is
+    // right-anchored on the content edge.
+    let cancel_y = rect.min.y + chrome::STATS_H / 2.0 - 1.0;
+    click_at(screen, Pos2::new(rect.max.x - 5.0, cancel_y), |ui| {
+        render_at_depth(ui, rect, &mut state)
+    });
+    assert!(
+        state.take_cancel_request(),
+        "CANCEL fires on the scanning strip"
+    );
+}
+
+/// The row-count meta grammar (FUP3: `files`/`dirs` spelled out, `—`
+/// degrade, boundary stub).
+#[test]
+fn row_meta_spells_out_files_and_dirs() {
     let state = FileUsageState::mock_completed();
     let meta = |idx: u32| row_meta(state.node(idx).unwrap());
-    assert_eq!(meta(IDX_PROJECTS), "4,812 F · 311 D");
-    assert_eq!(meta(5), "142 F"); // Videos (§9 pre-order: idx 5)
+    assert_eq!(meta(IDX_PROJECTS), "4,812 files · 311 dirs");
+    assert_eq!(meta(5), "142 files"); // Videos (§9 pre-order: idx 5)
     assert_eq!(meta(IDX_MUSIC), "—"); // file-less dir
     assert_eq!(meta(IDX_NAS), "NOT SCANNED");
     assert!(state
@@ -263,17 +314,12 @@ fn painted_chrome_interacts() {
     let rect = content();
     let screen = Rect::from_min_size(Pos2::ZERO, egui::vec2(1120.0, 720.0));
     // Derived chrome geometry: the toggle is right-anchored in the actions
-    // slot; ledger rows start below stats + breadcrumb + caption (+1px
-    // hairline gap, FU5).
+    // slot; ledger rows start below the unified strip + breadcrumb + caption
+    // (FUP2: a 6px clean gap under the breadcrumb, +1px caption hairline).
     let slots = header_slots(header_band_above(rect), ACTIONS_W);
     let toggle_x = slots.actions.max.x - TOGGLE_W;
-    let rows_top = rect.min.y
-        + crate::widgets::file_usage::partition::PART_H
-        + chrome::STATS_H
-        + chrome::BREAD_H
-        + 1.0
-        + chrome::CAP_H
-        + 1.0;
+    let rows_top =
+        rect.min.y + chrome::STATS_H + chrome::BREAD_H + chrome::BODY_GAP + chrome::CAP_H + 1.0;
     let split = (rect.width() - chrome::COL_GAP) * chrome::LEFT_COL_FRAC;
     // Toggle cell 1 (TREEMAP) flips the mode.
     let mut state = FileUsageState::mock_completed();
@@ -303,24 +349,111 @@ fn painted_chrome_interacts() {
     assert_eq!(cursor, egui::CursorIcon::PointingHand);
 }
 
-/// FU5: the ledger's even-pitch grammar — fixed 46px rows stretched (capped
-/// at 62px) to fill a short pane without a dead band; an overflowing list
-/// keeps the floor pitch and reaches its tail rows by scrolling.
+/// FUP3: the sort headers are live chrome — the `NAME` click activates
+/// the name sort (pointing hand on hover) and the `SIZE` click switches
+/// back to size-descending.
+#[test]
+fn sort_headers_click_and_hover() {
+    let rect = content();
+    let screen = Rect::from_min_size(Pos2::ZERO, egui::vec2(1120.0, 720.0));
+    let split = (rect.width() - chrome::COL_GAP) * chrome::LEFT_COL_FRAC;
+    let panel_x = rect.min.x + split + chrome::COL_GAP;
+    let cap_cy =
+        rect.min.y + chrome::STATS_H + chrome::BREAD_H + chrome::BODY_GAP + chrome::CAP_H / 2.0;
+    let gib_right = rect.max.x - ledger::GIB_INSET;
+    let mut state = FileUsageState::mock_completed();
+    click_at(screen, Pos2::new(panel_x + 20.0, cap_cy), |ui| {
+        render_at_depth(ui, rect, &mut state)
+    });
+    assert_eq!(state.sort_col, SortCol::Name);
+    assert!(state.sort_asc);
+    click_at(screen, Pos2::new(gib_right - 10.0, cap_cy), |ui| {
+        render_at_depth(ui, rect, &mut state)
+    });
+    assert_eq!(state.sort_col, SortCol::Size);
+    assert!(!state.sort_asc);
+    let cursor = cursor_icon_at(screen, Pos2::new(panel_x + 20.0, cap_cy), |ui| {
+        let mut st = FileUsageState::mock_completed();
+        render_at_depth(ui, rect, &mut st)
+    });
+    assert_eq!(cursor, egui::CursorIcon::PointingHand);
+}
+
+/// FU5/FUP3: the ledger's compact even-pitch grammar — fixed 30px rows
+/// stretched (capped at 34px) to fill a short pane without a dead band; an
+/// overflowing list keeps the floor pitch and reaches its tail rows by
+/// scrolling.
 #[test]
 fn ledger_pitch_stretches_within_the_cap() {
-    // 12 rows in 552px: exactly the natural 46px rhythm.
-    assert_eq!(ledger::ledger_pitch(552.0, 12), ledger::ROW_PITCH_MIN);
+    // 12 rows in 360px: exactly the natural 30px rhythm.
+    assert_eq!(ledger::ledger_pitch(360.0, 12), ledger::ROW_PITCH_MIN);
     // 12 rows in 744px: the stretched cap fills the expanded pane.
     assert_eq!(ledger::ledger_pitch(744.0, 12), ledger::ROW_PITCH_MAX);
     // Partial slack stretches proportionally, under the cap.
-    let partial = ledger::ledger_pitch(400.0, 7);
+    let partial = ledger::ledger_pitch(384.0, 12);
     assert!(
         partial > ledger::ROW_PITCH_MIN && partial < ledger::ROW_PITCH_MAX,
         "partial slack stretches under the cap"
     );
     // An overflowing list keeps the floor (the scroll list carries the tail).
-    assert_eq!(ledger::ledger_pitch(200.0, 7), ledger::ROW_PITCH_MIN);
+    assert_eq!(ledger::ledger_pitch(200.0, 12), ledger::ROW_PITCH_MIN);
     // No rows / degenerate viewport: nothing to distribute.
     assert_eq!(ledger::ledger_pitch(468.0, 0), ledger::ROW_PITCH_MIN);
-    assert_eq!(ledger::ledger_pitch(0.0, 7), ledger::ROW_PITCH_MIN);
+    assert_eq!(ledger::ledger_pitch(0.0, 12), ledger::ROW_PITCH_MIN);
+}
+
+/// FUP3: the sort grammar — `toggle_sort` flips the active column
+/// asc/desc and activates the other in its natural direction (Size desc,
+/// the historic ledger order; Name asc); `sorted_children` orders the
+/// ledger while `children()` stays size-descending for viz stability.
+#[test]
+fn toggle_sort_orders_the_ledger_both_ways() {
+    let mut state = FileUsageState::mock_completed();
+    let names = |s: &FileUsageState| {
+        s.sorted_children()
+            .iter()
+            .map(|&i| s.node(i).unwrap().name.clone())
+            .collect::<Vec<String>>()
+    };
+    // Default: Size desc — identical to the viz's `children()` order.
+    assert_eq!(state.sort_col, SortCol::Size);
+    assert!(!state.sort_asc);
+    assert_eq!(names(&state)[0], "Projects");
+    // Clicking the active column flips it: Size asc puts the zero-size
+    // boundary stub first.
+    state.toggle_sort(SortCol::Size);
+    assert!(state.sort_asc);
+    assert_eq!(names(&state).first().map(String::as_str), Some("/mnt/nas"));
+    state.toggle_sort(SortCol::Size);
+    assert!(!state.sort_asc);
+    assert_eq!(names(&state)[0], "Projects");
+    // The other column activates in its natural direction: Name asc
+    // (byte order: `.` < `/` < upper-case < lower-case).
+    state.toggle_sort(SortCol::Name);
+    assert_eq!(state.sort_col, SortCol::Name);
+    assert!(state.sort_asc);
+    assert_eq!(
+        names(&state),
+        vec![
+            ".cache",
+            "/mnt/nas",
+            "Downloads",
+            "Music",
+            "Pictures",
+            "Projects",
+            "Videos",
+            "misc"
+        ]
+    );
+    // …and flips on the next click.
+    state.toggle_sort(SortCol::Name);
+    assert!(!state.sort_asc);
+    assert_eq!(names(&state).first().map(String::as_str), Some("misc"));
+    // Viz stability: `children()` never follows the ledger sort.
+    let viz_order: Vec<&str> = state
+        .children()
+        .iter()
+        .map(|&i| state.node(i).unwrap().name.as_str())
+        .collect();
+    assert_eq!(viz_order.first().copied(), Some("Projects"));
 }

@@ -113,9 +113,9 @@ pub struct ModalGeometry {
     pub buttons: [Rect; 2],
     /// Close (✕) hit area at the panel's top-right.
     pub close: Rect,
-    /// F1: expand/restore hit area — the framed button left of the ✕ in the
-    /// header band (this modal has no `ESC` hint, so the button sits
-    /// directly left of the ✕).
+    /// F1: expand/restore hit area — the unframed button (FUP4: matched to
+    /// the ✕ close) left of the ✕ in the header band (this modal has no
+    /// `ESC` hint, so the button sits directly left of the ✕).
     pub expand: Rect,
 }
 
@@ -275,8 +275,9 @@ pub fn paint(
     false
 }
 
-/// F1: the expand/restore button (shared [`detail_shell`] icon grammar) —
-/// clicking flips `expanded`; the next frame's geometry fills the display.
+/// F1: the expand/restore button (shared [`detail_shell`] icon grammar —
+/// FUP4: unframed brackets matched to the ✕ close) — clicking flips
+/// `expanded`; the next frame's geometry fills the display.
 fn paint_expand_button(ui: &mut egui::Ui, geo: &ModalGeometry, expanded: &mut bool) {
     // Q5: clickable chrome — pointing-hand cursor on hover.
     let resp = ui
@@ -286,13 +287,7 @@ fn paint_expand_button(ui: &mut egui::Ui, geo: &ModalGeometry, expanded: &mut bo
     if resp.hovered() {
         painter.rect_filled(geo.expand, 0.0, processes::over(theme::BG, 0.1));
     }
-    painter.rect_stroke(
-        geo.expand,
-        theme::RADIUS_SHARP,
-        Stroke::new(1.0, theme::GUIDE_PRIMARY),
-        StrokeKind::Middle,
-    );
-    detail_shell::paint_expand_icon(painter, geo.expand, *expanded);
+    detail_shell::paint_expand_icon(painter, geo.expand, *expanded, resp.hovered());
     label_node(ui.ctx(), if *expanded { "Restore" } else { "Expand" });
     if resp.clicked() {
         *expanded = !*expanded;

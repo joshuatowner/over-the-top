@@ -1,5 +1,6 @@
 //! P0.1 unit tests: the segmented toggle's click hit-testing + pointing-hand
-//! cursor, the annunciator chip geometry, and the header-band slot resolver.
+//! cursor, the annunciator chip geometry, the header-band slot resolver, and
+//! the FUP4 expand-icon grammar.
 
 use super::super::{CLOSE, CLOSE_GAP, HEADER_H, PAD, TEXT_H};
 use super::*;
@@ -235,6 +236,76 @@ fn header_slots_partition_the_band() {
     // clears the reserved ESC zone + ✕ cluster.
     assert_eq!(slots.cy, panel.min.y + PAD + TEXT_H / 2.0);
     assert!(slots.actions.max.x <= panel.max.x - PAD - CLOSE - CLOSE_GAP);
+}
+
+/// FUP4: the expand glyph matches the ✕ close grammar — 8 bracket segments
+/// (4 corners × 2 arms) at the ✕'s 1.5px stroke weight, spanning ~13px about
+/// the rect centre; idle ink `INK_SUB` lifting to `PRIMARY` on hover.
+/// Collapsed brackets hug the square boundary (outward corners); expanded
+/// elbows pull inward toward the centre while the arms still reach corners.
+#[test]
+fn expand_icon_matches_the_close_grammar() {
+    let ctx = egui::Context::default();
+    let rect = rect_at(Pos2::new(100.0, 100.0), Vec2::splat(24.0));
+    let probe = |expanded: bool, hovered: bool| {
+        let mut output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(rect.expand(20.0)),
+                ..Default::default()
+            },
+            |ui| {
+                paint_expand_icon(ui.painter(), rect, expanded, hovered);
+            },
+        );
+        output.textures_delta.clear();
+        let mut strokes = Vec::new();
+        let mut pts = Vec::new();
+        for clipped in &output.shapes {
+            if let egui::epaint::Shape::LineSegment { points, stroke } = &clipped.shape {
+                strokes.push(*stroke);
+                pts.extend(points.iter().copied());
+            }
+        }
+        (strokes, pts)
+    };
+
+    // The ✕'s exact stroke weight + the documented idle/hover ink tier.
+    let (idle_strokes, idle_pts) = probe(false, false);
+    let (hover_strokes, hover_pts) = probe(true, true);
+    for (strokes, want, label) in [
+        (&idle_strokes, theme::INK_SUB, "idle"),
+        (&hover_strokes, theme::PRIMARY, "hover"),
+    ] {
+        assert_eq!(strokes.len(), 8, "{label}: 4 brackets × 2 arms");
+        assert!(
+            strokes.iter().all(|s| s.width == 1.5),
+            "{label}: the ✕'s 1.5px stroke weight"
+        );
+        assert!(
+            strokes.iter().all(|s| s.color == want),
+            "{label}: ink must be {want:?}"
+        );
+    }
+
+    let c = rect.center();
+    let span = |p: &Pos2| (*p - c).abs().max_elem();
+    // Collapsed: every vertex hugs the 13px square boundary (outward corners).
+    assert_eq!(idle_pts.len(), 16, "8 segments × 2 endpoints");
+    assert!(idle_pts.iter().all(|p| (span(p) - 6.5).abs() < 0.01));
+    // Expanded: 8 elbow entries pulled inward to ±2.5 (4 distinct elbows),
+    // 8 arm endpoints still reaching the ±6.5 corners.
+    assert_eq!(hover_pts.len(), 16);
+    assert_eq!(
+        hover_pts
+            .iter()
+            .filter(|p| (span(p) - 2.5).abs() < 0.01)
+            .count(),
+        8,
+        "the 4 elbows pull inward"
+    );
+    assert!(hover_pts
+        .iter()
+        .all(|p| (span(p) - 2.5).abs() < 0.01 || (span(p) - 6.5).abs() < 0.01));
 }
 
 /// Zero-width actions: the meta slot absorbs the slack; the title stays

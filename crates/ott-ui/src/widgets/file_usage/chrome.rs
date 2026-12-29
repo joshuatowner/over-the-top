@@ -1,12 +1,16 @@
 //! FU4 chrome bands: the header-band extras (meta next to the shell title +
 //! the `[SUNBURST │ TREEMAP]` toggle aligned through P0.1 `header_slots`),
-//! the stats band (determinate hero / indeterminate `SCANNING`), the
-//! breadcrumb drill bar and the framed reserved viz body (FU5 paints it).
+//! the unified top strip (the volume story told once — `used/total GB ·
+//! bar · %` when the partition stats are known, else the scanned-GB hero),
+//! the breadcrumb drill bar and the framed reserved viz body (FU5 paints
+//! it).
 //!
-//! Geometry follows the `05_file_usage_r2` sheets: 34px stats band, 26px
-//! breadcrumb band over a full-width rule, then the two-column body. The
-//! stats band never renders a percentage while scanning (E14 §3 honesty
-//! rule — the denominator does not exist until the walk ends).
+//! Geometry follows the `05_file_usage_r2` sheets: one 34px top strip, the
+//! 26px breadcrumb band and a clean 6px gap before the two-column body (FUP2:
+//! no full-width rule bridging the panels). The strip never renders a SCAN
+//! percentage while walking (E14 §3 honesty rule — the scan denominator does
+//! not exist until the walk ends); the partition pct is the volume's real
+//! statvfs story, shown exactly once.
 
 use eframe::egui::{self, Align2, Pos2, Rect, Sense, Stroke, StrokeKind, Vec2};
 use ott_core::{Progress, ScanSummary};
@@ -21,10 +25,15 @@ use crate::{
     },
 };
 
-use super::{comma, elapsed_s, gb1, label_node, FileUsageState, ScanState, VizMode, TITLE};
+use super::{
+    comma, elapsed_s, gb1, label_node, partition, FileUsageState, ScanState, VizMode, TITLE,
+};
 
-/// Stats band height (hero + counters + chip).
+/// Unified top strip height (hero + counters + chip).
 pub const STATS_H: f32 = 34.0;
+/// Clean vertical gap between the breadcrumb band and the two body panels
+/// (FUP2: no full-width rule bridges them).
+pub const BODY_GAP: f32 = 6.0;
 /// Breadcrumb band height (segments + pop chip).
 pub const BREAD_H: f32 = 26.0;
 /// Panel caption strip height (viz + ledger headers).
@@ -86,16 +95,19 @@ pub fn completed_counters(summary: &ScanSummary) -> String {
     )
 }
 
-/// The stats-band annunciator: label + tone + LED per scan phase (red never
-/// fires in this feature — [`ChipTone::Critical`] stays reserved for the
-/// ≥90% / firing / low-battery stories of other surfaces).
-pub fn stats_chip(state: &FileUsageState) -> (String, ChipTone, bool) {
+/// The top-strip annunciator: label + tone + LED per scan phase — `None`
+/// for [`ScanState::Completed`] (FUP2: the healthy terminal state needs no
+/// pill; the strip's used/total readout already tells the story). Chips fire
+/// only for `Scanning` / `Cancelled` / `Partial` / `Failed`. Red never fires
+/// in this feature — [`ChipTone::Critical`] stays reserved for the ≥90% /
+/// firing / low-battery stories of other surfaces.
+pub fn stats_chip(state: &FileUsageState) -> Option<(String, ChipTone, bool)> {
     match state.state() {
-        ScanState::Scanning => ("SCANNING".to_owned(), ChipTone::Live, true),
-        ScanState::Completed => ("COMPLETED".to_owned(), ChipTone::Live, true),
-        ScanState::Cancelled => ("CANCELLED".to_owned(), ChipTone::Quiet, true),
-        ScanState::Partial => ("PARTIAL — NODE CAP".to_owned(), ChipTone::Quiet, false),
-        ScanState::Failed(reason) => (format!("ERROR · {reason}"), ChipTone::Quiet, false),
+        ScanState::Scanning => Some(("SCANNING".to_owned(), ChipTone::Live, true)),
+        ScanState::Completed => None,
+        ScanState::Cancelled => Some(("CANCELLED".to_owned(), ChipTone::Quiet, true)),
+        ScanState::Partial => Some(("PARTIAL — NODE CAP".to_owned(), ChipTone::Quiet, false)),
+        ScanState::Failed(reason) => Some((format!("ERROR · {reason}"), ChipTone::Quiet, false)),
     }
 }
 
@@ -148,33 +160,42 @@ pub fn paint_header_band(ui: &mut egui::Ui, content: Rect, state: &mut FileUsage
     state.select_mode(resp.clicked);
 }
 
-/// The stats band: determinate hero + counters + state chip left, dedup
-/// note (terminal) or indeterminate sweep + `CANCEL` (scanning) right.
-/// Returns the band's bottom y (the breadcrumb band starts there).
+/// The unified top strip (FUP2): the volume story told once — the
+/// partition's `used/total GB · bar · %` via [`partition::paint_inline`]
+/// when the stats are known (the old two-band stack doubled the disk-usage
+/// readout), else the scanned-GB hero fallback (live bytes while the walk
+/// is in flight, E14 §3) — with the `DIRS · FILES` counters right beside
+/// it, the state chip (abnormal states only) and the scanning right zone
+/// (sweep + `CANCEL`, or the cancelled note). Returns the strip's bottom y
+/// (the breadcrumb band starts there).
 pub fn paint_stats(ui: &mut egui::Ui, rect: Rect, state: &mut FileUsageState) -> f32 {
     let ctx = ui.ctx();
-    let painter = ui.painter();
     let top = rect.min.y;
     let cy = top + STATS_H / 2.0 - 1.0;
     let scanning = matches!(state.state(), ScanState::Scanning);
-    // Hero: total (terminal) or bytes seen so far (scanning), decimal GB.
-    let hero_gb = if scanning {
-        state.progress().map(|p| p.bytes_seen).unwrap_or(0)
-    } else {
-        state.summary().map(|s| s.total_bytes).unwrap_or(0)
+    // Hero zone: the partition story when known, else the scanned GB.
+    let mut x = match partition::paint_inline(ctx, ui.painter(), rect.min.x, cy, state) {
+        Some(after) => after,
+        None => {
+            let hero_gb = if scanning {
+                state.progress().map(|p| p.bytes_seen).unwrap_or(0)
+            } else {
+                state.summary().map(|s| s.total_bytes).unwrap_or(0)
+            };
+            let hero = format!("{} GB", gb1(hero_gb));
+            label_node(ctx, &hero);
+            let hero_font = theme::exo_bold(theme::TITLE_SIZE);
+            ui.painter().text(
+                Pos2::new(rect.min.x, cy),
+                Align2::LEFT_CENTER,
+                &hero,
+                hero_font.clone(),
+                theme::PRIMARY,
+            );
+            rect.min.x + processes::measure(ctx, hero_font, &hero) + partition::PART_GAP
+        }
     };
-    let hero = format!("{} GB", gb1(hero_gb));
-    label_node(ctx, &hero);
-    let hero_font = theme::exo_bold(theme::TITLE_SIZE);
-    painter.text(
-        Pos2::new(rect.min.x, cy),
-        Align2::LEFT_CENTER,
-        &hero,
-        hero_font.clone(),
-        theme::PRIMARY,
-    );
-    let hero_w = processes::measure(ctx, hero_font, &hero);
-    let denom = format!("/ {}", state.volume().unwrap_or("—"));
+    // Counters right beside the hero (live `DIRS · FILES` / terminal + scan).
     let counters = if scanning {
         scanning_counters(state.progress())
     } else {
@@ -183,27 +204,23 @@ pub fn paint_stats(ui: &mut egui::Ui, rect: Rect, state: &mut FileUsageState) ->
             .map(completed_counters)
             .unwrap_or_else(|| "—".to_owned())
     };
-    let mut x = rect.min.x + hero_w + 10.0;
-    for (text, size, ink) in [
-        (denom, theme::LABEL_SIZE, theme::INK_DIM),
-        (counters, theme::TAG_SIZE, theme::INK_SUB),
-    ] {
-        let w = processes::measure(ctx, theme::exo(size), &text);
-        label_node(ctx, &text);
-        painter.text(
-            Pos2::new(x + w / 2.0, cy),
-            Align2::CENTER_CENTER,
-            &text,
-            theme::exo(size),
-            ink,
-        );
-        x += w + 14.0;
+    let counters_font = theme::exo(theme::TAG_SIZE);
+    label_node(ctx, &counters);
+    ui.painter().text(
+        Pos2::new(x, cy),
+        Align2::LEFT_CENTER,
+        &counters,
+        counters_font.clone(),
+        theme::INK_SUB,
+    );
+    x += processes::measure(ctx, counters_font, &counters) + 14.0;
+    // State chip after the counters — abnormal states only (Completed is
+    // chip-free: the strip's used/total readout is the healthy story).
+    if let Some((chip_label, tone, led)) = stats_chip(state) {
+        let chip = chip_rect(ctx, Pos2::new(x, cy - CHIP_H / 2.0), &chip_label, led);
+        paint_annunciator_chip(ui.painter(), chip, &chip_label, tone, led);
+        label_node(ctx, &chip_label);
     }
-    // State chip after the counters.
-    let (chip_label, tone, led) = stats_chip(state);
-    let chip = chip_rect(ctx, Pos2::new(x, cy - CHIP_H / 2.0), &chip_label, led);
-    paint_annunciator_chip(painter, chip, &chip_label, tone, led);
-    label_node(ctx, &chip_label);
     // Right zone: scanning sweep + CANCEL, or the cancelled-state note.
     if scanning {
         paint_scanning_right(ui, rect, cy, state);
@@ -275,8 +292,9 @@ fn paint_scanning_right(ui: &mut egui::Ui, rect: Rect, cy: f32, state: &mut File
 
 /// The breadcrumb drill bar: clickable `/ › name › …` segments (jump-to-
 /// ancestor), the pop chip, `Backspace` = pop, and the drill hint right.
-/// Overflow collapses middle segments to `…` (E14 §4). Returns the body
-/// top (band bottom + 1px rule).
+/// Overflow collapses middle segments to `…` (E14 §4). Returns the body top
+/// — a clean [`BODY_GAP`] below the band (FUP2: no full-width rule bridges
+/// the gap between the two framed panels).
 pub fn paint_breadcrumb(ui: &mut egui::Ui, rect: Rect, state: &mut FileUsageState) -> f32 {
     if ui.input(|i| i.key_pressed(egui::Key::Backspace)) && state.can_pop() {
         state.pop();
@@ -342,13 +360,10 @@ pub fn paint_breadcrumb(ui: &mut egui::Ui, rect: Rect, state: &mut FileUsageStat
         theme::exo(theme::MICRO_SIZE),
         theme::INK_DIM,
     );
-    // The full-width rule under the breadcrumb band (r2 chrome).
-    ui.painter().hline(
-        (rect.min.x)..=(rect.max.x),
-        rect.max.y,
-        Stroke::new(1.0, theme::GUIDE_PRIMARY),
-    );
-    rect.max.y + 1.0
+    // FUP2: no full-width rule here — a clean 6px gap separates the band
+    // from the two framed body panels (the old hline read as a bridge
+    // connecting the left & right panels at the top).
+    rect.max.y + BODY_GAP
 }
 
 /// One breadcrumb segment run's layout (bundled to keep the painter under

@@ -59,9 +59,10 @@ const CLOSE_GAP: f32 = 10.0;
 /// cluster (10px Exo `ESC` ≈ 19px, rounded up) — shared with the P0.1
 /// `header_slots` reservation so v3 surface chrome clears the expand button.
 pub(super) const ESC_ZONE: f32 = 24.0;
-/// F1: side of the framed expand/restore button (the v0134 mocks' 18px
-/// square between the header actions and the `ESC` hint).
-pub(super) const EXPAND: f32 = 18.0;
+/// F1/FUP4: side of the expand/restore button's clickable hit rect — matched
+/// to the ✕ close's square (the unframed bracket glyph sits inside; the hover
+/// wash is the affordance).
+pub(super) const EXPAND: f32 = 24.0;
 /// F1: clearance between the expand button and its header neighbours.
 pub(super) const EXPAND_GAP: f32 = 10.0;
 /// F1: the tiny outer margin the expanded modal keeps from the display
@@ -144,9 +145,10 @@ pub struct ShellGeometry {
     pub content: Rect,
     /// Close (✕) hit area, top-right of the surface.
     pub close: Rect,
-    /// F1: expand/restore hit area — the framed button left of the `ESC`
-    /// hint in the header band (painted only on the modal surface; the
-    /// full-viewport HUD is already display-filling).
+    /// F1: expand/restore hit area — the unframed bracket button (FUP4:
+    /// matched to the ✕ close) left of the `ESC` hint in the header band
+    /// (painted only on the modal surface; the full-viewport HUD is already
+    /// display-filling).
     pub expand: Rect,
 }
 
@@ -203,7 +205,7 @@ pub fn shell_geometry(
         Vec2::new(CLOSE, CLOSE),
     );
     // F1: the expand/restore button — right-to-left cluster: ✕, CLOSE_GAP,
-    // the reserved ESC zone, EXPAND_GAP, then the framed button.
+    // the reserved ESC zone, EXPAND_GAP, then the unframed button (FUP4).
     let expand = Rect::from_min_size(
         Pos2::new(
             panel.max.x - PAD - CLOSE - CLOSE_GAP - ESC_ZONE - EXPAND_GAP - EXPAND,
@@ -389,9 +391,10 @@ fn paint_header(ui: &mut egui::Ui, geo: &ShellGeometry, title: &str, meta: &str)
     }
 }
 
-/// F1: the expand/restore button — the framed 18px square left of the `ESC`
-/// hint. Clicking flips the shell's persisted expand state (egui memory,
-/// keyed by `id`); the next frame's geometry fills the display area.
+/// F1: the expand/restore button — the unframed bracket glyph (FUP4: matched
+/// to the ✕ close grammar) left of the `ESC` hint. Clicking flips the shell's
+/// persisted expand state (egui memory, keyed by `id`); the next frame's
+/// geometry fills the display area.
 fn paint_expand_button(ui: &mut egui::Ui, geo: &ShellGeometry, id: &str) {
     let expanded = expanded_state(ui.ctx(), id);
     // Q5 grammar: clickable chrome — pointing-hand cursor on hover.
@@ -402,13 +405,7 @@ fn paint_expand_button(ui: &mut egui::Ui, geo: &ShellGeometry, id: &str) {
     if resp.hovered() {
         painter.rect_filled(geo.expand, 0.0, processes::over(theme::BG, 0.1));
     }
-    painter.rect_stroke(
-        geo.expand,
-        theme::RADIUS_SHARP,
-        Stroke::new(1.0, theme::GUIDE_PRIMARY),
-        StrokeKind::Middle,
-    );
-    paint_expand_icon(painter, geo.expand, expanded);
+    paint_expand_icon(painter, geo.expand, expanded, resp.hovered());
     label_node(ui.ctx(), if expanded { "Restore" } else { "Expand" });
     if resp.clicked() {
         toggle_expanded(ui.ctx(), id);

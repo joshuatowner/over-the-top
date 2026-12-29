@@ -277,8 +277,9 @@ fn expanded_geometry_fills_the_display_with_a_tiny_margin() {
     );
 }
 
-/// F1: the expand/restore hit area is the framed 18px square in the header
-/// band, left of the reserved `ESC` zone and the ✕, on the header line.
+/// F1/FUP4: the expand/restore hit area is the unframed square in the header
+/// band — matched to the ✕ close's height — left of the reserved `ESC` zone
+/// and the ✕, on the header line.
 #[test]
 fn expand_button_sits_left_of_the_esc_zone_and_close() {
     let geo = shell_geometry(
@@ -289,6 +290,11 @@ fn expand_button_sits_left_of_the_esc_zone_and_close() {
     );
     assert_eq!(geo.expand.width(), EXPAND);
     assert_eq!(geo.expand.height(), EXPAND);
+    assert_eq!(
+        geo.expand.height(),
+        geo.close.height(),
+        "FUP4: the hit rect matches the ✕ close's height"
+    );
     assert_eq!(
         geo.expand.max.x,
         geo.close.min.x - CLOSE_GAP - ESC_ZONE - EXPAND_GAP

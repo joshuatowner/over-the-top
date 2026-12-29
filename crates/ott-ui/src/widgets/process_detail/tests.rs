@@ -184,8 +184,9 @@ fn clickable_modal_chrome_reports_pointing_hand() {
 
 /// F1: the expanded modal ignores the v1 size cap and fills the display
 /// area with the tiny outer margin (centered); the standard modal keeps
-/// the 720×520 cap. The expand hit area is the framed square directly
-/// left of the ✕ on the header line, in both states.
+/// the 720×520 cap. The expand hit area is the unframed square (FUP4:
+/// matched to the ✕) directly left of the ✕ on the header line, in both
+/// states.
 #[test]
 fn expanded_geometry_fills_display_and_keeps_the_expand_button() {
     let s = screen();

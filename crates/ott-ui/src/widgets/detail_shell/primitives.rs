@@ -309,28 +309,54 @@ pub fn header_slots(panel: Rect, actions_width: f32) -> HeaderSlots {
     }
 }
 
-/// F1: the square-arrows maximize/restore glyph (v0134 mocks): four corner
-/// arrows pointing outward (maximize) or inward (restore), drawn as vector
-/// strokes in the secondary ink — monochrome chrome, never an accent.
-/// Painted inside an already-resolved button rect (frame + hover wash are
-/// the caller's).
-pub fn paint_expand_icon(painter: &egui::Painter, rect: Rect, expanded: bool) {
+/// FUP4: half-span of the expand/restore bracket square — a ~13px visual
+/// span, the ✕ close tier (the close's two 14px strokes straddle the same
+/// band).
+const EXPAND_SPAN: f32 = 6.5;
+/// FUP4: arm length of each corner bracket — crisp, uncramped corners.
+const EXPAND_ARM: f32 = 4.0;
+/// FUP4: stroke weight shared with the ✕ close glyph.
+const EXPAND_STROKE_W: f32 = 1.5;
+
+/// FUP4: the expand/restore glyph matched to the ✕ close grammar — clean
+/// 4-corner brackets at the ✕'s stroke weight spanning ~13px: OUTWARD corner
+/// brackets when collapsed (the maximize ⛶ corners), elbows pulled INWARD
+/// toward the centre when expanded (compress/restore). Idle ink is
+/// [`theme::INK_SUB`], lifting to [`theme::PRIMARY`] on hover — the ✕'s ink
+/// tier. Monochrome chrome, never an accent. Painted unframed inside an
+/// already-resolved hit rect (the hover wash is the caller's).
+pub fn paint_expand_icon(painter: &egui::Painter, rect: Rect, expanded: bool, hovered: bool) {
     let c = rect.center();
-    let stroke = Stroke::new(1.3, theme::INK_SUB);
+    let ink = if hovered {
+        theme::PRIMARY
+    } else {
+        theme::INK_SUB
+    };
+    let stroke = Stroke::new(EXPAND_STROKE_W, ink);
     for sx in [-1.0, 1.0] {
         for sy in [-1.0, 1.0] {
-            let inner = c + Vec2::new(sx * 1.6, sy * 1.6);
-            let outer = c + Vec2::new(sx * 4.6, sy * 4.6);
-            painter.line_segment([inner, outer], stroke);
-            if expanded {
-                // Restore: arrowheads at the inner ends (inward).
-                painter.line_segment([inner, inner + Vec2::new(sx * 2.4, 0.0)], stroke);
-                painter.line_segment([inner, inner + Vec2::new(0.0, sy * 2.4)], stroke);
+            // Collapsed: the elbow sits on the outer corner and the arms run
+            // inward along the square's edges. Expanded: the elbow pulls one
+            // arm-length inward toward the centre and the arms reach back out
+            // to the corners.
+            let (elbow, ax, ay) = if expanded {
+                (
+                    c + Vec2::new(
+                        sx * (EXPAND_SPAN - EXPAND_ARM),
+                        sy * (EXPAND_SPAN - EXPAND_ARM),
+                    ),
+                    sx * EXPAND_ARM,
+                    sy * EXPAND_ARM,
+                )
             } else {
-                // Maximize: arrowheads at the outer ends (outward).
-                painter.line_segment([outer, outer + Vec2::new(-sx * 2.4, 0.0)], stroke);
-                painter.line_segment([outer, outer + Vec2::new(0.0, -sy * 2.4)], stroke);
-            }
+                (
+                    c + Vec2::new(sx * EXPAND_SPAN, sy * EXPAND_SPAN),
+                    -sx * EXPAND_ARM,
+                    -sy * EXPAND_ARM,
+                )
+            };
+            painter.line_segment([elbow, elbow + Vec2::new(ax, 0.0)], stroke);
+            painter.line_segment([elbow, elbow + Vec2::new(0.0, ay)], stroke);
         }
     }
 }

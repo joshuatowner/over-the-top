@@ -1,14 +1,16 @@
 //! FU5 unit tests: the shared cell model (sized children, subdivision
 //! branch, boundary footnote), the pure sunburst polar math (geom, hit-test,
-//! tessellation), the FU3 depth wiring + wrapped-legend containment, the
-//! treemap flatten/re-rank + area conservation, the tooltip grammar and the
-//! painted interaction parity (click-to-drill + cursor) through the
-//! two-pass click harness.
+//! tessellation), the FU3 depth wiring, the FUP1 sliver gate + mesh
+//! containment, the treemap flatten/re-rank + area conservation, the
+//! tooltip grammar and the painted interaction parity (click-to-drill +
+//! cursor) through the two-pass click harness.
 
-use eframe::egui::{self, Pos2, Rect, Vec2};
+use eframe::egui::{self, Color32, Pos2, Rect, Vec2};
+
+use ott_core::FileNode;
 
 use crate::widgets::{
-    file_usage::{viz, FileUsageState, VizMode},
+    file_usage::{viz, FileUsageState, ScanState, VizMode},
     testutil::{click_at, cursor_icon_at},
 };
 
@@ -81,14 +83,8 @@ fn drill_into_deep_pushes_the_ancestor_chain() {
 /// clamp.
 #[test]
 fn sunburst_polar_hit_maps_points_to_cells() {
-    let plot = Rect::from_min_size(
-        Pos2::ZERO,
-        Vec2::new(
-            body().width(),
-            body().height() - viz::sunburst::legend_height(1),
-        ),
-    );
-    let g = viz::sunburst::geom(plot, 2);
+    // FUP1: the sunburst owns the full body rect (no legend zone).
+    let g = viz::sunburst::geom(body(), 2);
     let state = FileUsageState::mock_completed();
     let paints = viz::sunburst::allocate(&state, &g, 2);
     // Ring 0, mid-band, ~17° clockwise from 12: inside the first arc
@@ -149,13 +145,14 @@ fn treemap_tiles_the_child_level_taxonomy() {
         .all(|w| flat[w[0]].bytes >= flat[w[1]].bytes));
 }
 
-/// The tooltip readout follows the ledger grammar (name + GB + count meta).
+/// The tooltip readout follows the ledger grammar (name + GB + count
+/// meta — FUP3: `files`/`dirs` spelled out).
 #[test]
 fn tooltip_lines_follow_the_ledger_grammar() {
     let state = FileUsageState::mock_completed();
     let lines = viz::tooltip_lines(&state, IDX_PROJECTS);
     assert_eq!(lines[0], "PROJECTS");
-    assert_eq!(lines[1], "52.3 GB · 4,812 F · 311 D");
+    assert_eq!(lines[1], "52.3 GB · 4,812 files · 311 dirs");
 }
 
 /// Painted parity: the container's title strip drills the container, a
@@ -244,14 +241,8 @@ fn treemap_depth_two_nests_the_subdivision_branch() {
 #[test]
 fn sunburst_arc_click_drills_in_parity() {
     let body = body();
-    let plot = Rect::from_min_size(
-        Pos2::ZERO,
-        Vec2::new(
-            body.width(),
-            body.height() - viz::sunburst::legend_height(1),
-        ),
-    );
-    let g = viz::sunburst::geom(plot, 2);
+    // FUP1: the sunburst owns the full body rect (no legend zone).
+    let g = viz::sunburst::geom(body, 2);
     let state = FileUsageState::mock_completed();
     let paints = viz::sunburst::allocate(&state, &g, 2);
     let q = &paints[0]; // ring-0 first arc = Projects
@@ -322,35 +313,95 @@ fn sunburst_depth_wiring_tiles_the_tree() {
     assert!(paints1.iter().all(|p| p.ring == 0));
 }
 
-/// FU3: the wrapped legend — entries wrap into rows that fit the pane
-/// width (every row inside the side padding, nothing dropped when the
-/// pane is wide), and the row cap drops the overflow honestly on a
-/// narrow pane.
+/// FUP1: the sliver gate — a deep telescoped arc under `MIN_ARC_PX` of
+/// outer-edge length (here ~0.7 px: the solver floors a 0.001 GB kid at
+/// 0.03 rad inside its 0.57-rad parent wedge, scaled to screen) neither
+/// allocates nor recurses, while its wide siblings tile every ring.
 #[test]
-fn legend_wraps_inside_the_pane_and_caps_honestly() {
-    let state = FileUsageState::mock_completed();
-    let data = viz::data(&state);
-    let body = body();
-    let avail = body.width() - 2.0 * viz::sunburst::LEGEND_PAD_X;
-    // Wide pane: all 7 entries kept, rows within the cap + padding.
-    let mut wide = Vec::new();
-    click_at(body, Pos2::new(4.0, 4.0), |ui| {
-        wide = viz::sunburst::legend_layout(ui, body.width(), &data);
-    });
-    assert!(!wide.is_empty());
-    assert!(wide.len() <= viz::sunburst::LEGEND_MAX_ROWS);
-    assert!(wide.iter().all(|r| r.total <= avail));
-    let kept: usize = wide.iter().map(|r| r.items.len()).sum();
-    assert_eq!(kept, data.kids.len(), "a wide pane drops nothing");
-    // Narrow pane: one entry per row, capped — the overflow drops.
-    let mut narrow = Vec::new();
-    click_at(body, Pos2::new(4.0, 4.0), |ui| {
-        narrow = viz::sunburst::legend_layout(ui, 150.0, &data);
-    });
-    assert_eq!(narrow.len(), viz::sunburst::LEGEND_MAX_ROWS);
-    assert!(narrow
+fn allocate_skips_subpixel_slivers_and_their_subtrees() {
+    const GB: f64 = 1_000_000_000.0;
+    let node = |parent: u32, name: &str, size: f64| FileNode {
+        parent,
+        name: name.to_owned(),
+        size_bytes: size as u64,
+        self_bytes: size as u64,
+        file_count: 1,
+        dir_count: 1,
+        skipped: 0,
+        flags: ott_core::NodeFlags::empty(),
+    };
+    let nodes = vec![
+        node(u32::MAX, "root", 0.0),   // 0: the drill root
+        node(0, "a", 90.0 * GB),       // 1: ring-0 wedge 5.71 rad
+        node(0, "b", 9.0 * GB),        // 2: ring-0 wedge 0.57 rad
+        node(2, "b1", 8.999 * GB),     // 3: ring-1, 146 px wide
+        node(2, "b2", 0.001 * GB),     // 4: ring-1 sliver (~0.7 px)
+        node(4, "b2kid", 0.0005 * GB), // 5: under the sliver
+        node(3, "b1kid", 4.0 * GB),    // 6: ring-2 under a wide arc
+    ];
+    let state = FileUsageState::from_arena("~", nodes, vec![], None, ScanState::Completed);
+    let g = viz::sunburst::geom(body(), 3);
+    let ids: Vec<u32> = viz::sunburst::allocate(&state, &g, 3)
         .iter()
-        .all(|r| r.total <= 150.0 - 2.0 * viz::sunburst::LEGEND_PAD_X));
-    let kept: usize = narrow.iter().map(|r| r.items.len()).sum();
-    assert!(kept < data.kids.len(), "the row cap drops overflow");
+        .map(|p| p.idx)
+        .collect();
+    assert!(
+        ids.contains(&1) && ids.contains(&2) && ids.contains(&3) && ids.contains(&6),
+        "the wide arcs tile every ring: {ids:?}"
+    );
+    assert!(
+        !ids.contains(&4),
+        "the 0.7 px sliver never allocates: {ids:?}"
+    );
+    assert!(
+        !ids.contains(&5),
+        "the sliver's subtree never recurses: {ids:?}"
+    );
+}
+
+/// FUP1: `ring_mesh` drops sub-pixel slivers (a 0.0001-rad arc ≈ 0.03 px
+/// contributes zero vertices) and every remaining vertex is finite and
+/// strictly inside `outer + 1.0 px` of the center — the mesh can never
+/// spike off-screen the way the old `convex_polygon` feathering did.
+#[test]
+fn ring_mesh_skips_slivers_and_stays_inside_the_disc() {
+    let g = viz::sunburst::geom(body(), 2);
+    let state = FileUsageState::mock_completed();
+    let paints = viz::sunburst::allocate(&state, &g, 2);
+    let sliver = viz::sunburst::Paint {
+        idx: 99,
+        fill: Color32::WHITE,
+        ring: 1,
+        inner: g.radii[1] as f64,
+        outer: g.radii[2] as f64,
+        start: 0.5,
+        end: 0.5 + 0.0001,
+    };
+    let mut with_sliver = paints.clone();
+    with_sliver.push(sliver);
+    let mesh = viz::sunburst::ring_mesh(&g, &with_sliver);
+    let plain = viz::sunburst::ring_mesh(&g, &paints);
+    assert!(
+        !mesh.is_empty(),
+        "the mock arcs still mesh after the sliver drop"
+    );
+    assert_eq!(
+        mesh.vertices.len(),
+        plain.vertices.len(),
+        "the sliver contributed no vertices"
+    );
+    assert_eq!(
+        mesh.indices.len(),
+        6 * paints.iter().map(|q| q.segs()).sum::<usize>(),
+        "every kept quad rides the [i0, o0, o1, i0, o1, i1] triangle pair"
+    );
+    for v in &mesh.vertices {
+        assert!(v.pos.is_finite(), "finite vertex {:?}", v.pos);
+        let d = (v.pos - g.center).length();
+        assert!(
+            d <= g.outer + 1.0,
+            "vertex escapes the disc by {:.1} px",
+            d - g.outer
+        );
+    }
 }

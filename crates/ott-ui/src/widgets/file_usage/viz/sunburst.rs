@@ -3,10 +3,15 @@
 //! from 12 o'clock clockwise; every deeper ring subdivides its parent's
 //! arc by the θ ∝ v telescope), Option A's muted dark-HUD branch hues
 //! fading gently outward by ring depth ([`super::palette`] — the single
-//! approved colour exception), the hub identity readout and a wrapped
-//! legend computed strictly inside the pane. The hovered arc gets a sharp
-//! white outline + tooltip; clicks drill via
-//! [`FileUsageState::drill_into_deep`]. `#c40606` never fires here.
+//! approved colour exception). FUP1: the sunburst owns the full frame
+//! height (the bottom legend is retired — arc names/sizes live cleanly in
+//! the hover tooltip and the right-hand ledger), sub-pixel slivers never
+//! allocate or mesh, and the ring fills ride one explicit untextured
+//! [`egui::Mesh`] instead of `Shape::convex_polygon`, so epaint's AA
+//! feather miter expansion can never explode a thin sliver into an
+//! off-screen streak. The hovered arc gets a sharp white outline +
+//! tooltip; clicks drill via [`FileUsageState::drill_into_deep`].
+//! `#c40606` never fires here.
 
 use std::f64::consts::TAU;
 
@@ -16,33 +21,13 @@ use ott_core::{sunburst_ring_radii, sunburst_spans, MAX_SUNBURST_DEPTH, MIN_SUNB
 
 use crate::{
     theme,
-    widgets::{
-        file_usage::{gb1, label_node, viz, FileUsageState, ScanState},
-        processes,
-    },
+    widgets::file_usage::{gb1, label_node, viz, FileUsageState, ScanState},
 };
 
 /// Hole radius as a fraction of the outer radius (the r2 hub proportion).
 pub const HOLE_FRAC: f32 = 0.34;
 /// Plot padding inside the body rect.
 pub const PAD: f32 = 12.0;
-/// Gutter between the plot (dashed hint circle) and the legend zone (PA5
-/// FU-6: the legend sat flush against the floor with no breathing room).
-pub const LEGEND_GUTTER: f32 = 8.0;
-/// Legend swatch side.
-pub const SWATCH: f32 = 8.0;
-/// Gap between legend entries.
-pub const LEGEND_GAP: f32 = 14.0;
-/// Legend row pitch (the mock's 16px wrapped rows).
-pub const LEGEND_ROW_H: f32 = 16.0;
-/// Bottom padding under the last legend row.
-pub const LEGEND_BOT_PAD: f32 = 6.0;
-/// Side padding the wrapped legend rows must stay inside (FU3
-/// containment: never past the modal border).
-pub const LEGEND_PAD_X: f32 = 12.0;
-/// Wrapped-legend row cap — entries past it drop honestly (never a
-/// crushed legend, never an overflowing one).
-pub const LEGEND_MAX_ROWS: usize = 3;
 /// Minimum arc floor handed to the FU3 solver (rad).
 pub const MIN_ARC: f64 = 0.03;
 /// Tessellation step (rad, ~1.7°) and the segment clamp.
@@ -55,16 +40,20 @@ pub const MAX_SEGS: usize = 512;
 pub const QUAD_OVERLAP: f64 = 0.02;
 /// Dashed hint-circle offset outside the outer radius.
 pub const HINT_GAP: f32 = 6.0;
-/// Arc span below which the in-arc label is dropped (rad) — the mock's
-/// 0.9 caption gate: only the widest ring-0 arcs carry an in-arc name
-/// (narrower arcs would bleed their text past the radial separators).
-pub const LABEL_MIN_SPAN: f64 = 0.9;
-/// Band thickness below which the in-arc label is dropped (px).
-pub const LABEL_MIN_BAND: f32 = 14.0;
+/// FUP1 sub-pixel sliver gate (px of outer-edge arc length): an arc
+/// thinner than this never allocates, recurses or meshes — epaint cannot
+/// hold a sub-pixel sliver without AA artifacts (the giant vertical
+/// streak bug).
+pub const MIN_ARC_PX: f64 = 1.2;
+/// FUP1 separator gate (px of outer-edge arc length): a radial boundary
+/// rule is drawn only when the arc is at least this wide — hairline arcs
+/// would smear their separator into a spoke.
+pub const SEP_MIN_PX: f64 = 4.0;
 
-/// The legend zone height for `rows` wrapped rows.
-pub fn legend_height(rows: usize) -> f32 {
-    rows as f32 * LEGEND_ROW_H + LEGEND_BOT_PAD
+/// Whether an arc `[start, end)` is a sub-pixel sliver at radius `outer`
+/// (FUP1): its outer-edge arc length falls below [`MIN_ARC_PX`].
+fn is_sliver(start: f64, end: f64, outer: f64) -> bool {
+    (end - start) * outer < MIN_ARC_PX
 }
 
 /// The polar frame of one sunburst plot (square-fitted circle).
@@ -184,7 +173,9 @@ pub fn sector_outline(g: &Geom, q: &Paint) -> Vec<Pos2> {
 /// Ring allocation over the arena tree: ring 0 = the sized children of
 /// the current node in one full turn; every deeper ring subdivides its
 /// parent's arc by the θ ∝ v telescope, so a childless node (or one at
-/// the depth limit) caps its span.
+/// the depth limit) caps its span. FUP1: sub-pixel slivers neither
+/// allocate nor recurse — their whole subtree would telescope into the
+/// same invisible speck.
 pub fn allocate(state: &FileUsageState, g: &Geom, depth: usize) -> Vec<Paint> {
     let mut out = Vec::new();
     let root = Job {
@@ -224,6 +215,11 @@ fn walk(state: &FileUsageState, g: &Geom, depth: usize, job: &Job, out: &mut Vec
     for (rank, (&k, a)) in kids.iter().zip(&spans).enumerate() {
         let s = job.start + a.start / TAU * job.span;
         let e = job.start + a.end / TAU * job.span;
+        // FUP1: the sliver gate holds at every ring — a telescoped arc
+        // under [`MIN_ARC_PX`] of outer-edge length is never allocated.
+        if is_sliver(s, e, g.outer as f64) {
+            continue;
+        }
         let b = if job.ring == 0 { rank } else { job.branch };
         out.push(Paint {
             idx: k,
@@ -245,9 +241,35 @@ fn walk(state: &FileUsageState, g: &Geom, depth: usize, job: &Job, out: &mut Vec
     }
 }
 
-/// Paints the sunburst body: the wrapped legend zone reserves the floor
-/// first, then the hint circle, ring fills, separators, in-arc labels,
-/// hub and the hover/click interaction box.
+/// The ring fills as ONE explicit untextured [`egui::Mesh`]: every quad
+/// splits into the direct triangle pair `[i0, o0, o1, i0, o1, i1]` on
+/// `WHITE_UV` vertices (FUP1). Bypassing `Shape::convex_polygon` means
+/// epaint's AA-feather miter expansion never runs on these fills, so a
+/// thin sliver can only ever rasterize as a thin sliver — never an
+/// off-screen spike. Sub-pixel arcs are dropped by the same
+/// [`MIN_ARC_PX`] gate the allocator uses (belt and braces).
+pub fn ring_mesh(g: &Geom, paints: &[Paint]) -> egui::Mesh {
+    let outer = g.outer as f64;
+    let mut mesh = egui::Mesh::default();
+    for q in paints {
+        if is_sliver(q.start, q.end, outer) {
+            continue;
+        }
+        for [i0, o0, o1, i1] in sector_quads(g, q) {
+            let base = mesh.vertices.len() as u32;
+            for p in [i0, o0, o1, i1] {
+                mesh.colored_vertex(p, q.fill);
+            }
+            mesh.add_triangle(base, base + 1, base + 2);
+            mesh.add_triangle(base, base + 2, base + 3);
+        }
+    }
+    mesh
+}
+
+/// Paints the sunburst body: the hint circle, the mesh ring fills, the
+/// separators, the hub and the hover/click interaction box. FUP1: the
+/// plot rides the full `rect` (no legend zone reserves the floor).
 pub fn paint(ui: &mut egui::Ui, rect: Rect, state: &mut FileUsageState, depth: usize) {
     let data = viz::data(state);
     if data.kids.is_empty() {
@@ -255,15 +277,7 @@ pub fn paint(ui: &mut egui::Ui, rect: Rect, state: &mut FileUsageState, depth: u
         return;
     }
     let depth = depth.clamp(MIN_SUNBURST_DEPTH, MAX_SUNBURST_DEPTH);
-    let rows = legend_layout(ui, rect.width(), &data);
-    let plot = Rect::from_min_size(
-        rect.min,
-        Vec2::new(
-            rect.width(),
-            (rect.height() - legend_height(rows.len()) - LEGEND_GUTTER).max(0.0),
-        ),
-    );
-    let g = geom(plot, depth);
+    let g = geom(rect, depth);
     let paints = allocate(state, &g, depth);
     // The arcs are polar, not rectilinear: one click box over the whole plot
     // circle, the manual [`hit_at`] deciding hover/click targets.
@@ -285,9 +299,7 @@ pub fn paint(ui: &mut egui::Ui, rect: Rect, state: &mut FileUsageState, depth: u
             Stroke::new(1.0, theme::PRIMARY),
         ));
     }
-    paint_arc_labels(ui, &g, &paints, state);
     paint_hub(ui, &g, state);
-    paint_legend_rows(ui, rect, &rows);
     if resp.hovered() {
         if let (Some(h), Some(p)) = (hover, pointer) {
             viz::paint_tooltip(ui, rect, p, &viz::tooltip_lines(state, h.idx));
@@ -315,57 +327,27 @@ fn paint_hint_circle(painter: &egui::Painter, g: &Geom) {
     ));
 }
 
-/// The ring fills (one convex quad fan per arc) + the BG separators (a
-/// ring rule at every internal boundary + a radial rule at every arc
-/// boundary — the mock's `SEP` grammar).
+/// The ring fills (one untextured mesh for every arc — [`ring_mesh`]) +
+/// the BG separators (a ring rule at every internal boundary + a radial
+/// rule at every arc boundary wide enough to carry it — the mock's `SEP`
+/// grammar, FUP1-gated so hairline arcs never smear a spoke).
 fn paint_rings(painter: &egui::Painter, g: &Geom, paints: &[Paint]) {
-    for q in paints {
-        for quad in sector_quads(g, q) {
-            painter.add(Shape::convex_polygon(
-                quad.to_vec(),
-                q.fill,
-                Stroke::new(0.0, Color32::TRANSPARENT),
-            ));
-        }
+    let mesh = ring_mesh(g, paints);
+    if !mesh.is_empty() {
+        painter.add(Shape::mesh(mesh));
     }
     for &r in &g.radii[1..g.radii.len() - 1] {
         painter.circle_stroke(g.center, r, Stroke::new(1.0, theme::BG));
     }
+    let outer = g.outer as f64;
     for q in paints {
+        if (q.end - q.start) * outer < SEP_MIN_PX {
+            continue;
+        }
         painter.line_segment(
             [point_at(g, q.inner, q.start), point_at(g, q.outer, q.start)],
             Stroke::new(1.0, theme::BG),
         );
-    }
-}
-
-/// In-arc labels where span + band fit (horizontal, contrast-safe).
-/// **One caption ring (PA5 FU-5):** only ring-0 arcs carry an in-arc
-/// caption — deeper-ring truth stays in the hover tooltip and the
-/// one-drill-away ledger. The ink follows the Option A
-/// [`super::palette::ink_on`] rule
-/// (dark on the bright inner ring, white on the faded outer bands).
-fn paint_arc_labels(ui: &mut egui::Ui, g: &Geom, paints: &[Paint], state: &FileUsageState) {
-    for q in paints {
-        if q.ring == 0
-            && q.end - q.start >= LABEL_MIN_SPAN
-            && (q.outer - q.inner) as f32 >= LABEL_MIN_BAND
-        {
-            let mid = (q.start + q.end) / 2.0;
-            let r = (q.inner + q.outer) / 2.0;
-            if let Some(node) = state.node(q.idx) {
-                let text = format!("{} {}", node.name.to_uppercase(), gb1(node.size_bytes));
-                let ink = super::palette::ink_on(q.fill);
-                label_node(ui.ctx(), &text);
-                ui.painter().text(
-                    point_at(g, r, mid),
-                    Align2::CENTER_CENTER,
-                    &text,
-                    theme::exo(theme::MICRO_SIZE),
-                    ink,
-                );
-            }
-        }
     }
 }
 
@@ -408,87 +390,4 @@ fn paint_hub(ui: &mut egui::Ui, g: &Geom, state: &FileUsageState) {
         theme::exo(theme::MICRO_SIZE),
         theme::INK_DIM,
     );
-}
-
-/// One measured legend entry (swatch + `NAME GB`).
-#[derive(Debug, Clone)]
-pub struct LegendItem {
-    /// The ring-0 branch hue swatch.
-    pub fill: Color32,
-    /// The `NAME GB` caption.
-    pub text: String,
-    /// Swatch + gap + text width (the inter-entry gap rides the row).
-    pub width: f32,
-}
-
-/// One wrapped legend row (centered inside the pane when painted).
-#[derive(Debug, Clone, Default)]
-pub struct LegendRow {
-    /// The row's entries, in ring-0 order.
-    pub items: Vec<LegendItem>,
-    /// Sum of the entry widths plus the inter-entry gaps.
-    pub total: f32,
-}
-
-/// Greedy wrap of the ring-0 legend entries into rows that fit the pane
-/// width ([`LEGEND_PAD_X`] per side, the mock's `_legend_layout`): entries
-/// past [`LEGEND_MAX_ROWS`] rows — or a single entry wider than the pane —
-/// drop honestly, so the legend can never overflow the pane (FU3
-/// containment: never past the modal border).
-pub fn legend_layout(ui: &egui::Ui, pane_w: f32, data: &viz::VizData) -> Vec<LegendRow> {
-    let font = theme::exo(theme::MICRO_SIZE);
-    let avail = (pane_w - 2.0 * LEGEND_PAD_X).max(0.0);
-    let mut rows: Vec<LegendRow> = vec![LegendRow::default()];
-    for c in &data.kids {
-        let text = format!("{} {}", c.name.to_uppercase(), gb1(c.bytes));
-        let w = SWATCH + 6.0 + processes::measure(ui.ctx(), font.clone(), &text);
-        if w > avail {
-            continue; // wider than the whole pane: drop honestly
-        }
-        let last = rows.last().expect("seeded row");
-        let fits = last.items.is_empty() || last.total + LEGEND_GAP + w <= avail;
-        if !fits {
-            if rows.len() == LEGEND_MAX_ROWS {
-                break; // row cap: the remaining entries drop honestly
-            }
-            rows.push(LegendRow::default());
-        }
-        let row = rows.last_mut().expect("pushed row");
-        row.total = if row.items.is_empty() {
-            w
-        } else {
-            row.total + LEGEND_GAP + w
-        };
-        row.items.push(LegendItem {
-            fill: super::palette::ring_fill(c.rank, 0),
-            text,
-            width: w,
-        });
-    }
-    rows.retain(|r| !r.items.is_empty());
-    rows
-}
-
-/// The bottom legend: wrapped rows centered inside the pane, bottom-
-/// anchored above the body floor (the mock's `_legend_emit` grammar).
-fn paint_legend_rows(ui: &mut egui::Ui, rect: Rect, rows: &[LegendRow]) {
-    let font = theme::exo(theme::MICRO_SIZE);
-    let top = rect.max.y - LEGEND_BOT_PAD - rows.len() as f32 * LEGEND_ROW_H;
-    for (r, row) in rows.iter().enumerate() {
-        let mut x = rect.center().x - row.total / 2.0;
-        let cy = top + r as f32 * LEGEND_ROW_H + LEGEND_ROW_H / 2.0;
-        for item in &row.items {
-            let sw = Rect::from_min_size(Pos2::new(x, cy - SWATCH / 2.0), Vec2::splat(SWATCH));
-            ui.painter().rect_filled(sw, theme::RADIUS_SHARP, item.fill);
-            label_node(ui.ctx(), &item.text);
-            ui.painter().text(
-                Pos2::new(x + SWATCH + 6.0, cy),
-                Align2::LEFT_CENTER,
-                &item.text,
-                font.clone(),
-                theme::INK_SUB,
-            );
-            x += item.width + LEGEND_GAP;
-        }
-    }
 }

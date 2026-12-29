@@ -26,6 +26,11 @@
   <url type="homepage">https://github.com/joshuatowner/over-the-top</url>
   <launchable type="desktop-id">over-the-top.desktop</launchable>
   <releases>
+    <release version="0.13.5" date="2026-12-29">
+      <description>
+        <p>File Usage Option A redesign (muted 5-level sunburst, depth-2 nested treemap, partition usage bar, clean scrollable ledger, depth in Settings), untextured WHITE_UV land-dot fix, modal scroll bleed fix, 2D map &amp; 3D globe zoom/pan, complete-linkage bundled trunks &amp; Algo 3 hover sub-lines (pop-out &amp; embedded), and SysInfo Var 1 clean hairline badge.</p>
+      </description>
+    </release>
     <release version="0.13.4" date="2026-12-28">
       <description>
         <p>Universal modal expand/restore button, embedded mini-map coarse dot matrix (Opt 1), UDisks2 NVMe Block.Drive fallback SMART fix, title bar hostname click-to-SysInfo &amp; panel-aligned padding, SysInfo Badge 5, and streamlined CI/auto-publish releases.</p>

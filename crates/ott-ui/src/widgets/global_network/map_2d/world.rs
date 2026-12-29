@@ -16,100 +16,10 @@ use crate::{
 };
 
 use super::{
-    arc_plan, bezier_points, bow_controls_fit, contained, est_tally,
+    arc_plan, bezier_points, bow_controls_fit, contained, halo,
     hover::{hit_test_drawn, place_label, tooltip_lines},
-    land_mesh, view, ArcPlan, Projection, HOME_LAT, HOME_LON, HOME_PAD,
+    labels, land_mesh, view, ArcPlan, Projection, HOME_LAT, HOME_LON, HOME_PAD,
 };
-
-/// PA5 GN-1 cluster spread: the label anchor slots tried in order from the
-/// marker centre (right, left, above, below, then the two top diagonals).
-/// The first slot whose text box clears every placed box wins — dense
-/// clusters (GB/DE/FR/NL/IE) stop colliding without a merged badge.
-/// Deterministic: no random, no flicker. QW8a-H2: every slot clears the
-/// label's own marker box on both axes (the old centred `above` slot
-/// overlapped it by 0.5px and was dead), and the diagonals give a four-
-/// marker EU cluster distinct positions instead of a fused clump.
-fn label_slots() -> [(f32, f32, Align2); 6] {
-    [
-        (6.0, 1.0, Align2::LEFT_CENTER),
-        (-6.0, 1.0, Align2::RIGHT_CENTER),
-        (0.0, -11.0, Align2::CENTER_CENTER),
-        (0.0, 11.0, Align2::CENTER_CENTER),
-        (7.0, -9.0, Align2::LEFT_CENTER),
-        (-7.0, -9.0, Align2::RIGHT_CENTER),
-    ]
-}
-
-/// AB2: the wide clearance a placed cc label carries — the next label must
-/// clear it, so the quiet country codes stay well-spaced (the study's
-/// `LABEL_CLEARANCE`: ≥ 44px of clear space between placed label boxes; the
-/// dense plate-carrée clusters trim honestly instead of fusing into a clump).
-/// Marker / home footprints stay unexpanded — a label may graze a neighbour's
-/// ring, it just never hides another marker's centre or sits on the home
-/// readout.
-pub const LABEL_CLEAR: f32 = 44.0;
-/// AB2: the quiet-label budget — at most this many cc labels ever land on a
-/// lens ("one or two labels on the country if needed"; no count badges, no
-/// static city names — those ride the hover tooltip + the ledger). Tally
-/// priority fills the budget first; the rest skip honestly.
-pub const LABEL_BUDGET: usize = 2;
-
-/// Pure label slot geometry: the text box for `cc` of width `w` at slot
-/// `slot` anchored at `at` (the [`label_slots`] grammar, h=10).
-pub fn label_slot_box(at: Pos2, w: f32, slot: usize) -> Rect {
-    let &(dx, dy, align) = &label_slots()[slot];
-    let anchor = Pos2::new(at.x + dx, at.y + dy);
-    let h = 10.0;
-    let min = match align {
-        Align2::LEFT_CENTER => Pos2::new(anchor.x, anchor.y - h / 2.0),
-        Align2::RIGHT_CENTER => Pos2::new(anchor.x - w, anchor.y - h / 2.0),
-        _ => Pos2::new(anchor.x - w / 2.0, anchor.y - h / 2.0),
-    };
-    Rect::from_min_size(min, Vec2::new(w, h))
-}
-
-/// Pure QW8a-H2 declutter: the first slot whose box clears every box in
-/// `placed` (placed labels carry their [`LABEL_CLEAR`] moat) and stays
-/// inside `body` with the label grammar's 2px margin; `None` when the label
-/// skips honestly (ledger-only — the tally band still carries the cc).
-pub fn pick_label_slot(at: Pos2, w: f32, body: Rect, placed: &[Rect]) -> Option<usize> {
-    (0..label_slots().len()).find(|&slot| {
-        let box_r = label_slot_box(at, w, slot);
-        let inside = box_r.min.x >= body.min.x + 2.0
-            && box_r.max.x <= body.max.x - 2.0
-            && box_r.min.y >= body.min.y + 2.0
-            && box_r.max.y <= body.max.y - 2.0;
-        inside && !placed.iter().any(|p| p.intersects(box_r))
-    })
-}
-
-/// Paint one cc label at the first slot that clears every box in `placed`
-/// and stays inside `body` (the pure [`pick_label_slot`] seam); `true` when
-/// the label landed (the caller marks the cc labelled — a label that clears
-/// nothing stays ledger-only).
-#[allow(clippy::too_many_arguments)]
-pub fn place_cc_label(
-    ui: &mut egui::Ui,
-    body: Rect,
-    at: Pos2,
-    cc: &str,
-    ink: Color32,
-    placed: &mut Vec<Rect>,
-) -> bool {
-    let ctx = ui.ctx();
-    let painter = ui.painter();
-    let font = theme::exo(theme::MICRO_SIZE);
-    let w = processes::measure(ctx, font.clone(), cc);
-    let Some(slot) = pick_label_slot(at, w, body, placed) else {
-        return false;
-    };
-    let (dx, dy, align) = label_slots()[slot];
-    let box_r = label_slot_box(at, w, slot);
-    label_node(ctx, cc);
-    painter.text(Pos2::new(at.x + dx, at.y + dy), align, cc, font, ink);
-    placed.push(box_r.expand(LABEL_CLEAR));
-    true
-}
 
 /// The marker exclusion box: ring + fill footprint a cc label must clear.
 /// QW8a-H2: 11px (±5.5) — one px of hug resistance beyond the 9px ring
@@ -121,8 +31,9 @@ pub fn marker_box(at: Pos2) -> Rect {
 /// U3 Option A: the unselected active-arc ink — soft white `#B8B8B8`, a step
 /// below full white, so the arcs pop against the quiet `#454545` land dots
 /// instead of glaring white-on-white over dense land (the U3 study's arc
-/// tier; the embedded preview and the globe ride it too).
-const ARC_SOFT: Color32 = Color32::from_rgb(0xB8, 0xB8, 0xB8);
+/// tier; the embedded preview and the globe ride it too). AB3: the halo
+/// rings + sub-lines ride the same silver tier.
+pub(crate) const ARC_SOFT: Color32 = Color32::from_rgb(0xB8, 0xB8, 0xB8);
 
 /// The U3 Option A arc-contrast grammar (QW5d highlight, shared by the 2D
 /// map, the embedded preview and the 3D globe): the hovered/selected row
@@ -223,11 +134,25 @@ pub(super) fn paint_world(
     // lights every cluster member (isolated markers keep the single-target
     // grammar); the hub's trunk lights with its cluster.
     let hot_of = |i: usize| hover.is_some_and(|(h, _)| h == i || dense.same_cluster(h, i));
+    // AB3: the focus gate (multi-city hovers only — an isolated marker keeps
+    // the single-target grammar) + the idle weighted-halo entries (one
+    // √-weighted ring per *other* multi-city hub, the focused hub's ring
+    // yielding to its bloom), drawn under the trunks; under focus the
+    // resting rings step down to the focus floor with everything else.
+    let (focus, halo_entries) =
+        halo::focus_and_idle_halos(&dense, hover.map(|(h, _)| h), |i| plan[i].at);
+    halo::paint_idle_halos(&painter, &halo_entries, focus.is_some());
     for (i, arc) in plan.iter().enumerate() {
         if !drawn[i] {
             continue;
         }
-        let (ink, w) = arc_style(trunk_crisp[dense.cluster(i)], hot_of(i));
+        // AB3: under a cluster focus every non-hot trunk steps down to the
+        // quiet background ink, so the hovered hub pops without any color.
+        let (ink, w) = if focus.is_some() && !hot_of(i) {
+            (halo::FOCUS_DIM_INK, 1.0)
+        } else {
+            arc_style(trunk_crisp[dense.cluster(i)], hot_of(i))
+        };
         let (c0, c1) = bow_controls_fit(home, arc.at, proj.body);
         painter.add(egui::epaint::PathShape::line(
             bezier_points(home, c0, c1, arc.at),
@@ -236,8 +161,17 @@ pub(super) fn paint_world(
     }
     // Markers in plan order (the hover indices stay plan-locked), then the
     // cc labels in tally-priority order (QW8a-H2).
-    paint_marker_rings(&painter, &plan, &dense, &hot_of);
-    place_cc_labels(ui, proj.body, &plan, home, state, &hot_of, &dense);
+    paint_marker_rings(&painter, &plan, &dense, &hot_of, focus.is_some());
+    labels::place_cc_labels(
+        ui,
+        proj.body,
+        &plan,
+        home,
+        state,
+        &hot_of,
+        &dense,
+        focus.is_some(),
+    );
     paint_home_marker(&painter, ui.ctx(), home, state.host(), proj.body);
     // NM2: the quiet `N.N× · RESET` pill rides the lens chrome (the hit
     // region resolves geometrically on the body allocation — no overlapping
@@ -245,10 +179,78 @@ pub(super) fn paint_world(
     view::paint_zoom_pill(ui, proj.body, &proj.view);
     // QW5d: the tooltip rides last — the crisp readout on top of every lens
     // primitive, clamped inside the body (the shared sharp-tooltip grammar).
-    // W2: a marker inside a tight cluster fans the multi-city roster;
-    // isolated cities keep the single-city readout unchanged.
+    // W2 + AB3: a multi-city cluster hover instead blooms the weighted halo
+    // + the sub-line fan and parks the anchored roster clear of the hub;
+    // isolated cities keep the single-city pointer tooltip unchanged.
     if let Some((idx, p)) = hover {
-        viz::paint_tooltip(ui, proj.body, p, &hover_tooltip(&plan, &dense, idx));
+        if let Some(h) = focus {
+            paint_cluster_hover(
+                ui,
+                &painter,
+                proj.body,
+                home,
+                state.host(),
+                &plan,
+                &dense,
+                h,
+            );
+        } else {
+            viz::paint_tooltip(ui, proj.body, p, &hover_tooltip(&plan, &dense, idx));
+        }
+    }
+}
+
+/// AB3: the multi-city hover layer — the bloom (full √-weighted halo + faint
+/// focus halo) and the sub-line fan pointing at each member city's true
+/// screen bearing, then the anchored metro roster parked in the first slot
+/// that clears the hub, its sub-lines (all inside `reach`) and every marker
+/// (the marker footprints + the home readout seed the avoid set). A
+/// slot-less cluster skips the panel honestly — the bloom, the tally band
+/// and the ledger still carry the story.
+#[allow(clippy::too_many_arguments)]
+fn paint_cluster_hover(
+    ui: &mut egui::Ui,
+    painter: &egui::Painter,
+    body: Rect,
+    home: Pos2,
+    host: &str,
+    plan: &[ArcPlan],
+    dense: &clusters::DenseGroups,
+    hovered: usize,
+) {
+    let hub = dense.hub(hovered);
+    let hub_at = plan[hub].at;
+    let r_halo = halo::halo_radius(dense.cluster_total(hovered), true);
+    let fan = halo::sub_line_fan(
+        hub_at,
+        &dense
+            .cluster_roster(hovered)
+            .into_iter()
+            .flatten()
+            .filter(|&m| m != hub)
+            .map(|m| (m, plan[m].at, plan[m].count))
+            .collect::<Vec<_>>(),
+    );
+    halo::paint_hover_bloom(painter, hub_at, r_halo, &fan);
+    let lines = hover_tooltip(plan, dense, hovered);
+    let panel = halo::roster_panel_size(ui.ctx(), &lines);
+    // The hub's full hover footprint: the ring + the start gap + the longest
+    // sub-line + its tip dot — the roster panel parks clear of all of it.
+    let reach = r_halo
+        + halo::SUB_START_GAP
+        + fan.iter().map(|s| s.length).fold(0.0, f32::max)
+        + halo::SUB_TIP_R
+        + 2.0;
+    let mut avoid: Vec<Rect> = plan.iter().map(|a| marker_box(a.at)).collect();
+    avoid.push(Rect::from_center_size(home, Vec2::splat(24.0)));
+    let caption = format!("HOME · {host}");
+    let cap_w = processes::measure(ui.ctx(), theme::exo(theme::MICRO_SIZE), &caption);
+    avoid.push(Rect::from_min_size(
+        Pos2::new(home.x - 9.0 - cap_w, home.y + 21.0),
+        Vec2::new(cap_w, 10.0),
+    ));
+    if let Some(slot) = halo::roster_slot(hub_at, reach, panel, body, &avoid) {
+        halo::paint_roster_panel(ui, slot, panel, r_halo, hub_at, &lines);
     }
 }
 
@@ -277,19 +279,33 @@ fn hover_tooltip(plan: &[ArcPlan], dense: &clusters::DenseGroups, idx: usize) ->
 /// plan-locked) — the r2 marker grammar (1px sweep + 1.2px core) with the
 /// QW5d lock ring on the hovered entry. W2: the micro-pinpoints (a tight
 /// cluster's secondary cities) drop to a clean r1.5 filled dot — no
-/// competing outer ring — so overlapping metro cities stay legible.
+/// competing outer ring — so overlapping metro cities stay legible. AB3:
+/// `focus` steps every non-hot marker down to the quiet [`halo::FOCUS_DIM_INK`]
+/// background tier while a multi-city cluster owns the pointer (dim-not-hide
+/// preserved — the hovered cluster keeps its full grammar).
 fn paint_marker_rings(
     painter: &egui::Painter,
     plan: &[ArcPlan],
     dense: &clusters::DenseGroups,
     hot_of: &dyn Fn(usize) -> bool,
+    focus: bool,
 ) {
     for (i, arc) in plan.iter().enumerate() {
         let hot = hot_of(i);
+        let dim = focus && !hot;
         if dense.role(i) == clusters::MarkerRole::Micro {
-            painter.circle_filled(arc.at, clusters::MICRO_R, micro_ink(arc.crisp, hot));
+            let ink = if dim {
+                halo::FOCUS_DIM_INK
+            } else {
+                micro_ink(arc.crisp, hot)
+            };
+            painter.circle_filled(arc.at, clusters::MICRO_R, ink);
         } else {
-            let (ink, _) = arc_style(arc.crisp, hot);
+            let (ink, _) = if dim {
+                (halo::FOCUS_DIM_INK, 1.0)
+            } else {
+                arc_style(arc.crisp, hot)
+            };
             painter.circle_stroke(arc.at, 3.0, Stroke::new(if hot { 1.6 } else { 1.0 }, ink));
             painter.circle_filled(arc.at, 1.2, ink);
         }
@@ -297,74 +313,6 @@ fn paint_marker_rings(
             // The lock ring: one step outside the marker grammar (the r2
             // sheet's hover vocabulary — a brighter ring, never a fill).
             painter.circle_stroke(arc.at, 5.5, Stroke::new(1.0, theme::PRIMARY));
-        }
-    }
-}
-
-/// The label pass: the home caption and the marker boxes seed the placement
-/// set, and each label takes the first slot that clears it (the PA5 GN-1
-/// cluster spread). The static map text is the bare 2-letter country code —
-/// ultra-minimal under AB2: **no count badges, no static city names**, at
-/// most [`LABEL_BUDGET`] quiet codes (the city name rides only the hover
-/// tooltip + the ledger's CITY column), each keeping the wide [`LABEL_CLEAR`]
-/// clearance from every other placed label. QW8a-H2: the placement order
-/// follows the tally count descending (stable first-appearance tiebreak) —
-/// the busiest countries claim the budget first and the rest skip honestly
-/// (a label that clears nothing stays ledger-only; the tally band still
-/// carries every cc), never a fused clump.
-#[allow(clippy::too_many_arguments)]
-fn place_cc_labels(
-    ui: &mut egui::Ui,
-    body: Rect,
-    plan: &[ArcPlan],
-    home: Pos2,
-    state: &GlobalNetworkState,
-    hot_of: &dyn Fn(usize) -> bool,
-    dense: &clusters::DenseGroups,
-) {
-    let home_caption = format!("HOME · {}", state.host());
-    let cap_w = processes::measure(ui.ctx(), theme::exo(theme::MICRO_SIZE), &home_caption);
-    let mut placed: Vec<Rect> = plan
-        .iter()
-        .map(|a| marker_box(a.at))
-        .chain(std::iter::once(Rect::from_center_size(
-            home,
-            Vec2::splat(24.0),
-        )))
-        .chain(std::iter::once(Rect::from_min_size(
-            Pos2::new(home.x - 9.0 - cap_w, home.y + 21.0),
-            Vec2::new(cap_w, 10.0),
-        )))
-        .collect();
-    let tally = est_tally(state);
-    let rank = |cc: &str| {
-        tally
-            .iter()
-            .position(|(c, _)| c == cc)
-            .unwrap_or(usize::MAX)
-    };
-    let mut order: Vec<usize> = (0..plan.len()).collect();
-    order.sort_by_key(|&i| rank(plan[i].cc.as_str()));
-    let mut labelled: Vec<&str> = Vec::new();
-    for &i in &order {
-        // AB2: the quiet-label budget — once [`LABEL_BUDGET`] codes land the
-        // pass stops (the rest skip honestly; the tally band carries them).
-        if labelled.len() >= LABEL_BUDGET {
-            break;
-        }
-        let arc = &plan[i];
-        // W2: the micro-pinpoints skip the label pass — the primaries label
-        // (the study's honest skip: a cc whose every city is a micro-pinpoint
-        // stays ledger-only, the tally band still carries its count).
-        if dense.role(i) == clusters::MarkerRole::Micro {
-            continue;
-        }
-        if labelled.contains(&arc.cc.as_str()) {
-            continue;
-        }
-        let (ink, _) = arc_style(arc.crisp, hot_of(i));
-        if place_cc_label(ui, body, arc.at, &arc.cc, ink, &mut placed) {
-            labelled.push(&arc.cc);
         }
     }
 }

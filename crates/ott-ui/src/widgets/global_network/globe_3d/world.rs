@@ -13,7 +13,7 @@ use crate::{
         file_usage::viz,
         global_network::{
             clusters, label_node,
-            map_2d::{self, arc_style},
+            map_2d::{self, arc_style, halo},
             GlobalNetworkState,
         },
         processes,
@@ -96,21 +96,31 @@ pub(super) fn paint_globe(
         .and_then(|p| hover::hit_test_drawn(p, ortho, plan, home_geo, &drawn))
         .map(hover::Hit::index);
     let hot_of = |i: usize| hot.is_some_and(|h| h == i || dense.same_cluster(h, i));
+    // AB3: the focus gate (multi-city hovers only — an isolated marker keeps
+    // the single-target grammar) + the idle weighted-halo entries, riding
+    // the 2D map's grammar (one source, `map_2d::halo`).
+    let (focus, halo_entries) = halo::focus_and_idle_halos(&dense, hot, |i| plan.near[i].at);
+    halo::paint_idle_halos(&painter, &halo_entries, focus.is_some());
     // G2 fix 2: a far-side destination's great circle still draws its visible
     // near-side stretch — the run wraps from the home up to the horizon limb,
     // so rotating the globe reveals arcs continuing around the back of the
     // sphere to the hidden cities. Only the near-side home anchors the wrap:
     // with the home behind the limb there is no visible start, so no stub
     // draws (fix 1 keeps the disc clean). Far stubs never join the clusters
-    // (their landings stay occluded), so they keep drawing per destination.
+    // (their landings stay occluded), so they keep drawing per destination —
+    // AB3: they step down to the focus floor with the other non-hot trunks.
     if home.is_some() {
-        paint_far_stubs(&painter, ortho, home_geo, plan);
+        paint_far_stubs(&painter, ortho, home_geo, plan, focus.is_some());
     }
     for (i, arc) in plan.near.iter().enumerate() {
         if !drawn[i] {
             continue;
         }
-        let (ink, w) = arc_style(trunk_crisp[dense.cluster(i)], hot_of(i));
+        let (ink, w) = if focus.is_some() && !hot_of(i) {
+            (halo::FOCUS_DIM_INK, 1.0)
+        } else {
+            arc_style(trunk_crisp[dense.cluster(i)], hot_of(i))
+        };
         for run in arcs::great_circle_runs(ortho, home_geo, arc.to) {
             painter.add(egui::epaint::PathShape::line(run, Stroke::new(w, ink)));
         }
@@ -122,16 +132,7 @@ pub(super) fn paint_globe(
     // name rides only the hover tooltip + the ledger's CITY column; painting
     // city names crowds the disc). G2: the home boxes seed the set only while
     // the home marker paints (near side).
-    let mut placed: Vec<Rect> = plan.near.iter().map(|a| map_2d::marker_box(a.at)).collect();
-    if let Some(home) = home {
-        let home_caption = format!("HOME · {host}");
-        let cap_w = processes::measure(ui.ctx(), theme::exo(theme::MICRO_SIZE), &home_caption);
-        placed.push(Rect::from_center_size(home, Vec2::splat(24.0)));
-        placed.push(Rect::from_min_size(
-            Pos2::new(home.x - cap_w / 2.0, home.y + 11.0),
-            Vec2::new(cap_w, 10.0),
-        ));
-    }
+    let mut placed = label_seed_boxes(ui.ctx(), plan, home, host);
     let mut labelled: Vec<&str> = Vec::new();
     paint_near_markers(
         ui,
@@ -140,6 +141,7 @@ pub(super) fn paint_globe(
         plan,
         &dense,
         &hot_of,
+        focus.is_some(),
         &mut placed,
         &mut labelled,
     );
@@ -150,11 +152,95 @@ pub(super) fn paint_globe(
     }
     // QW6c: the tooltip rides last — the crisp readout on top of every globe
     // primitive, clamped inside the body (the shared sharp-tooltip grammar).
-    // W2: a marker inside a tight cluster fans the multi-city roster;
-    // isolated cities keep the single-city readout unchanged.
+    // W2 + AB3: a multi-city cluster hover instead blooms the weighted halo
+    // + the sub-line fan and parks the anchored roster clear of the hub;
+    // isolated cities keep the single-city pointer tooltip unchanged.
     if let (Some(idx), Some(p)) = (hot, pointer) {
-        viz::paint_tooltip(ui, ortho.body, p, &hover_tooltip(plan, &dense, idx));
+        if let Some(h) = focus {
+            paint_cluster_hover(ui, &painter, ortho.body, home, host, plan, &dense, h);
+        } else {
+            viz::paint_tooltip(ui, ortho.body, p, &hover_tooltip(plan, &dense, idx));
+        }
     }
+}
+
+/// AB3: the multi-city hover layer on the globe (the 2D map's grammar, one
+/// source): the bloom (full √-weighted halo + faint focus halo) and the
+/// sub-line fan pointing at each member city's true screen bearing, then the
+/// anchored metro roster parked in the first slot that clears the hub, its
+/// sub-lines (all inside `reach`) and every near-side marker (the home
+/// readout joins the avoid set while the home marker paints). A slot-less
+/// cluster skips the panel honestly — the bloom, the tally band and the
+/// ledger still carry the story.
+#[allow(clippy::too_many_arguments)]
+fn paint_cluster_hover(
+    ui: &mut egui::Ui,
+    painter: &egui::Painter,
+    body: Rect,
+    home: Option<Pos2>,
+    host: &str,
+    plan: &GlobeArcPlan,
+    dense: &clusters::DenseGroups,
+    hovered: usize,
+) {
+    let hub = dense.hub(hovered);
+    let hub_at = plan.near[hub].at;
+    let r_halo = halo::halo_radius(dense.cluster_total(hovered), true);
+    let fan = halo::sub_line_fan(
+        hub_at,
+        &dense
+            .cluster_roster(hovered)
+            .into_iter()
+            .flatten()
+            .filter(|&m| m != hub)
+            .map(|m| (m, plan.near[m].at, plan.near[m].count))
+            .collect::<Vec<_>>(),
+    );
+    halo::paint_hover_bloom(painter, hub_at, r_halo, &fan);
+    let lines = hover_tooltip(plan, dense, hovered);
+    let panel = halo::roster_panel_size(ui.ctx(), &lines);
+    // The hub's full hover footprint: the ring + the start gap + the longest
+    // sub-line + its tip dot — the roster panel parks clear of all of it.
+    let reach = r_halo
+        + halo::SUB_START_GAP
+        + fan.iter().map(|s| s.length).fold(0.0, f32::max)
+        + halo::SUB_TIP_R
+        + 2.0;
+    let mut avoid: Vec<Rect> = plan.near.iter().map(|a| map_2d::marker_box(a.at)).collect();
+    if let Some(home) = home {
+        avoid.push(Rect::from_center_size(home, Vec2::splat(24.0)));
+        let caption = format!("HOME · {host}");
+        let cap_w = processes::measure(ui.ctx(), theme::exo(theme::MICRO_SIZE), &caption);
+        avoid.push(Rect::from_min_size(
+            Pos2::new(home.x - cap_w / 2.0, home.y + 11.0),
+            Vec2::new(cap_w, 10.0),
+        ));
+    }
+    if let Some(slot) = halo::roster_slot(hub_at, reach, panel, body, &avoid) {
+        halo::paint_roster_panel(ui, slot, panel, r_halo, hub_at, &lines);
+    }
+}
+
+/// The cc-label placement seed (PA5 GN-1 + G2): the near-side marker boxes,
+/// plus the home footprint + caption boxes only while the home marker paints
+/// (a far-side home seeds nothing — its marker draws nowhere).
+fn label_seed_boxes(
+    ctx: &egui::Context,
+    plan: &GlobeArcPlan,
+    home: Option<Pos2>,
+    host: &str,
+) -> Vec<Rect> {
+    let mut placed: Vec<Rect> = plan.near.iter().map(|a| map_2d::marker_box(a.at)).collect();
+    if let Some(home) = home {
+        let home_caption = format!("HOME · {host}");
+        let cap_w = processes::measure(ctx, theme::exo(theme::MICRO_SIZE), &home_caption);
+        placed.push(Rect::from_center_size(home, Vec2::splat(24.0)));
+        placed.push(Rect::from_min_size(
+            Pos2::new(home.x - cap_w / 2.0, home.y + 11.0),
+            Vec2::new(cap_w, 10.0),
+        ));
+    }
+    placed
 }
 
 /// QW6c + W2: the hover tooltip readout for one near-side entry — a tight
@@ -184,7 +270,9 @@ fn hover_tooltip(plan: &GlobeArcPlan, dense: &clusters::DenseGroups, idx: usize)
 /// ring), with the QW6c lock ring on the hovered entry. The cc-label pass
 /// runs for the primaries only (the micro-pinpoints skip it — the study's
 /// honest skip); `placed` / `labelled` carry the cluster-spread placement
-/// set the home caption seeds.
+/// set the home caption seeds. AB3: `focus` steps every non-hot marker down
+/// to the quiet [`halo::FOCUS_DIM_INK`] background tier while a multi-city
+/// cluster owns the pointer (dim-not-hide preserved).
 #[allow(clippy::too_many_arguments)]
 fn paint_near_markers<'a>(
     ui: &mut egui::Ui,
@@ -193,21 +281,28 @@ fn paint_near_markers<'a>(
     plan: &'a GlobeArcPlan,
     dense: &clusters::DenseGroups,
     hot_of: &dyn Fn(usize) -> bool,
+    focus: bool,
     placed: &mut Vec<Rect>,
     labelled: &mut Vec<&'a str>,
 ) {
     for (i, arc) in plan.near.iter().enumerate() {
         let is_hot = hot_of(i);
+        let dim = focus && !is_hot;
         if dense.role(i) == clusters::MarkerRole::Micro {
             // W2: the secondary cities' clean micro-pinpoint — a filled
             // dot, no competing outer ring (the study's r1.5 pinpoint).
-            painter.circle_filled(
-                arc.at,
-                clusters::MICRO_R,
-                map_2d::micro_ink(arc.crisp, is_hot),
-            );
+            let ink = if dim {
+                halo::FOCUS_DIM_INK
+            } else {
+                map_2d::micro_ink(arc.crisp, is_hot)
+            };
+            painter.circle_filled(arc.at, clusters::MICRO_R, ink);
         } else {
-            let (ink, _) = arc_style(arc.crisp, is_hot);
+            let (ink, _) = if dim {
+                (halo::FOCUS_DIM_INK, 1.0)
+            } else {
+                arc_style(arc.crisp, is_hot)
+            };
             painter.circle_stroke(
                 arc.at,
                 3.0,
@@ -239,15 +334,21 @@ fn paint_near_markers<'a>(
 /// continuing around the back of the sphere to the hidden cities. The landing
 /// itself stays occluded (no marker, no label — the `FAR SIDE` tally + the
 /// ledger carry it), and the stub never joins the hover plan, so no hit can
-/// mis-index it.
+/// mis-index it. AB3: `focus` steps the stubs down to the quiet background
+/// ink with the other non-hot trunks.
 fn paint_far_stubs(
     painter: &egui::Painter,
     ortho: &Ortho,
     home_geo: (f32, f32),
     plan: &GlobeArcPlan,
+    focus: bool,
 ) {
     for fa in &plan.far_arcs {
-        let (ink, w) = arc_style(fa.crisp, false);
+        let (ink, w) = if focus {
+            (halo::FOCUS_DIM_INK, 1.0)
+        } else {
+            arc_style(fa.crisp, false)
+        };
         for run in arcs::great_circle_runs(ortho, home_geo, fa.to) {
             painter.add(egui::epaint::PathShape::line(run, Stroke::new(w, ink)));
         }

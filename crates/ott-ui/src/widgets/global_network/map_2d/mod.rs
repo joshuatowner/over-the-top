@@ -31,8 +31,14 @@
 //! - **Bundled trunks + quiet labels (AB2):** a tight cluster draws ONE
 //!   trunk arc from HOME to its hub (the busiest member) instead of N
 //!   overlapping parallel arcs, and the static text is at most
-//!   [`world::LABEL_BUDGET`] well-spaced quiet country codes (≥
-//!   [`world::LABEL_CLEAR`] clearance) — no count badges, no city names.
+//!   [`labels::LABEL_BUDGET`] well-spaced quiet country codes (≥
+//!   [`labels::LABEL_CLEAR`] clearance) — no count badges, no city names.
+//! - **Weighted halo + hover focus (AB3):** every multi-city hub carries a
+//!   subtle √-weighted halo ring ([`halo::halo_radius`]); hovering a cluster
+//!   blooms the full weighted halo, fans silver sub-lines toward each member
+//!   city at relaxed true bearings, dims everything else to the quiet
+//!   [`halo::FOCUS_DIM_INK`] floor and parks the anchored metro roster clear
+//!   of the hub — all in the existing monochrome inks, no color.
 //! - **Sharp grammar (P0.1):** 0px corners, 1px frames, monochrome inks;
 //!   `#c40606` never fires (no critical net state in this feature).
 //!
@@ -44,6 +50,12 @@
 
 mod arcs;
 pub(crate) mod bands;
+/// AB3 (Algo 3): the weighted-halo hover grammar — √-weighted idle halo
+/// rings, the focus-dim floor ink, the sub-line fan at relaxed true
+/// bearings and the anchored roster placement. Every seam is pure except
+/// the three thin painters (the `hover` precedent); the globe lens rides
+/// the same source.
+pub mod halo;
 /// NM2: the interactive view — cursor-centered zoom / bounds-clamped pan /
 /// reset + the quiet `N.N× · RESET` pill. Every seam is pure; the single
 /// egui surface is [`view::apply_interactions`].
@@ -59,16 +71,21 @@ pub mod mask;
 /// The world painter split (the line-budget precedent): everything inside
 /// the lens body — graticule / continents / arcs / markers / the hover layer.
 mod world;
-pub use world::{
-    arc_style, label_slot_box, marker_box, micro_ink, pick_label_slot, place_cc_label,
-    LABEL_BUDGET, LABEL_CLEAR,
-};
+pub use world::{arc_style, marker_box, micro_ink};
+/// The quiet-label pass split (the line-budget precedent): the label slots,
+/// the clearance declutter + the tally-priority cc budget.
+mod labels;
+pub use labels::{label_slot_box, pick_label_slot, place_cc_label, LABEL_BUDGET, LABEL_CLEAR};
 
 pub use arcs::{
     bezier_points, bow_controls, bow_controls_fit, contained, ARC_PAD, BEZIER_STEPS, BOW_FRAC,
     BOW_MAX, BOW_MIN, HOME_PAD, MARKER_PAD,
 };
 
+/// AB3: the weighted-halo sizing, sub-line bearing relaxation, idle-halo
+/// collision guard and anchored roster placement pins.
+#[cfg(test)]
+mod halo_tests;
 #[cfg(test)]
 mod hover_tests;
 #[cfg(test)]

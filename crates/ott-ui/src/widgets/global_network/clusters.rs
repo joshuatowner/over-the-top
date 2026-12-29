@@ -59,6 +59,9 @@ pub struct DenseGroups {
     /// Hub marker index per cluster id — the bundled trunk's landing
     /// (the primary busiest member; an isolated cluster's own member).
     hubs: Vec<usize>,
+    /// The aggregated row count per cluster id (the sum over its members —
+    /// AB3's weighted-halo source: the ring radius rides `√total`).
+    totals: Vec<usize>,
 }
 
 impl DenseGroups {
@@ -100,6 +103,26 @@ impl DenseGroups {
     /// single-city treatment.
     pub fn same_cluster(&self, a: usize, b: usize) -> bool {
         self.cluster[a] == self.cluster[b] && self.sizes[self.cluster[a]] >= 2
+    }
+
+    /// The aggregated connection count of the cluster containing `idx` —
+    /// the sum over its members' row counts (AB3: the weighted-halo ring
+    /// radius rides `√cluster_total`, so a busier metro reads heavier at
+    /// rest and blooms further under the pointer).
+    pub fn cluster_total(&self, idx: usize) -> usize {
+        self.totals[self.cluster[idx]]
+    }
+
+    /// The marker count of the cluster containing `idx` (≥ 2 = a tight
+    /// multi-city group — the AB3 halo / bloom grammar's gate).
+    pub fn cluster_size(&self, idx: usize) -> usize {
+        self.sizes[self.cluster[idx]]
+    }
+
+    /// The hub marker of cluster id `id` — the bundled trunk's landing (the
+    /// primary busiest member; the AB3 halo / bloom / sub-line anchor).
+    pub fn cluster_hub(&self, id: usize) -> usize {
+        self.hubs[id]
     }
 
     /// The members of the cluster containing `idx`, count-desc (ties →
@@ -166,11 +189,18 @@ pub fn group_dense(markers: &[(Pos2, usize)], r: f32) -> DenseGroups {
         }
     }
     let sizes: Vec<usize> = clusters.iter().map(Vec::len).collect();
+    let counts: Vec<usize> = markers.iter().map(|&(_, c)| c).collect();
+    // AB3: the aggregated connection count per cluster — the weighted-halo
+    // source (the ring radius rides `√total`, the busiest metro reads
+    // heavier at rest).
+    let totals: Vec<usize> = clusters
+        .iter()
+        .map(|c| c.iter().map(|&i| counts[i]).sum())
+        .collect();
     // Roles + hubs: per cluster the first max-count marker is the primary
     // (deterministic tie-break) — it keeps [`MarkerRole::Ring`] and becomes
     // the bundled trunk's hub; a cluster of ≥ 2 drops the neighbours to
     // micro-pinpoints. Isolated markers stay ringed, their own hub.
-    let counts: Vec<usize> = markers.iter().map(|&(_, c)| c).collect();
     let mut roles = vec![MarkerRole::Ring; n];
     let mut hubs = vec![usize::MAX; sizes.len()];
     for (id, &size) in sizes.iter().enumerate() {
@@ -195,6 +225,7 @@ pub fn group_dense(markers: &[(Pos2, usize)], r: f32) -> DenseGroups {
         roles,
         counts,
         hubs,
+        totals,
     }
 }
 

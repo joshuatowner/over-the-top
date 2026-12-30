@@ -14,7 +14,9 @@ use sysinfo::{
 };
 
 mod hwmon;
-/// SA4 line-budget split: the `/proc/meminfo` detail fill.
+mod macos;
+/// SA4 line-budget split: the memory detail fill (`/proc/meminfo` on Linux,
+/// the M1 `used`-mirror fallback off it).
 mod meminfo;
 /// GN6: the socket-table sampler (the `sample_socket_table` inherent impl).
 mod socket_table;
@@ -181,7 +183,9 @@ impl SysinfoProvider {
                 swap_total: system.total_swap(),
                 swap_used: system.used_swap(),
             };
-            // Unconditional: the non-Linux stub is a no-op, and the `&mut`
+            // Unconditional: Linux fills active/buffcache from
+            // `/proc/meminfo`; off Linux (M1) `active` mirrors the `used`
+            // reading instead of staying a permanent `0`. The `&mut`
             // reborrow keeps the binding's mutability honest on every OS
             // (no `unused_mut` allow needed — PK4).
             meminfo::fill_meminfo_detail(&mut mem);
@@ -253,6 +257,12 @@ impl SysinfoProvider {
         };
         system.refresh_cpu_frequency();
         let freqs: Vec<u64> = system.cpus().iter().map(|c| c.frequency()).collect();
+        // M5: sysinfo's Apple path freezes one static clock scalar per core — degrade.
+        #[cfg(target_os = "macos")]
+        if macos::is_static_clock(&freqs) {
+            self.last_speed = (None, None);
+            return self.last_speed;
+        }
         let positive: Vec<u64> = freqs.iter().copied().filter(|&f| f > 0).collect();
         let avg_freq_ghz = if positive.is_empty() {
             None
@@ -384,7 +394,8 @@ impl SysinfoProvider {
     /// T29: filtered + sorted partition list (v1 `partitionInfo` + the
     /// `diskRows.tsx` pipeline). sysinfo's Linux mount parsing already drops
     /// pseudo-mounts (`/sys`, `/proc`, `/run`, sunrpc), the v1 `rw` filter's
-    /// job; returns empty when the disk list cannot be read.
+    /// job; returns empty when the disk list cannot be read. On macOS the M4
+    /// stage collapses duplicate APFS container volumes first.
     pub fn sample_disks(&mut self) -> Vec<PartitionInfo> {
         let Some(disks) = self.disks.as_mut().ok() else {
             return Vec::new();
@@ -406,6 +417,7 @@ impl SysinfoProvider {
                 let (free, inodes) = (None, None);
                 RawPartition {
                     name: d.name().to_string_lossy().into_owned(),
+                    mount_point: d.mount_point().to_string_lossy().into_owned(),
                     fs_type: d.file_system().to_string_lossy().into_owned(),
                     capacity: d.total_space(),
                     available: d.available_space(),
@@ -414,6 +426,12 @@ impl SysinfoProvider {
                 }
             })
             .collect();
+        // M4: macOS mounts one APFS container as several browsable volumes
+        // (the `/` + `/System/Volumes/Data` pair, user-created siblings,
+        // system helpers) — collapse them to one bar per container before
+        // the v1 pipeline (pure helper; fixture-tested on every OS).
+        #[cfg(target_os = "macos")]
+        let raw = crate::disk::macos::dedup_apfs_mounts(raw);
         build_partitions(raw)
     }
 
@@ -478,3 +496,5 @@ mod tests;
 
 #[cfg(all(test, target_os = "linux"))]
 mod hwmon_tests;
+#[cfg(test)]
+mod macos_tests;

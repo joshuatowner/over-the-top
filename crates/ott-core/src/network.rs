@@ -4,10 +4,23 @@
 //! (`src/ts/backend/network.ts`); here rates are computed from cumulative
 //! interface counters so counter resets and non-advancing windows degrade
 //! gracefully instead of emitting spike garbage.
+//!
+//! Default-route resolution is per-OS: Linux reads `/proc/net/route`,
+//! macOS the BSD routing table via a `NET_RT_DUMP` sysctl (the pure
+//! parser lives in [`route`], fixture-tested on every OS); elsewhere — or
+//! when no default route exists — the first non-loopback, non-virtual
+//! interface name-sorted.
 
 use std::time::Instant;
 
 use sysinfo::Networks;
+
+/// M3: macOS default-route resolution — the pure `NET_RT_DUMP` parser
+/// (fixture-tested on every OS) + the target-gated `sysctl` glue.
+mod route;
+
+#[cfg(target_os = "macos")]
+use route::default_route_interface;
 
 /// One throughput sample on the resolved interface
 /// (v1 `NetworkTransferUpdate { up, down }`, `src/ts/data/network.ts`).
@@ -118,15 +131,16 @@ impl NetworkRateTracker {
 }
 
 /// Resolve the egress interface, mirroring v1's `networkInterfaceDefault()`:
-/// on Linux the interface carrying the default route (read straight from
-/// `/proc/net/route`, no shell); elsewhere — or when no default route exists
-/// — the first non-loopback interface, name-sorted for determinism.
+/// on Linux and macOS the interface carrying the default route (Linux reads
+/// `/proc/net/route`, macOS the BSD routing table via sysctl — no shell on
+/// either); elsewhere — or when no default route exists — the first
+/// non-loopback interface, name-sorted for determinism.
 pub fn resolve_default_interface(networks: &Networks) -> Option<String> {
     let names: Vec<String> = networks
         .keys()
         .map(|key| key.to_string_lossy().into_owned())
         .collect();
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     {
         if let Some(iface) = default_route_interface() {
             if names.contains(&iface) {
@@ -140,8 +154,12 @@ pub fn resolve_default_interface(networks: &Networks) -> Option<String> {
 /// Every interface name sysinfo sees on this host, sorted for determinism
 /// (S4: the Settings interface selector lists the detected interfaces
 /// alongside `"default"`; loopback included — the selector is explicit).
+/// M3: `Networks::new()` returns an *empty* map in sysinfo 0.40 until the
+/// list is refreshed — `new_with_refreshed_list()` is the constructor that
+/// populates it, so the Settings selector no longer shows only
+/// `"default"`.
 pub fn list_interface_names() -> Vec<String> {
-    let mut names: Vec<String> = match Networks::new() {
+    let mut names: Vec<String> = match Networks::new_with_refreshed_list() {
         Ok(networks) => networks
             .keys()
             .map(|key| key.to_string_lossy().into_owned())
@@ -154,15 +172,41 @@ pub fn list_interface_names() -> Vec<String> {
     names
 }
 
+/// macOS virtual/internal interface prefixes — Apple Wireless Direct Link
+/// (`awdl`), AirDrop peer (`ap`), proximity (`anpi`), low-latency WLAN
+/// (`llw`), 6to4 tunnels (`gif`/`stf`), bridges, `utun` tunnels and the
+/// USB-bus pseudo-interfaces (`XHC`). M3: they are deprioritized behind
+/// real `en*` / Ethernet / Wi-Fi interfaces when no default route is
+/// readable — the old alphabetical-first pick landed on dead `XHC0` /
+/// `anpi0` entries instead of the active `en0`.
+const VIRTUAL_IFACE_PREFIXES: [&str; 9] = [
+    "anpi", "ap", "awdl", "llw", "gif", "stf", "bridge", "utun", "xhc",
+];
+
 /// First non-loopback interface name, sorted for determinism (HashMap order
 /// is unstable). Loopback = names starting with `lo` (`lo`, `lo0`, Windows
-/// `Loopback Pseudo-Interface`).
+/// `Loopback Pseudo-Interface`). M3: virtual/internal names (the prefix
+/// list above) sort behind real ones; a host whose only candidates are
+/// virtual still yields one — an honest last resort, never silent.
 fn pick_fallback_interface(names: impl Iterator<Item = String>) -> Option<String> {
-    let mut candidates: Vec<String> = names
-        .filter(|name| !name.to_ascii_lowercase().starts_with("lo"))
-        .collect();
-    candidates.sort();
-    candidates.into_iter().next()
+    let mut real: Vec<String> = Vec::new();
+    let mut virtuals: Vec<String> = Vec::new();
+    for name in names {
+        let lower = name.to_ascii_lowercase();
+        if lower.starts_with("lo") {
+            continue;
+        }
+        if VIRTUAL_IFACE_PREFIXES.iter().any(|p| lower.starts_with(p)) {
+            virtuals.push(name);
+        } else {
+            real.push(name);
+        }
+    }
+    real.sort();
+    virtuals.sort();
+    real.into_iter()
+        .next()
+        .or_else(|| virtuals.into_iter().next())
 }
 
 /// Interface carrying the default route in a `/proc/net/route` table
@@ -351,6 +395,25 @@ mod tests {
         assert_eq!(parse_default_route("Iface\tDestination\n"), None);
     }
 
+    /// M3: the virtual/internal prefixes lose to real interfaces — the
+    /// old alphabetical-first pick on a Mac landed on `XHC0` / `anpi0`
+    /// dead entries instead of the active `en0`.
+    #[test]
+    fn fallback_deprioritizes_macos_virtual_interfaces() {
+        let names = ["anpi0", "ap1", "awdl0", "en0", "lo0", "utun0", "XHC0"]
+            .into_iter()
+            .map(String::from);
+        assert_eq!(pick_fallback_interface(names).as_deref(), Some("en0"));
+    }
+
+    /// M3: a host whose only candidates are virtual still yields one
+    /// (the honest last resort), alphabetically among them.
+    #[test]
+    fn fallback_falls_back_to_virtual_when_nothing_real() {
+        let names = ["utun3", "awdl0"].into_iter().map(String::from);
+        assert_eq!(pick_fallback_interface(names).as_deref(), Some("awdl0"));
+    }
+
     /// T26 smoke: the live resolver finds a real interface on this host.
     #[test]
     fn resolve_default_interface_finds_an_interface() {
@@ -372,3 +435,6 @@ mod tests {
         assert!(first.iter().all(|name| !name.is_empty()));
     }
 }
+
+#[cfg(test)]
+mod route_tests;

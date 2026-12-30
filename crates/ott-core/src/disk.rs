@@ -1,6 +1,11 @@
 //! Disk partition telemetry: the v1 `PartitionInfo` port plus the v1
 //! `diskRows.tsx` filter/sort pipeline over raw mounted-filesystem rows.
 
+/// M4: the macOS APFS duplicate-volume dedup + system-helper mount
+/// filter (pure, fixture-tested on every OS; called by
+/// `sysinfo_provider::sample_disks` under `#[cfg(target_os = "macos")]`).
+pub(crate) mod macos;
+
 /// SA4: filesystem inode counts from one `statvfs` (`f_files` total /
 /// `f_ffree` free) — the same syscall that feeds [`RawPartition::free`],
 /// so inode telemetry costs zero extra syscalls.
@@ -16,8 +21,15 @@ pub struct InodeCounts {
 /// (sysinfo `Disk` or the mock table) hands to [`build_partitions`].
 #[derive(Debug, Clone, PartialEq)]
 pub struct RawPartition {
-    /// Device path as the OS reports it (e.g. `/dev/sdb2`).
+    /// Device path as the OS reports it (e.g. `/dev/sdb2`; on macOS the
+    /// volume name, e.g. `Macintosh HD` — sysinfo 0.40.5 maps
+    /// `Disk::name()` from `kCFURLVolumeNameKey`).
     pub name: String,
+    /// Mount point as the OS reports it (e.g. `/`, `/System/Volumes/Data`,
+    /// `/mnt/data`; empty when the provider cannot read one). M4: the
+    /// macOS dedup stage keys the system-helper filter and the
+    /// user-facing survivor preference off it.
+    pub mount_point: String,
     /// Filesystem type (empty when the provider cannot read one).
     pub fs_type: String,
     /// Total capacity in bytes.
@@ -109,6 +121,10 @@ mod tests {
     fn raw(name: &str, fs_type: &str, capacity: u64, available: u64) -> RawPartition {
         RawPartition {
             name: name.to_owned(),
+            // The v1 filter/sort pipeline never reads the mount point —
+            // only the M4 macOS dedup stage does (its own fixtures fill
+            // it in).
+            mount_point: String::new(),
             fs_type: fs_type.to_owned(),
             capacity,
             available,
@@ -254,3 +270,8 @@ mod tests {
         assert!((full[0].inodes_pct.unwrap() - 100.0).abs() < 1e-4);
     }
 }
+
+/// M4: the macOS dedup/filter contract tests (sibling-module pattern,
+/// see `network/route_tests.rs`).
+#[cfg(test)]
+mod macos_tests;

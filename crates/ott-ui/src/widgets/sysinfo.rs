@@ -8,10 +8,11 @@
 //! scroll** ([`egui::ScrollArea`]): the top centered Var 1 hero card
 //! ([`hero`]) — a content-fit plaque (measured around its real content,
 //! clamped to ~500px and to narrow viewports): a `#2B2B2B` raised fill
-//! closed by an ultra-subtle `1px #363636` hairline perimeter (zero
-//! brackets/dividers), the ~90px OS crest over its wide-tracked hostname
-//! left, and bold right-aligned `KEY` / left-aligned white `VALUE` rows
-//! right — scrolling away naturally as the grouped spec grid
+//! closed by a uniform `1px #4D4D4D` inside border (M6: pixel-snapped rect,
+//! zero brackets/dividers), the ~90px OS crest over its wide-tracked
+//! Fastfetch-style `USER@HOSTNAME` line left, and bold right-aligned `KEY` /
+//! left-aligned white `VALUE` rows right — scrolling away naturally as the
+//! grouped spec grid
 //! ([`sections::grouped_sections`] + [`ledger::paint_grid`]) moves up
 //! beneath it. The grid is two columns on wide content (HARDWARE + OS &
 //! KERNEL left, GRAPHICS & DISPLAY + NETWORK & STORAGE right) and collapses
@@ -225,7 +226,9 @@ pub fn render_sysinfo(ui: &mut egui::Ui, rect: Rect, snap: &SystemInfoSnapshot) 
     let rhythm = LedgerRhythm::for_rect(rect);
     let sections = grouped_sections(&snap);
     let rows = hero_rows(&snap);
-    let hostname = identity_title(&snap);
+    // M6: the hero card's identity column measures + paints the full
+    // Fastfetch-style `USER@HOSTNAME` line (hostname-only fallback inside).
+    let identity = hero::hero_identity(&snap);
     // Footer hint + Tier C note pinned to the content-rect bottom: always
     // visible, both when the body fits and while it scrolls beneath.
     let ctx = ui.ctx();
@@ -269,7 +272,7 @@ pub fn render_sysinfo(ui: &mut egui::Ui, rect: Rect, snap: &SystemInfoSnapshot) 
             // Var 1: the card is sized around its measured content (crest
             // column + key column + value column + symmetric pads), clamped
             // to the plaque max and to the viewport.
-            let cols = hero::hero_columns(ui.ctx(), &rows, &hostname);
+            let cols = hero::hero_columns(ui.ctx(), &rows, &identity);
             let card_w = hero::hero_card_width(&cols, width);
             let layout = hero::hero_layout(card_w, &cols, rows.len());
             let columns = ledger::grid_columns(width);

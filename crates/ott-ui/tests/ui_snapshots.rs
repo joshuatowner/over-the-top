@@ -1633,12 +1633,13 @@ fn sysinfo_modal_open_close_and_export() {
     );
 
     // 1. `i` opens the modal with the full W3 grammar: the neofetch hero
-    // card + the four grouped sections carrying the SI1 Tier B rows.
+    // card + the four grouped sections carrying the SI1 Tier B rows. M6: the
+    // hero's identity line is the Fastfetch pair (`ott` @ `ott-demo`).
     key_tap(&mut harness, egui::Key::I);
     harness.step();
     let found = texts_of(&harness);
     for want in [
-        "OTT-DEMO",
+        "OTT@OTT-DEMO",
         "MEMORY",
         "HARDWARE",
         "OS & KERNEL",
@@ -1817,7 +1818,8 @@ fn sysinfo_modal_short_screen_caps_panel_and_scrolls_ledger() {
 
     // The capped geometry: 480 − 2·50 = 380 tall, centered (y 50..430);
     // content rect y 119..410, unified scroll viewport y 119..352 over the
-    // 654px hero+grid content (403px Var 1 card + 24 gap + 458 grid),
+    // 654px hero+grid content (172px-tall Var 1 card — M6: 429px wide with
+    // the `OTT@OTT-DEMO` identity line + 24 gap + 458 grid),
     // pinned footer/note band y 352..410.
     let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::Vec2::new(1200.0, 480.0));
     let snap = ott_core::MockTelemetryProvider::new().system_info();
@@ -1859,10 +1861,11 @@ fn sysinfo_modal_short_screen_caps_panel_and_scrolls_ledger() {
             .filter(|p| p.0.iter().all(|&c| c >= 200))
             .count()
     };
-    // 1. Before: the hero card's white value column (Var 1: values start at
-    //    the hard left edge x ≈ 606, card centered → x 398–802, card top
-    //    y 119, first two rows cy 150/172) sits at the top of the scroll
-    //    content. The band x 610–760 / y 140–184 catches both white rows.
+    // 1. Before: the hero card's white value column (Var 1: M6 — the wider
+    //    `OTT@OTT-DEMO` identity line pushes the values' hard left edge to
+    //    x ≈ 619, card centered → x 385–815, card top y 119, first two rows
+    //    cy 150/172) sits at the top of the scroll content. The band
+    //    x 610–760 / y 140–184 catches both white rows.
     assert!(
         bright_count(&before, 610, 140, 760, 184) > 20,
         "the hero card must start at the scroll-content top before scrolling"

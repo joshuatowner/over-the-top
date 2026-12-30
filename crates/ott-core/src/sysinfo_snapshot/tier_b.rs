@@ -169,6 +169,34 @@ fn nvidia_module_version(file: Option<&str>) -> Option<String> {
     None
 }
 
+/// USER name rung: `$USER` → `$LOGNAME` → `$USERNAME` (first non-blank
+/// wins); `None` when no variable carries a name (containers, bare daemons)
+/// — the honest `None` the SysInfo hero badge degrades its Fastfetch-style
+/// `USER@HOST` line from. Pure `std::env`, zero new crates (the same Tier B
+/// contract as DESKTOP); the display layer uppercases the raw value.
+pub(super) fn username() -> Option<String> {
+    username_from(
+        env::var("USER").ok().as_deref(),
+        env::var("LOGNAME").ok().as_deref(),
+        env::var("USERNAME").ok().as_deref(),
+    )
+}
+
+/// Pure resolver for [`username`]: the first non-blank of the three ladder
+/// values wins; all missing/blank degrades to `None` (never fabricated).
+fn username_from(
+    user: Option<&str>,
+    logname: Option<&str>,
+    username: Option<&str>,
+) -> Option<String> {
+    [user, logname, username]
+        .into_iter()
+        .flatten()
+        .map(str::trim)
+        .find(|s| !s.is_empty())
+        .map(str::to_string)
+}
+
 /// LOCAL IP row: the std UDP connect trick — bind an ephemeral socket,
 /// `connect` to a public anycast address and read `local_addr()`. A UDP
 /// `connect` sends **no packets** (it is a pure routing-table lookup), so
@@ -283,6 +311,38 @@ mod tests {
             gpu_driver_from("nvidia", Some("garbage")).as_deref(),
             Some("NVIDIA")
         );
+    }
+
+    /// M6: the user-name ladder takes the first non-blank rung — `$USER`
+    /// first, `$LOGNAME` then `$USERNAME` as fallbacks; blank/whitespace
+    /// rungs are skipped, and an all-missing/all-blank ladder degrades to
+    /// the honest `None` (the badge then shows the hostname alone).
+    #[test]
+    fn username_takes_the_first_non_blank_of_the_ladder() {
+        assert_eq!(
+            username_from(Some("joshua"), Some("jsmith"), None).as_deref(),
+            Some("joshua")
+        );
+        assert_eq!(
+            username_from(None, Some("jsmith"), None).as_deref(),
+            Some("jsmith")
+        );
+        assert_eq!(
+            username_from(None, None, Some("JSW7")).as_deref(),
+            Some("JSW7")
+        );
+        // Blank/whitespace rungs are skipped, not taken.
+        assert_eq!(
+            username_from(Some("  "), Some("joshua"), None).as_deref(),
+            Some("joshua")
+        );
+        assert_eq!(
+            username_from(Some(""), None, Some("joshua")).as_deref(),
+            Some("joshua")
+        );
+        // All missing/blank: the honest None (never a fabricated name).
+        assert_eq!(username_from(None, None, None), None);
+        assert_eq!(username_from(Some(" "), Some(""), None), None);
     }
 
     #[test]

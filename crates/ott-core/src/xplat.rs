@@ -283,7 +283,11 @@ pub(crate) fn io_conforms_to(entry: IOObject, class_name: &str) -> bool {
 /// RAII over one `IOPSCopyPowerSourcesInfo` snapshot: owns the +1 blob
 /// and +1 source list (both released on drop) and hands out each
 /// source's description dictionary, which is **owned by the blob and
-/// must never be released** (Apple docs).
+/// must never be released** (Apple docs; signatures + ownership
+/// re-verified 2026-12-30 against `IOPowerSources.h` — *"NOT release
+/// the returned CFDictionary - it will be released as part of the
+/// CFTypeRef returned by IOPSCopyPowerSourcesInfo()"*; the two `Copy`
+/// functions' +1 returns are what this guard releases).
 pub(crate) struct IopsSnapshot {
     blob: CFTypeRef,
     list: CFArrayRef,

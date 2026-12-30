@@ -151,7 +151,9 @@ pub struct CpuSnapshot {
     pub overall: f32,
     /// Per-core usage (0.0..=1.0 each), ordered by core ID.
     pub per_core: Vec<f32>,
-    /// Average CPU frequency in GHz, if available.
+    /// Average CPU frequency in GHz, if available. macOS degrades the pair
+    /// to `None` (M5: no unprivileged live CPU clock there — sysinfo's
+    /// Apple path freezes one static scalar; see `sysinfo_provider::macos`).
     pub avg_freq_ghz: Option<f32>,
     /// Maximum (rated) CPU frequency in GHz, if available. The speed arc
     /// renders `avg_freq_ghz / max_freq_ghz` as a fraction of its 270° sweep.
@@ -169,7 +171,9 @@ pub struct MemorySnapshot {
     pub used: u64,
     /// Available physical RAM in bytes (free + reclaimable).
     pub available: u64,
-    /// Active RAM in bytes (in-use, not counting buffers/cache).
+    /// Active RAM in bytes (in-use, not counting buffers/cache). Off Linux
+    /// (no `/proc/meminfo`) it mirrors [`used`](Self::used) — the honest
+    /// Activity Monitor / Task Manager semantics (M1).
     pub active: u64,
     /// Buffer/cache RAM in bytes.
     pub buffcache: u64,

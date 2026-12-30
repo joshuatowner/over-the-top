@@ -47,6 +47,12 @@ pub struct SystemInfoSnapshot {
     pub kernel_version: Option<String>,
     /// Hostname.
     pub hostname: Option<String>,
+    /// Logged-in user name (the `$USER` → `$LOGNAME` → `$USERNAME` ladder,
+    /// collected by the SI1 Tier B env collectors); `None` when no variable
+    /// carries a name — the honest degrade, never fabricated. Pairs with
+    /// [`Self::hostname`] into the SysInfo hero badge's Fastfetch-style
+    /// `USER@HOST` identity line.
+    pub username: Option<String>,
     /// Uptime in seconds — re-read on every
     /// [`SysinfoProvider::system_info`] call (with [`Self::local_ip`]).
     pub uptime_secs: Option<u64>,
@@ -108,6 +114,7 @@ impl SystemInfoSnapshot {
             os_version: None,
             kernel_version: None,
             hostname: None,
+            username: None,
             uptime_secs: None,
             desktop_session: None,
             boot_mode: None,
@@ -191,6 +198,9 @@ impl SysinfoProvider {
             os_version: nonempty(System::os_version().ok()),
             kernel_version: nonempty(System::kernel_version().ok()),
             hostname: nonempty(System::host_name().ok()),
+            // SI1 Tier B: the env-ladder user name (the hero badge's
+            // Fastfetch-style `USER@HOST` pair); static like the rest.
+            username: tier_b::username(),
             uptime_secs: None, // re-read fresh on every system_info() call
             // SI1 Tier B statics (content-spec §6): env/sysfs/DMI identity,
             // collected once with the rest of the statics.
@@ -308,6 +318,9 @@ mod tests {
         assert_eq!(snap.gpu_driver.as_deref(), Some("NVIDIA 550.54"));
         assert_eq!(snap.display_res.as_deref(), Some("2560 × 1440"));
         assert_eq!(snap.local_ip.as_deref(), Some("192.168.1.42"));
+        // M6: the mock carries the user-name rung of the Fastfetch pair —
+        // the badge renders `OTT@OTT-DEMO` from it + the mock hostname.
+        assert_eq!(snap.username.as_deref(), Some("ott"));
     }
 
     /// S2: `system_info` is static — reading it must not advance the mock
@@ -370,6 +383,7 @@ mod tests {
             snap.bios_version.as_ref(),
             snap.gpu_driver.as_ref(),
             snap.local_ip.as_ref(),
+            snap.username.as_ref(),
         ] {
             assert!(
                 field.is_none_or(|s| !s.is_empty()),

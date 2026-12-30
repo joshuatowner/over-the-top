@@ -304,13 +304,15 @@ impl MockTelemetryProvider {
     /// 4 GiB swap, an 8 GiB mock GPU, and the same two-disk inventory as
     /// [`mock_disk_partitions`]. SI1 adds the content-spec §7 Tier B
     /// identity rows (DESKTOP/BOOT/BOARD/BIOS/GPU DRIVER/DISPLAY/LOCAL IP)
-    /// matching the Alt 3 reference panel.
+    /// matching the Alt 3 reference panel; M6 adds the `ott` user name the
+    /// hero badge pairs into its Fastfetch-style `OTT@OTT-DEMO` line.
     pub fn system_info(&self) -> SystemInfoSnapshot {
         SystemInfoSnapshot {
             os_name: Some("Ott Linux".to_string()),
             os_version: Some("rolling (mock)".to_string()),
             kernel_version: Some("6.9.0-ott-mock".to_string()),
             hostname: Some("ott-demo".to_string()),
+            username: Some("ott".to_string()),
             uptime_secs: Some(MOCK_UPTIME_SECS),
             desktop_session: Some("GNOME · WAYLAND".to_string()),
             boot_mode: Some("UEFI".to_string()),
@@ -442,6 +444,7 @@ pub fn mock_disk_partitions() -> Vec<crate::PartitionInfo> {
     crate::disk::build_partitions(vec![
         crate::RawPartition {
             name: "/dev/nvme0n1p6".to_string(),
+            mount_point: "/".to_string(),
             fs_type: "ext4".to_string(),
             capacity: 800_581_903_974,
             available: 287_408_903_527,
@@ -454,6 +457,7 @@ pub fn mock_disk_partitions() -> Vec<crate::PartitionInfo> {
         },
         crate::RawPartition {
             name: "/dev/sdb2".to_string(),
+            mount_point: "/mnt/data".to_string(),
             fs_type: "fuseblk".to_string(),
             capacity: 2_000_000_000_000,
             available: 122_000_000_000,
@@ -466,6 +470,8 @@ pub fn mock_disk_partitions() -> Vec<crate::PartitionInfo> {
         },
         crate::RawPartition {
             name: "/dev/sr0".to_string(),
+            // Unmounted optical drive — no mount point to report.
+            mount_point: String::new(),
             fs_type: String::new(),
             capacity: 0,
             available: 0,

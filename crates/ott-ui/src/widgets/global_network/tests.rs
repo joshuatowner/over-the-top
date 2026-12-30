@@ -5,11 +5,12 @@
 
 use eframe::egui::{self, Rect};
 
-use ott_core::{GeoResolver, GeoStatus, MockSocketProvider, Proto, SocketProvider};
+use ott_core::{GeoResolver, GeoStatus, MockSocketProvider, SocketProvider};
 
 use crate::widgets::{
     global_network::{
-        chrome, resolve_geo_labels, state_token, GlobalNetworkState, LensMode, LOCAL, UNRESOLVED,
+        chrome, map_2d, resolve_geo_labels, state_token, GlobalNetworkState, LensMode, LOCAL,
+        UNRESOLVED,
     },
     testutil::{click_at, cursor_icon_at},
 };
@@ -36,9 +37,44 @@ fn mock_hero_counts_and_meta() {
     assert_eq!(state.coverage(), ott_core::OwnerCoverage::Partial);
     assert!(matches!(state.geo(), GeoStatus::Loaded { .. }));
     assert_eq!(state.ledger_meta(), "18 rows · 1 Hz");
-    let meta = state.header_meta();
-    assert!(meta.starts_with("ott-hud · user josh · socket-table layer ·"));
-    assert!(meta.ends_with("EST 12 · LISTEN 3 · UDP 2 · TIME_WAIT 1"));
+    // NC7: the header meta drops the `socket-table layer` run — the hero
+    // counts stay.
+    assert_eq!(
+        state.header_meta(),
+        "ott-hud · user josh · EST 12 · LISTEN 3 · UDP 2 · TIME_WAIT 1"
+    );
+}
+
+/// NC5: the dynamic-home seam — `home_geo` rides the design default while
+/// the locator is pending/unresolved and the resolved city once pushed;
+/// `set_home` keeps the globe view in sync (re-centering on the resolved
+/// home while KEEPING the user's rotation/zoom), and `None` restores the
+/// default on both seams — they never diverge.
+#[test]
+fn dynamic_home_seam_and_globe_sync() {
+    let mut state = mock();
+    let default_home = (map_2d::HOME_LAT, map_2d::HOME_LON);
+    assert_eq!(state.home_geo(), default_home, "pending → design default");
+    // The user rotates + zooms the globe; the home push must keep those.
+    state.globe_mut().yaw = 30.0;
+    state.globe_mut().pitch = 10.0;
+    state.globe_mut().apply_wheel(1.5);
+    // Exact-representable fixture: the center assertions stay bit-exact.
+    let resolved = (52.5, 10.0);
+    state.set_home(Some(resolved));
+    assert_eq!(
+        state.home_geo(),
+        resolved,
+        "resolved → the locator's answer"
+    );
+    assert_eq!(state.globe().home, resolved, "the globe rides the seam");
+    assert_eq!(state.globe().yaw, 30.0, "the rotation survives");
+    assert_eq!(state.globe().pitch, 10.0, "the tilt survives");
+    assert_eq!(state.globe().zoom, 1.5, "the zoom survives");
+    assert_eq!(state.globe().center(), (62.5, 40.0), "re-centered on home");
+    state.set_home(None);
+    assert_eq!(state.home_geo(), default_home, "None → design default");
+    assert_eq!(state.globe().home, default_home, "the globe rides back");
 }
 
 /// The CC column follows the geo contract: DB hits → cc, LOCAL short-circuit
@@ -131,35 +167,15 @@ fn process_filter_dims_not_hides() {
     assert_eq!(state.matched().len(), 18);
 }
 
-/// Facets compose with AND: UDP + LOCAL leaves exactly the dhclient row.
+/// The pill vocabulary + the state display tokens (data-driven, capped).
+/// NC7 retired the proto / state / cc option vocabularies with their
+/// filter band — the pills are the surface's only filter vocabulary now.
 #[test]
-fn facets_compose_with_and() {
-    let mut state = mock();
-    state.set_proto(Some(Proto::Udp));
-    state.set_cc(Some(LOCAL));
-    let matched = state.matched();
-    assert_eq!(matched.len(), 1);
-    assert_eq!(state.rows()[matched[0]].proc_group(), "dhclient");
-    state.set_state(Some("LISTEN"));
-    assert!(state.matched().is_empty());
-}
-
-/// The pill / state / proto / cc vocabularies (data-driven, capped).
-#[test]
-fn pill_and_option_vocabularies() {
+fn pill_vocabulary_and_state_tokens() {
     let state = mock();
     assert_eq!(
         state.pills(),
         vec!["ALL", "firefox", "node", "discord", "sshd", "avahi", "dhclient"]
-    );
-    assert_eq!(
-        state.state_options(),
-        vec!["ALL", "EST", "LISTEN", "UDP", "T-WAIT"]
-    );
-    assert_eq!(state.proto_options(), vec!["ALL", "TCP", "UDP"]);
-    assert_eq!(
-        state.cc_options(),
-        vec!["ALL", "US", "JP", "DE", "SG", "BR", "GB", "FR", LOCAL, UNRESOLVED]
     );
     assert_eq!(state_token(ott_core::SocketState::Established), "EST");
     assert_eq!(state_token(ott_core::SocketState::TimeWait), "T-WAIT");
@@ -242,44 +258,79 @@ fn pill_hover_points_hand() {
     assert_eq!(icon, egui::CursorIcon::PointingHand);
 }
 
-/// Segmented filter cells route onto the facets: PROTO `UDP`, STATE
-/// `T-WAIT` each land on their filter.
+/// NC7 declutter regression: the surface keeps the one quiet DB-IP credit
+/// in its footer and paints none of the retired chrome — the proto/state/cc
+/// filter captions, the `REMOTE COUNTRIES` tally, the map legend, the
+/// pinned `SCOPE` band and the `socket-table` surface note are all gone.
+/// The ledger's own STATE/CC column headers survive (the filters went, the
+/// columns did not).
 #[test]
-fn seg_cells_set_the_facets() {
-    let band = Rect::from_min_size(egui::pos2(20.0, 60.0), egui::vec2(1200.0, chrome::FILT_H));
-    let mut state = mock();
+fn decluttered_surface_keeps_only_the_credit_footer() {
     let ctx = layout_ctx();
-    let proto = chrome::seg_layouts(&ctx, band, &state)
-        .into_iter()
-        .find(|c| c.caption == "PROTO")
-        .expect("proto control");
-    let udp = proto
-        .labels
-        .iter()
-        .position(|l| l == "UDP")
-        .expect("udp cell");
-    click_at(band, proto.cells[udp].center(), |ui| {
-        chrome::paint_filter_band(ui, band, &mut state);
-    });
-    assert_eq!(state.filters().proto, Some(Proto::Udp));
-    let state_ctl = chrome::seg_layouts(&ctx, band, &state)
-        .into_iter()
-        .find(|c| c.caption == "STATE")
-        .expect("state control");
-    let tw = state_ctl
-        .labels
-        .iter()
-        .position(|l| l == "T-WAIT")
-        .expect("t-wait cell");
-    click_at(band, state_ctl.cells[tw].center(), |ui| {
-        chrome::paint_filter_band(ui, band, &mut state);
-    });
-    assert_eq!(state.filters().state.as_deref(), Some("T-WAIT"));
-    // The composed filter describes both facets in the caption tail.
-    assert_eq!(
-        state.filters().describe().as_deref(),
-        Some("filter: udp · t-wait")
+    let rect = Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(1280.0, 760.0));
+    let mut state = mock();
+    let geo = crate::widgets::geo_install::GeoDbView::default();
+    let mut output = ctx.run_ui(
+        eframe::egui::RawInput {
+            screen_rect: Some(rect),
+            ..Default::default()
+        },
+        |ui| {
+            let mut child = egui::Ui::new(
+                ui.ctx().clone(),
+                egui::Id::unique("declutter_probe"),
+                egui::UiBuilder::new().max_rect(rect),
+            );
+            super::render(&mut child, rect, &mut state, &geo);
+        },
     );
+    // Headless: no backend applies the font-atlas delta — drop it
+    // intentionally (the testutil contract) before `output` drops.
+    output.textures_delta.clear();
+    let texts: Vec<String> = output
+        .shapes
+        .iter()
+        .filter_map(|cs| match &cs.shape {
+            eframe::egui::epaint::Shape::Text(t) => Some(t.galley.text().to_owned()),
+            _ => None,
+        })
+        .collect();
+    // The footer keeps the one CC BY 4.0 credit (DB-IP Lite's requirement).
+    assert!(
+        texts.iter().any(|t| t == chrome::GEO_CREDIT),
+        "the footer credit must survive the declutter: {texts:?}"
+    );
+    // Every retired string is gone — captions, bands and notes alike.
+    for retired in [
+        "PROTO",
+        "REMOTE COUNTRIES",
+        "SCOPE",
+        "arc = ESTABLISHED flow",
+        "remote endpoint",
+    ] {
+        assert!(
+            !texts.iter().any(|t| t == retired),
+            "the retired {retired:?} chrome must stay gone: {texts:?}"
+        );
+    }
+    for retired in [
+        "socket-table",
+        "per-app country",
+        "GeoIP: offline DB-IP Lite",
+        "GeoIP: no DB loaded",
+    ] {
+        assert!(
+            !texts.iter().any(|t| t.contains(retired)),
+            "the retired {retired:?} run must stay gone: {texts:?}"
+        );
+    }
+    // The ledger's columns survive the filter removal (the filter band
+    // went; the table grammar did not).
+    assert!(
+        texts.iter().any(|t| t == "STATE"),
+        "the ledger STATE column"
+    );
+    assert!(texts.iter().any(|t| t == "CC"), "the ledger CC column");
 }
 
 /// QW4a: the header meta never crosses the right-anchored chip row — the
@@ -309,9 +360,11 @@ fn header_fit_meta_never_overlaps_chips() {
     let fit = super::tokens::header_fit(&ctx, wide, &state);
     assert_eq!(fit.meta.as_deref(), Some(state.header_meta().as_str()));
     // Mid width: the truncation path kicks in (ellipsis, strict prefix).
-    let mid = Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(800.0, 40.0));
+    // NC7 shortened the meta run (the `socket-table layer` segment is
+    // retired), so the truncation band moved down with it.
+    let mid = Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(500.0, 40.0));
     let fit = super::tokens::header_fit(&ctx, mid, &state);
-    let shown = fit.meta.expect("meta survives at 800");
+    let shown = fit.meta.expect("meta survives at 500");
     assert!(shown.ends_with('…'));
     assert!(shown.len() < state.header_meta().len());
     assert!(state.header_meta().starts_with(shown.trim_end_matches('…')));
@@ -325,7 +378,7 @@ fn header_fit_meta_never_overlaps_chips() {
 #[test]
 fn fit_meta_truncates_at_char_boundaries() {
     let ctx = layout_ctx();
-    let full = "abc déf ghï · socket-table layer";
+    let full = "abc déf ghï · user josh";
     assert_eq!(
         super::tokens::fit_meta(&ctx, full, 10_000.0).as_deref(),
         Some(full)

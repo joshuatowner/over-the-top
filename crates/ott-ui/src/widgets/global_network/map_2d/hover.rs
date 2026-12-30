@@ -5,10 +5,11 @@
 //! here is pure (no ui, no state) so the painters stay thin and the hit
 //! contract stays unit-testable.
 
-use eframe::egui::{Pos2, Rect};
+use eframe::egui::Pos2;
 use ott_core::SocketRow;
 
-use super::{bezier_points, bow_controls_fit, ArcPlan};
+use super::arcs::bow_controls_map;
+use super::{bezier_points, ArcPlan, Projection};
 
 /// Endpoint-dot hit radius (px): the 3.0 ring + 0.5 stroke + a pointer
 /// comfort margin — a graze on the ring still locks the target.
@@ -37,14 +38,16 @@ impl Hit {
     }
 }
 
-/// QW5d nearest-target selection: the pointer inside `body` locks the
-/// nearest endpoint dot within [`DOT_HIT_R`], else the nearest arc polyline
-/// within [`ARC_HIT_R`]. The dot is the sharper target — it wins even when
-/// an arc sweep passes through the same point. Ties keep the first plan
-/// entry (deterministic: no flicker under a steady pointer). `None` = the
-/// pointer is off the lens or over empty map.
-pub fn hit_test(pointer: Pos2, plan: &[ArcPlan], home: Pos2, body: Rect) -> Option<Hit> {
-    hit_test_inner(pointer, plan, home, body, None)
+/// QW5d nearest-target selection: the pointer inside the projection's body
+/// locks the nearest endpoint dot within [`DOT_HIT_R`], else the nearest arc
+/// polyline within [`ARC_HIT_R`]. The dot is the sharper target — it wins
+/// even when an arc sweep passes through the same point. Ties keep the first
+/// plan entry (deterministic: no flicker under a steady pointer). `None` =
+/// the pointer is off the lens or over empty map. NC1: the arc candidates
+/// ride the map-space bow the painter draws under the projection's view, so
+/// the hit region stays pixel-locked at every zoom.
+pub fn hit_test(pointer: Pos2, plan: &[ArcPlan], home: Pos2, proj: &Projection) -> Option<Hit> {
+    hit_test_inner(pointer, plan, home, proj, None)
 }
 
 /// AB2 bundled-trunk hit variant: `drawn[i]` (plan-aligned) gates the
@@ -57,26 +60,26 @@ pub fn hit_test_drawn(
     pointer: Pos2,
     plan: &[ArcPlan],
     home: Pos2,
-    body: Rect,
+    proj: &Projection,
     drawn: &[bool],
 ) -> Option<Hit> {
-    hit_test_inner(pointer, plan, home, body, Some(drawn))
+    hit_test_inner(pointer, plan, home, proj, Some(drawn))
 }
 
 fn hit_test_inner(
     pointer: Pos2,
     plan: &[ArcPlan],
     home: Pos2,
-    body: Rect,
+    proj: &Projection,
     drawn: Option<&[bool]>,
 ) -> Option<Hit> {
-    if !body.contains(pointer) {
+    if !proj.body.contains(pointer) {
         return None;
     }
     if let Some(i) = nearest_dot(pointer, plan) {
         return Some(Hit::Dot(i));
     }
-    nearest_arc(pointer, plan, home, body, drawn).map(Hit::Arc)
+    nearest_arc(pointer, plan, home, proj, drawn).map(Hit::Arc)
 }
 
 /// The nearest endpoint dot within [`DOT_HIT_R`], ties → first entry.
@@ -92,15 +95,16 @@ fn nearest_dot(pointer: Pos2, plan: &[ArcPlan]) -> Option<usize> {
 }
 
 /// The nearest arc polyline within [`ARC_HIT_R`], ties → first entry. The
-/// polyline is the painter's exact tessellation (same fitted bow), so the
-/// hit region rides the drawn sweep pixel-for-pixel. `drawn` (plan-aligned,
+/// polyline is the painter's exact tessellation (same map-space bow, NC1 —
+/// [`bow_controls_map`] under the projection's view), so the hit region
+/// rides the drawn sweep pixel-for-pixel at every zoom. `drawn` (plan-aligned,
 /// AB2) drops the undrawn entries — a tight cluster's bundled trunk leaves
 /// its member sweeps undrawn, so they leave the candidates too.
 fn nearest_arc(
     pointer: Pos2,
     plan: &[ArcPlan],
     home: Pos2,
-    body: Rect,
+    proj: &Projection,
     drawn: Option<&[bool]>,
 ) -> Option<usize> {
     let mut best: Option<(usize, f32)> = None;
@@ -108,7 +112,7 @@ fn nearest_arc(
         if drawn.is_some_and(|d| !d[i]) {
             continue;
         }
-        let (c0, c1) = bow_controls_fit(home, arc.at, body);
+        let (c0, c1) = bow_controls_map(home, arc.at, proj.body, &proj.view);
         let d = poly_dist(pointer, &bezier_points(home, c0, c1, arc.at));
         if d <= ARC_HIT_R && best.is_none_or(|(_, bd)| d < bd) {
             best = Some((i, d));

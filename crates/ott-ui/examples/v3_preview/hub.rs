@@ -20,14 +20,12 @@ use ott_core::net_diag::{
     DefaultRoute, DnsKind, DnsOutcome, DnsTiming, HopOutcome, RttReading, TraceHop, TraceReport,
 };
 use ott_core::net_wifi::{MockWifiProvider, WifiProvider as _};
-use ott_core::MockTelemetryProvider;
 use ott_ui::widgets::global_network::{
     diag::DiagData,
-    hub::{BandData, HubSpec, HubTab},
+    hub::{HubSpec, HubTab},
     wifi::WifiTabData,
     GlobalNetworkState,
 };
-use ott_ui::widgets::net_status::BadgeOutcome;
 
 use super::PreviewApp;
 
@@ -119,28 +117,6 @@ fn hop_reply(addr: &str, ms: f64) -> HopOutcome {
     }
 }
 
-/// The band's LINK cell rides the mock provider's network sampler (the
-/// preview's sampler lane — the same deterministic `eth0 · UP` story the
-/// production dashboard's mock shows); the PING cell hides (no probe
-/// result in a mock frame) and the LIS cell reads the shared socket state.
-fn band_fixture(state: &GlobalNetworkState) -> BandData {
-    let mut mock = MockTelemetryProvider::new();
-    let snap = mock.sample_network().expect("mock network sample");
-    let (_, listeners, _, _) = state.counts();
-    BandData {
-        interface: snap.interface.clone(),
-        oper_state: snap.oper_state.clone(),
-        up_bps: snap.up_bytes_per_sec,
-        down_bps: snap.down_bytes_per_sec,
-        ping_value: String::new(),
-        ping_outcome: BadgeOutcome::default(),
-        listeners,
-        ownership: state.coverage(),
-        resolved: state.rows().iter().filter(|r| r.row.pid.is_some()).count(),
-        total: state.rows().len(),
-    }
-}
-
 /// The screenshot-0 story: a busy host with 66 socket rows, so the ledger
 /// drop guard (QW4b) gets a full `+N MORE ROWS` note + pinned footnotes to
 /// prove the rows stop strictly above them. Synthetic rows clone the mock's
@@ -163,8 +139,8 @@ pub(super) fn sixty_six_rows(base: &GlobalNetworkState) -> GlobalNetworkState {
 }
 
 /// UN5 target: the hub on the GLOBAL tab — the shipped GN body through the
-/// UN4 shell (header + summary band + 3-tab bar; `WI-FI` auto-hidden on the
-/// host-truth `Absent` sweep) over the 66-row busy-host sheet.
+/// UN4 shell (header + 3-tab bar; `WI-FI` auto-hidden on the host-truth
+/// `Absent` sweep) over the 66-row busy-host sheet.
 pub(super) fn build_net_hub_global(cc: &mut eframe::CreationContext<'_>) -> PreviewApp {
     ott_ui::theme::install(cc);
     let mock = ott_ui::widgets::global_network::GlobalNetworkState::mock();
@@ -269,7 +245,8 @@ fn wifi_persona() -> WifiTabData {
 }
 
 /// UN5 target: the hub shell is painter-only and deterministic — one frame
-/// paints the fixture, ready for `render()`.
+/// paints the fixture, ready for `render()`. NC6: the LINK / PING / LIS
+/// summary band is retired — no band fixture rides the spec anymore.
 pub(super) fn run_net_hub(harness: &mut Harness<'_, PreviewApp>) {
     harness.step();
 }
@@ -313,10 +290,10 @@ pub(super) fn run_net_hub_ports_scrolled(harness: &mut Harness<'_, PreviewApp>) 
 
 /// The sheet through the real `detail_shell` chrome (full viewport = the
 /// r2 sheet's full-bleed 1280×760 geometry), the hub shell inside it: the
-/// `WI-FI` tab rides the host-truth `Absent` sweep (3-tab bar), the band
-/// the mock sampler, the PORTS lens the E15 §6 rows (empty iface join —
-/// the preview has no live networks), and the DIAG tab the host-truth
-/// fixture (the other tabs never read it).
+/// `WI-FI` tab rides the host-truth `Absent` sweep (3-tab bar), the PORTS
+/// lens the E15 §6 rows (empty iface join — the preview has no live
+/// networks), and the DIAG tab the host-truth fixture (the other tabs
+/// never read it).
 pub(super) fn paint_net_hub(ui: &mut egui::Ui, state: &mut GlobalNetworkState) {
     let spec = ott_ui::widgets::detail_shell::ShellSpec {
         mode: ott_core::DetailWindowMode::InlineFull,
@@ -325,7 +302,6 @@ pub(super) fn paint_net_hub(ui: &mut egui::Ui, state: &mut GlobalNetworkState) {
         panel_size: egui::Vec2::new(1280.0, 760.0),
         id: "global_net",
     };
-    let band = band_fixture(state);
     // WF2: the `WI-FI` tab rides the mock persona (the confirmed-radio
     // sweep the tab's auto-hide gate needs); every other tab keeps the
     // host-truth `Absent` 3-tab bar.
@@ -351,7 +327,6 @@ pub(super) fn paint_net_hub(ui: &mut egui::Ui, state: &mut GlobalNetworkState) {
     };
     let mut hub_spec = HubSpec {
         geo: &geo,
-        band: &band,
         radio: &radio,
         ports: &ports,
         diag: &mut diag,

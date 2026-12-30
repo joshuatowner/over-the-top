@@ -23,6 +23,11 @@
 //! - **LOCAL short-circuit (§3.3):** RFC1918/loopback/CGNAT/link-local/
 //!   broadcast resolve to [`GeoHit::local`] **without touching the DB** —
 //!   see [`is_local_ip`].
+//! - **Dynamic home location (NC4):** [`HomeLocator`] discovers the
+//!   host's *own* public IP once (3 s GET of the ipify echo endpoint,
+//!   cached in memory) and resolves it through the same local DB — the
+//!   GET carries no user/remote address, so the zero-network-lookup
+//!   guarantee above holds; every failure degrades to `None` silently.
 //! - **LRU cache (§3.2):** `raddr → GeoHit`, cap [`GEO_CACHE_CAP`] (4096),
 //!   because the same endpoints recur every poll. Misses are cached too —
 //!   the DB is static per process, so a re-lookup would answer identically.
@@ -36,6 +41,7 @@
 //! [`NetworkSnapshot`](crate::network::NetworkSnapshot) stays untouched.
 
 mod download;
+mod home_ip;
 mod local;
 mod mmdb;
 mod mock;
@@ -44,6 +50,7 @@ pub use download::{
     default_fetch, install_payload, DbFetch, DbPayload, DbSource, DownloadStatus, GeoIpDownloader,
     DB_FILE_NAME, DB_IP_ATTRIBUTION,
 };
+pub use home_ip::{public_ip_fetch, HomeIpState, HomeLocator, PublicIpFetch, PUBLIC_IP_URL};
 pub use local::is_local_ip;
 pub use mmdb::{discover_mmdb, geoip_data_dir, MmdbGeoDb};
 
@@ -353,6 +360,8 @@ impl ResolveCache {
 
 #[cfg(test)]
 mod download_tests;
+#[cfg(test)]
+mod home_ip_tests;
 #[cfg(test)]
 mod mmdb_tests;
 #[cfg(test)]

@@ -80,10 +80,14 @@ pub(super) fn apply_interactions(
     ui.ctx().data_mut(|d| {
         d.remove::<Pos2>(id);
     });
-    // NM3: the double-click resets the whole view to the design home — the
-    // NM2 double-click grammar, one reset contract across both lenses.
+    // NM3: the double-click resets the whole view to the home — the NM2
+    // double-click grammar, one reset contract across both lenses. NC5: the
+    // reset KEEPS the (possibly resolved) home, re-centering the rotation on
+    // it instead of reverting to the design default.
     if resp.double_clicked() {
+        let home = state.globe().home;
         *state.globe_mut() = GlobeView::default();
+        state.globe_mut().home = home;
     }
     resp.hover_pos()
 }

@@ -1,6 +1,6 @@
 //! P0.1 unit tests: the segmented toggle's click hit-testing + pointing-hand
 //! cursor, the annunciator chip geometry, the header-band slot resolver, and
-//! the FUP4 expand-icon grammar.
+//! the NC10 shared ✕/⛶ button grammar (FUP4 expand-icon + ✕ close parity).
 
 use super::super::{CLOSE, CLOSE_GAP, HEADER_H, PAD, TEXT_H};
 use super::*;
@@ -216,7 +216,7 @@ fn critical_chip_led_and_frame_are_red() {
 
 /// The header band partitions into title → meta → actions left-to-right, all
 /// inside the panel's PAD insets, at the shared 48px band height, the ✕-row
-/// centerline, and clearing the reserved ESC/✕ cluster.
+/// centerline, and clearing the reserved expand/✕ cluster.
 #[test]
 fn header_slots_partition_the_band() {
     let panel = rect_at(Pos2::new(290.0, 140.0), Vec2::new(860.0, 620.0));
@@ -233,28 +233,85 @@ fn header_slots_partition_the_band() {
     assert!(slots.meta.max.x <= slots.actions.min.x);
     assert!(slots.actions.width() >= 236.0 - 1.0);
     // The centerline matches the shell's ✕/title row, and the actions slot
-    // clears the reserved ESC zone + ✕ cluster.
+    // clears the reserved expand + ✕ cluster.
     assert_eq!(slots.cy, panel.min.y + PAD + TEXT_H / 2.0);
     assert!(slots.actions.max.x <= panel.max.x - PAD - CLOSE - CLOSE_GAP);
 }
 
-/// FUP4: the expand glyph matches the ✕ close grammar — 8 bracket segments
-/// (4 corners × 2 arms) at the ✕'s 1.5px stroke weight, spanning ~13px about
-/// the rect centre; idle ink `INK_SUB` lifting to `PRIMARY` on hover.
-/// Collapsed brackets hug the square boundary (outward corners); expanded
-/// elbows pull inward toward the centre while the arms still reach corners.
+/// FUP4/NC10: the expand glyph matches the ✕ close grammar — 8 bracket
+/// segments (4 corners × 2 arms) at the shared 1.5px stroke weight, spanning
+/// 12.0px about the rect centre; idle ink `INK_SUB` lifting to `PRIMARY` on
+/// hover. Collapsed brackets hug the square boundary (outward corners);
+/// expanded elbows pull inward toward the centre while the arms still reach
+/// corners.
 #[test]
 fn expand_icon_matches_the_close_grammar() {
     let ctx = egui::Context::default();
     let rect = rect_at(Pos2::new(100.0, 100.0), Vec2::splat(24.0));
-    let probe = |expanded: bool, hovered: bool| {
+    let (idle_strokes, idle_pts) = probe_glyph(&ctx, rect, false, false);
+    let (hover_strokes, hover_pts) = probe_glyph(&ctx, rect, true, true);
+
+    // The shared stroke weight + the documented idle/hover ink tier.
+    for (strokes, want, label) in [
+        (&idle_strokes, theme::INK_SUB, "idle"),
+        (&hover_strokes, theme::PRIMARY, "hover"),
+    ] {
+        assert_eq!(strokes.len(), 8, "{label}: 4 brackets × 2 arms");
+        assert!(
+            strokes.iter().all(|s| s.width == BTN_STROKE_W),
+            "{label}: the shared 1.5px stroke weight"
+        );
+        assert!(
+            strokes.iter().all(|s| s.color == want),
+            "{label}: ink must be {want:?}"
+        );
+    }
+
+    let c = rect.center();
+    let span = |p: &Pos2| (*p - c).abs().max_elem();
+    // Collapsed: every vertex hugs the 12px square boundary (outward corners).
+    assert_eq!(idle_pts.len(), 16, "8 segments × 2 endpoints");
+    assert!(idle_pts.iter().all(|p| (span(p) - BTN_SPAN).abs() < 0.01));
+    // Expanded: 8 elbow entries pulled inward to ±2.0 (4 distinct elbows),
+    // 8 arm endpoints still reaching the ±6.0 corners.
+    let elbow = BTN_SPAN - EXPAND_ARM;
+    assert_eq!(hover_pts.len(), 16);
+    assert_eq!(
+        hover_pts
+            .iter()
+            .filter(|p| (span(p) - elbow).abs() < 0.01)
+            .count(),
+        8,
+        "the 4 elbows pull inward"
+    );
+    assert!(hover_pts
+        .iter()
+        .all(|p| (span(p) - elbow).abs() < 0.01 || (span(p) - BTN_SPAN).abs() < 0.01));
+}
+
+/// NC10: the ✕ close and ⛶ expand glyphs are ONE grammar — painted into the
+/// same rect they agree vertex-for-vertex on the 12.0px visual span (every
+/// vertex within ±`BTN_SPAN` of the centre, both glyphs reaching the corner
+/// band), the 1.5px stroke weight, and the idle/hover ink tier; both derive
+/// their hit rect from the shared 24×24 [`BTN_HIT`].
+#[test]
+fn close_icon_matches_the_expand_grammar() {
+    let ctx = egui::Context::default();
+    let rect = rect_at(Pos2::new(100.0, 100.0), Vec2::splat(BTN_HIT));
+    assert_eq!(BTN_HIT, 24.0, "the shared hit rect is 24×24");
+
+    let c = rect.center();
+    let span = |p: &Pos2| (*p - c).abs().max_elem();
+    for hovered in [false, true] {
+        let want = btn_ink(hovered);
+        // The ✕: two crossing strokes spanning the full 12.0px band.
         let mut output = ctx.run_ui(
             egui::RawInput {
                 screen_rect: Some(rect.expand(20.0)),
                 ..Default::default()
             },
             |ui| {
-                paint_expand_icon(ui.painter(), rect, expanded, hovered);
+                paint_close_icon(ui.painter(), rect, hovered);
             },
         );
         output.textures_delta.clear();
@@ -266,46 +323,61 @@ fn expand_icon_matches_the_close_grammar() {
                 pts.extend(points.iter().copied());
             }
         }
-        (strokes, pts)
-    };
-
-    // The ✕'s exact stroke weight + the documented idle/hover ink tier.
-    let (idle_strokes, idle_pts) = probe(false, false);
-    let (hover_strokes, hover_pts) = probe(true, true);
-    for (strokes, want, label) in [
-        (&idle_strokes, theme::INK_SUB, "idle"),
-        (&hover_strokes, theme::PRIMARY, "hover"),
-    ] {
-        assert_eq!(strokes.len(), 8, "{label}: 4 brackets × 2 arms");
+        assert_eq!(strokes.len(), 2, "the ✕ is two crossing strokes");
         assert!(
-            strokes.iter().all(|s| s.width == 1.5),
-            "{label}: the ✕'s 1.5px stroke weight"
+            strokes.iter().all(|s| s.width == BTN_STROKE_W),
+            "the shared 1.5px stroke weight"
         );
         assert!(
             strokes.iter().all(|s| s.color == want),
-            "{label}: ink must be {want:?}"
+            "the shared ink tier ({want:?} at hovered={hovered})"
+        );
+        assert_eq!(pts.len(), 4, "2 segments × 2 endpoints");
+        assert!(
+            pts.iter().all(|p| (span(p) - BTN_SPAN).abs() < 0.01),
+            "the ✕ spans the shared 12.0px band"
+        );
+        // The ⛶ collapsed: same band, same stroke, same ink.
+        let (expand_strokes, expand_pts) = probe_glyph(&ctx, rect, false, hovered);
+        assert!(
+            expand_strokes
+                .iter()
+                .all(|s| s.width == BTN_STROKE_W && s.color == want),
+            "the ⛶ rides the same stroke weight + ink tier"
+        );
+        assert!(
+            expand_pts.iter().all(|p| (span(p) - BTN_SPAN).abs() < 0.01),
+            "the ⛶ spans the same 12.0px band as the ✕"
         );
     }
+}
 
-    let c = rect.center();
-    let span = |p: &Pos2| (*p - c).abs().max_elem();
-    // Collapsed: every vertex hugs the 13px square boundary (outward corners).
-    assert_eq!(idle_pts.len(), 16, "8 segments × 2 endpoints");
-    assert!(idle_pts.iter().all(|p| (span(p) - 6.5).abs() < 0.01));
-    // Expanded: 8 elbow entries pulled inward to ±2.5 (4 distinct elbows),
-    // 8 arm endpoints still reaching the ±6.5 corners.
-    assert_eq!(hover_pts.len(), 16);
-    assert_eq!(
-        hover_pts
-            .iter()
-            .filter(|p| (span(p) - 2.5).abs() < 0.01)
-            .count(),
-        8,
-        "the 4 elbows pull inward"
+/// Paints one glyph variant and collects its `(stroke, points)` shapes.
+fn probe_glyph(
+    ctx: &egui::Context,
+    rect: Rect,
+    expanded: bool,
+    hovered: bool,
+) -> (Vec<egui::Stroke>, Vec<Pos2>) {
+    let mut output = ctx.run_ui(
+        egui::RawInput {
+            screen_rect: Some(rect.expand(20.0)),
+            ..Default::default()
+        },
+        |ui| {
+            paint_expand_icon(ui.painter(), rect, expanded, hovered);
+        },
     );
-    assert!(hover_pts
-        .iter()
-        .all(|p| (span(p) - 2.5).abs() < 0.01 || (span(p) - 6.5).abs() < 0.01));
+    output.textures_delta.clear();
+    let mut strokes = Vec::new();
+    let mut pts = Vec::new();
+    for clipped in &output.shapes {
+        if let egui::epaint::Shape::LineSegment { points, stroke } = &clipped.shape {
+            strokes.push(*stroke);
+            pts.extend(points.iter().copied());
+        }
+    }
+    (strokes, pts)
 }
 
 /// Zero-width actions: the meta slot absorbs the slack; the title stays

@@ -7,14 +7,15 @@
 //! Contract (the BA3 compact-card grammar over the GN4 lens):
 //!
 //! - **Identity band (T4):** the shared framing tag rule — the `GLOBAL NET`
-//!   title with the live `EST · LIS · UDP` count readout (+ `TW` while the
-//!   churn-demo state is present) as its stat, cut into the 1px hairline
-//!   exactly like the `MEMORY` / `DISK` / `GPU` title bars (this widget
-//!   carries its own identity, so the panel-level shared tag rule stays off).
-//!   The pop-out trigger chip rides the rule's right edge as its keep-out;
-//!   the framing M3 guard drops the count on narrow rects — never the tag or
-//!   the trigger. The filter story reads through the lens body's dim-not-hide
-//!   dimming and the pop-out toolbar.
+//!   title with the single live `<N> ACTIVE` metric (the count of
+//!   established remote connections — NC6 declutter: the cryptic
+//!   `EST · LIS · UDP · TW` four-number run is retired) as its stat, cut
+//!   into the 1px hairline exactly like the `MEMORY` / `DISK` / `GPU` title
+//!   bars (this widget carries its own identity, so the panel-level shared
+//!   tag rule stays off). The pop-out trigger chip rides the rule's right
+//!   edge as its keep-out; the framing M3 guard drops the count on narrow
+//!   rects — never the tag or the trigger. The filter story reads through
+//!   the lens body's dim-not-hide dimming and the pop-out toolbar.
 //! - **Lens preview:** the GN4 dot-matrix continents + bezier arcs over the
 //!   same [`map_2d`] projection primitives, stripped to the glance grammar
 //!   (no graticule / cc labels / home caption — those belong to the full
@@ -92,16 +93,13 @@ pub struct EmbeddedLayout {
     pub body: Rect,
 }
 
-/// The live count readout: `EST {e} · LIS {l} · UDP {u}`, plus ` · TW {t}`
-/// while TIME_WAIT rows are present (the r2 churn-demo state — the hero
-/// counts stay EST/LIS/UDP otherwise, E15 §6).
+/// The live count readout: `<N> ACTIVE` — one clear metric, the count of
+/// established remote connections (NC6 declutter: the old
+/// `EST · LIS · UDP · TW` four-number run is retired; the full hero
+/// counts stay on the pop-out shell's header meta).
 pub fn counts_readout(state: &GlobalNetworkState) -> String {
-    let (est, listen, udp, twait) = state.counts();
-    let mut out = format!("EST {est} · LIS {listen} · UDP {udp}");
-    if twait > 0 {
-        out.push_str(&format!(" · TW {twait}"));
-    }
-    out
+    let (est, _, _, _) = state.counts();
+    format!("{est} ACTIVE")
 }
 
 /// Measure-then-layout for [`paint_embedded`]: the framing tag-rule span
@@ -259,8 +257,13 @@ pub fn paint_embedded(ui: &mut egui::Ui, rect: Rect, state: &GlobalNetworkState)
         GeoStatus::Loaded { .. } => {
             let proj = map_2d::Projection::new(layout.body);
             let plan = map_2d::arc_plan(state, proj);
+            // NC5: the locator-resolved home (design default until it
+            // settles) — the embedded lens rides the same answer as the
+            // full lenses; the projected point feeds the trunks, the hover
+            // hit test and the home dot alike.
+            let (home_lat, home_lon) = state.home_geo();
             let home = map_2d::contained(
-                proj.project(map_2d::HOME_LON, map_2d::HOME_LAT)
+                proj.project(home_lon, home_lat)
                     .unwrap_or_else(|| proj.body.center()),
                 proj.body,
                 map_2d::HOME_PAD,
@@ -276,7 +279,7 @@ pub fn paint_embedded(ui: &mut egui::Ui, rect: Rect, state: &GlobalNetworkState)
             // the sweep pixel-for-pixel (endpoint dots stay ungated — every
             // marker paints, ring or micro-pinpoint).
             let hover: Option<(usize, Pos2)> = body_hover.hover_pos().and_then(|p| {
-                map_2d::hover::hit_test_drawn(p, &plan, home, proj.body, &bundles.drawn)
+                map_2d::hover::hit_test_drawn(p, &plan, home, &proj, &bundles.drawn)
                     .map(|h| (h.index(), p))
             });
             // QW5b belt-and-braces: the lens content clips to the frame body
@@ -287,7 +290,7 @@ pub fn paint_embedded(ui: &mut egui::Ui, rect: Rect, state: &GlobalNetworkState)
             lens.set_clip_rect(proj.body);
             paint_dot_matrix(&lens, &proj);
             paint_arc_preview(&lens, &proj, &plan, home, &bundles, hover.map(|(i, _)| i));
-            paint_home_dot(&lens, &proj);
+            paint_home_dot(&lens, home);
             // QW5d: the crisp tooltip rides last — clamped inside the body
             // (the shared sharp-tooltip grammar).
             if let Some((idx, p)) = hover {
@@ -393,14 +396,10 @@ fn paint_arc_preview(
 }
 
 /// The home marker at the compact scale: the ringed dot only (the full
-/// lens's crosshair ticks + caption belong to the 1280px sheet).
-fn paint_home_dot(painter: &egui::Painter, proj: &map_2d::Projection) {
-    let home = map_2d::contained(
-        proj.project(map_2d::HOME_LON, map_2d::HOME_LAT)
-            .unwrap_or_else(|| proj.body.center()),
-        proj.body,
-        map_2d::HOME_PAD,
-    );
+/// lens's crosshair ticks + caption belong to the 1280px sheet). NC5: the
+/// projected home point rides the caller's locator-resolved answer (the
+/// same point the trunks sweep from).
+fn paint_home_dot(painter: &egui::Painter, home: Pos2) {
     painter.circle_stroke(home, 5.0, Stroke::new(1.2, theme::PRIMARY));
     painter.circle_filled(home, 1.5, theme::PRIMARY);
 }

@@ -2188,14 +2188,15 @@ fn global_net_popout_opens_and_closes() {
     }
 
     // 1. The embedded lens is seated: the `GLOBAL NET` tag + the live
-    //    count readout (the shared state's hero counts) are in the tree.
+    //    count readout (NC6: the single `<N> ACTIVE` metric over the
+    //    shared state's established connections) are in the tree.
     let found = texts_of(&harness);
     assert!(
         found.iter().any(|s| s == "GLOBAL NET"),
         "embedded lens missing: {found:?}"
     );
     assert!(
-        found.iter().any(|s| s == "EST 12 · LIS 3 · UDP 2 · TW 1"),
+        found.iter().any(|s| s == "12 ACTIVE"),
         "count readout missing: {found:?}"
     );
     assert!(

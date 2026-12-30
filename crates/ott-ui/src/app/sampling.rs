@@ -41,6 +41,9 @@ impl OverTheTopApp {
         // PA10: poll the GeoIP downloader; the Ready edge hot-reloads the
         // geo resolver + re-samples the socket table (zero restart).
         self.poll_geoip_download();
+        // NC5: poll the dynamic home locator (the cached answer; the probe
+        // thread started once in live mode).
+        self.poll_home_ip();
         self.refresh_memory_if_due(&snapshot);
         // DD5: direct mode reads `/proc/diskstats` here; live mode's
         // counters ride the poller's calm slot (P7 — zero `/proc` on the
@@ -199,6 +202,17 @@ impl OverTheTopApp {
             .set_churn(diff.added.len(), diff.closed.len());
     }
 
+    /// NC5: push the home locator's cached answer into the shared surface
+    /// state (non-blocking; the settled answer is cached in memory, so the
+    /// ipify GET runs at most once per run). `None` (pending/unresolved —
+    /// offline, no DB, country-only DB) keeps the design-default home; the
+    /// write is idempotent, so a re-poll never churns the lenses.
+    fn poll_home_ip(&mut self) {
+        if let Some(home) = self.home_ip.cached() {
+            self.global_net.set_home(Some(home));
+        }
+    }
+
     /// BA5: commit one fresh battery sample into the BA2 ring + the visible
     /// snapshot (the horizon's 2h window and the smoothed readouts feed off
     /// the ring).
@@ -327,5 +341,20 @@ impl OverTheTopApp {
         self.battery_enabled = true;
         self.battery_snapshot = Some(snapshot);
         self.battery_history = history;
+    }
+
+    /// The memory snapshot the widget renders for this frame (T19). Test
+    /// seam. NC5: moved here from `mod.rs` (the line-budget split — the WF2
+    /// precedent; the snapshot/history lane lives in this file).
+    pub fn memory_snapshot(&self) -> Option<&ott_core::MemorySnapshot> {
+        self.memory_snapshot.as_ref()
+    }
+
+    /// Samples buffered in the CPU history ring. Test seam: SPEC §6.2
+    /// snapshot tests step the app until the ring holds the full
+    /// `history_samples`-sample pre-seed run (O3 default: 100). NC5: moved
+    /// here from `mod.rs` with the same line-budget split.
+    pub fn cpu_history_len(&self) -> usize {
+        self.cpu_history.sample_count()
     }
 }

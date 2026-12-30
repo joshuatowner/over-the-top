@@ -231,8 +231,8 @@ pub struct RosterSlot {
 /// inside `body` (2px margin) and clears every `avoid` rect (the marker
 /// footprints + the home readout), so the roster never obscures the hub,
 /// its sub-lines (all inside `reach`) or a neighbouring marker. `None` =
-/// every slot is blocked — the roster skips honestly (the sub-lines, halo,
-/// tally band and ledger still carry the story).
+/// every slot is blocked — the roster skips honestly (the sub-lines, halo
+/// and ledger still carry the story).
 pub fn roster_slot(
     hub: Pos2,
     reach: f32,

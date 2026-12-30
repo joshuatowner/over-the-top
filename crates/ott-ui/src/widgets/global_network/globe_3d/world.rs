@@ -65,12 +65,15 @@ pub(super) fn paint_globe(
     // U2: each arc is an elevated great-circle slerp from the home
     // *geography* — the endpoints sit exactly on the sphere surface, the
     // mid-sweep arches above the limb, and a stretch behind the opaque disc
-    // splits at the horizon instead of warping across the disc.
-    let home_geo = (map_2d::HOME_LAT, map_2d::HOME_LON);
+    // splits at the horizon instead of warping across the disc. NC5: home
+    // is the locator-resolved city (design default until it settles) — the
+    // same answer the view centers on (`state.globe().home`, kept in sync
+    // by `set_home`), so the arc origin and the disc center never diverge.
+    let home_geo = state.home_geo();
     // G2 fix 1: the home marker is near-side-only — a far-side home projects
     // to `None` and paints nothing (the old `unwrap_or(ortho.at)` ghosted a
     // HOME crosshair at the disc centre whenever the view rotated away).
-    let home = ortho.project(map_2d::HOME_LON, map_2d::HOME_LAT);
+    let home = ortho.project(home_geo.1, home_geo.0);
     // AB2: the complete-linkage proximity grouping over the near-side
     // markers — tight clusters keep their busiest city ringed (the hub), the
     // neighbours drop to micro-pinpoints, and hovering any member lights the
@@ -92,9 +95,15 @@ pub(super) fn paint_globe(
     // rides [`super::apply_drag`]'s allocation — suppressed mid-drag). `None`
     // = the pointer is off the lens or over the empty disc — nothing lights.
     // AB2: the sweep candidates ride the drawn trunks only (`drawn`).
-    let hot = pointer
+    let pointer_hot = pointer
         .and_then(|p| hover::hit_test_drawn(p, ortho, plan, home_geo, &drawn))
         .map(hover::Hit::index);
+    // NC9: the ledger's hovered row resolves to its destination's near-side
+    // plan entry (the synthetic hover; a far-side destination has no near
+    // marker — the `FAR SIDE` readout + ledger carry it, an honest no-op).
+    let ledger_hot = map_2d::hover_dest_key(state)
+        .and_then(|(cc, city)| plan.near.iter().position(|a| a.cc == cc && a.city == city));
+    let hot = pointer_hot.or(ledger_hot);
     let hot_of = |i: usize| hot.is_some_and(|h| h == i || dense.same_cluster(h, i));
     // AB3: the focus gate (multi-city hovers only — an isolated marker keeps
     // the single-target grammar) + the idle weighted-halo entries, riding
@@ -154,13 +163,13 @@ pub(super) fn paint_globe(
     // primitive, clamped inside the body (the shared sharp-tooltip grammar).
     // W2 + AB3: a multi-city cluster hover instead blooms the weighted halo
     // + the sub-line fan and parks the anchored roster clear of the hub;
-    // isolated cities keep the single-city pointer tooltip unchanged.
-    if let (Some(idx), Some(p)) = (hot, pointer) {
-        if let Some(h) = focus {
-            paint_cluster_hover(ui, &painter, ortho.body, home, host, plan, &dense, h);
-        } else {
-            viz::paint_tooltip(ui, ortho.body, p, &hover_tooltip(plan, &dense, idx));
-        }
+    // isolated cities keep the single-city pointer tooltip unchanged. NC9:
+    // the bloom/roster rides ANY hot source (the pointer OR the ledger's
+    // hovered row); the pointer-position tooltip stays pointer-only.
+    if let Some(h) = focus {
+        paint_cluster_hover(ui, &painter, ortho.body, home, host, plan, &dense, h);
+    } else if let (Some(idx), Some(p)) = (pointer_hot, pointer) {
+        viz::paint_tooltip(ui, ortho.body, p, &hover_tooltip(plan, &dense, idx));
     }
 }
 
@@ -170,8 +179,8 @@ pub(super) fn paint_globe(
 /// anchored metro roster parked in the first slot that clears the hub, its
 /// sub-lines (all inside `reach`) and every near-side marker (the home
 /// readout joins the avoid set while the home marker paints). A slot-less
-/// cluster skips the panel honestly — the bloom, the tally band and the
-/// ledger still carry the story.
+/// cluster skips the panel honestly — the bloom and the ledger still carry
+/// the story.
 #[allow(clippy::too_many_arguments)]
 fn paint_cluster_hover(
     ui: &mut egui::Ui,
@@ -310,7 +319,7 @@ fn paint_near_markers<'a>(
             );
             painter.circle_filled(arc.at, 1.2, ink);
             // W2: only the primaries label — the micro-pinpoints skip the
-            // pass (the tally band still carries the cc). AB2: the quiet-label
+            // pass (the ledger still carries the cc). AB2: the quiet-label
             // budget caps the disc at [`map_2d::LABEL_BUDGET`] well-spaced
             // codes (the rest skip honestly).
             if labelled.len() < map_2d::LABEL_BUDGET

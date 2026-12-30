@@ -228,6 +228,48 @@ fn wheel_zooms_drag_rotates_and_double_click_resets() {
     assert_eq!(v.pitch, 0.0, "the double-click resets the tilt");
 }
 
+/// NC5: the double-click reset KEEPS the resolved home — the identity view
+/// re-centers on it (a drag's rotation + zoom zero out around it), never
+/// reverting to the design default. The home rides [`super::GlobeView`], so
+/// the reset preserves it explicitly instead of taking `Default` wholesale.
+#[test]
+fn double_click_reset_keeps_the_resolved_home() {
+    let rect = Rect::from_min_size(pos2(0.0, 0.0), vec2(800.0, 600.0));
+    let mut state = GlobalNetworkState::mock();
+    let berlin = (52.5, 13.4);
+    state.set_home(Some(berlin));
+    let p = pos2(400.0, 300.0);
+    let press = |pressed: bool| egui::Event::PointerButton {
+        pos: p,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    };
+    let ctx = egui::Context::default();
+    ctx.set_fonts(crate::theme::font_definitions());
+    run_passes(
+        &ctx,
+        rect,
+        &mut state,
+        vec![
+            vec![egui::Event::PointerMoved(p)],
+            vec![press(true)],
+            vec![egui::Event::PointerMoved(p + egui::vec2(40.0, 0.0))],
+            vec![press(false)],
+            vec![press(true), press(false)],
+            vec![press(true), press(false)],
+        ],
+    );
+    assert_eq!(
+        *state.globe(),
+        GlobeView {
+            home: berlin,
+            ..Default::default()
+        },
+        "the reset re-centers the identity view on the resolved home"
+    );
+}
+
 /// Runs one pass group of the probe lens (the multi-pass `run_ui` grammar of
 /// the QW6c globe drag test: each pass is one frame over the child ui).
 fn run_passes(

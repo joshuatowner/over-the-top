@@ -33,18 +33,15 @@ fn layout_ctx() -> egui::Context {
 
 // ── GN6: the embedded dashboard lens ──────────────────────────────────────
 
-/// GN6: the compact count readout grammar — `EST · LIS · UDP` hero legs,
-/// plus `TW` only while TIME_WAIT rows are present (the r2 churn-demo
-/// state; E15 §6 hero counts).
+/// GN6/NC6: the compact count readout grammar — one clear metric,
+/// `<N> ACTIVE` (the count of established remote connections); the old
+/// `EST · LIS · UDP · TW` four-number run is retired.
 #[test]
 fn embedded_counts_readout_grammar() {
-    assert_eq!(
-        embedded::counts_readout(&mock()),
-        "EST 12 · LIS 3 · UDP 2 · TW 1"
-    );
+    assert_eq!(embedded::counts_readout(&mock()), "12 ACTIVE");
     let mut state = mock();
     state.refresh_sample(Vec::new(), GeoStatus::Missing, Vec::new());
-    assert_eq!(embedded::counts_readout(&state), "EST 0 · LIS 0 · UDP 0");
+    assert_eq!(embedded::counts_readout(&state), "0 ACTIVE");
 }
 
 /// GN6/T6b: the geo-hit → label mapping — LOCAL short-circuit, DB hit and
@@ -96,8 +93,7 @@ fn geo_labels_map_hits_to_the_r2_vocabulary() {
 fn embedded_layout_drop_guards() {
     let ctx = layout_ctx();
     let wide = Rect::from_min_size(Pos2::ZERO, egui::vec2(800.0, 150.0));
-    let mut state = mock();
-    state.set_state(Some("EST"));
+    let state = mock();
     let layout = embedded::embedded_layout(&ctx, wide, &state);
     assert!(layout.counts.is_some(), "the wide rect keeps the count");
     assert_eq!(layout.rule_x0, wide.min.x);
@@ -118,7 +114,11 @@ fn embedded_layout_drop_guards() {
         "the trigger chip stays inside the frame width"
     );
 
-    let cramped = Rect::from_min_size(Pos2::ZERO, egui::vec2(200.0, 150.0));
+    // NC6: the `<N> ACTIVE` stat is shorter than the retired four-number
+    // run, so the cramped lane narrows with it — at 120px the rule's inner
+    // width (120 − 2·TAG_MARGIN − the trigger keep-out) cannot carry the
+    // title + clear gap + stat, and the count still drops cleanly.
+    let cramped = Rect::from_min_size(Pos2::ZERO, egui::vec2(120.0, 150.0));
     let layout = embedded::embedded_layout(&ctx, cramped, &state);
     assert!(layout.counts.is_none(), "the cramped rect drops the count");
     assert!(
@@ -214,8 +214,13 @@ fn embedded_degenerate_rect_is_inert() {
 #[test]
 fn refresh_sample_preserves_user_state() {
     let mut state = mock();
-    state.set_state(Some("EST"));
+    // NC7: the process filter is the surface's only filter now — it rides
+    // the user-owned-state contract like the retired facets once did.
+    state.set_process(Some("discord"));
     state.set_lens_mode(LensMode::Globe3D);
+    // NC5: the resolved home is surface state like the filters — a fresh
+    // sample must never drop it back to the design default.
+    state.set_home(Some((52.5, 10.0)));
 
     let rows = MockSocketProvider::standard().sample_sockets();
     let mut resolver = GeoResolver::with_backend(Box::new(MockGeoDb::standard()));
@@ -225,9 +230,10 @@ fn refresh_sample_preserves_user_state() {
     state.set_churn(3, 1);
 
     assert_eq!(state.counts(), (12, 3, 2, 1));
-    assert_eq!(state.filters().state.as_deref(), Some("EST"));
+    assert_eq!(state.filters().process.as_deref(), Some("discord"));
     assert_eq!(state.lens_mode(), LensMode::Globe3D);
     assert_eq!(state.churn_note().as_deref(), Some("60s churn +3 / −1"));
+    assert_eq!(state.home_geo(), (52.5, 10.0), "the resolved home survives");
 }
 
 /// QW5b: the embedded lens's wiring keeps every marker and arc pixel inside

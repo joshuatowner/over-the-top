@@ -155,6 +155,11 @@ pub struct OverTheTopApp {
     /// lens and the pop-out shell render **one** state (rows, filters, lens
     /// mode, identity), never copies.
     global_net: widgets::global_network::GlobalNetworkState,
+    /// NC5: the one-shot dynamic home locator (public IP → bundled DB-IP
+    /// city); live mode starts it once, `poll_home_ip` pushes the cached
+    /// answer into `global_net` (headless/`--demo` never start it — the
+    /// design-default home rides).
+    home_ip: ott_core::geoip::HomeLocator,
     /// GN6: socket-table sampling cadence (E15 §2.5: the 1 Hz poll tick the
     /// ledger meta already advertises).
     global_net_cadence: UpdateCadence,
@@ -265,6 +270,7 @@ impl OverTheTopApp {
         let mut app = Self::assemble(provider, Some(poller), config, probes);
         // T1: restore the boot-probed flags (`assemble`'s try_lock re-probe can read false).
         app.restore_boot_probes(gpu_enabled, battery_enabled);
+        app.home_ip.start(); // NC5: the one-shot home probe (live mode only).
         app
     }
 
@@ -373,6 +379,8 @@ impl OverTheTopApp {
             global_net_cadence: UpdateCadence::new(Duration::from_secs(1)),
             socket_churn: ott_core::SocketChurnTracker::new(),
             global_net_enabled: true,
+            // NC5: pending until the live constructor starts the probe.
+            home_ip: ott_core::geoip::HomeLocator::new(),
             wifi_run: wifi::WifiRun::new(),
             // PA10: the one-click GeoIP downloader (poll per frame in
             // `take_frame_snapshot`; the Ready edge hot-reloads the resolver).
@@ -401,17 +409,8 @@ impl OverTheTopApp {
         }
     }
 
-    /// The memory snapshot the widget renders for this frame (T19). Test seam.
-    pub fn memory_snapshot(&self) -> Option<&ott_core::MemorySnapshot> {
-        self.memory_snapshot.as_ref()
-    }
-
-    /// Samples buffered in the CPU history ring. Test seam: SPEC §6.2
-    /// snapshot tests step the app until the ring holds the full
-    /// `history_samples`-sample pre-seed run (O3 default: 100).
-    pub fn cpu_history_len(&self) -> usize {
-        self.cpu_history.sample_count()
-    }
+    // T19/SPEC §6.2 test seams (`memory_snapshot` / `cpu_history_len`) moved
+    // to `sampling.rs` — the NC5 line-budget split (the WF2 precedent).
 }
 
 impl eframe::App for OverTheTopApp {

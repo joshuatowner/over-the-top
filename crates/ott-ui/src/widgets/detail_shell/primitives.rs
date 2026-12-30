@@ -254,7 +254,7 @@ pub fn annunciator_chip(
 /// right-side actions up through these rects so modals stack consistently.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct HeaderSlots {
-    /// Y of the shared header centerline — the ✕/title/ESC row (the shell
+    /// Y of the shared header centerline — the ✕/title row (the shell
     /// header's text baseline).
     pub cy: f32,
     /// Bold title slot (left): from the panel's PAD inset to the meta slot.
@@ -262,24 +262,23 @@ pub struct HeaderSlots {
     /// Secondary meta slot: right-aligned text between title and actions.
     pub meta: Rect,
     /// Actions slot: right-anchored zone for toggles/chips, immediately
-    /// left of the reserved ESC hint + F1 expand button + ✕ cluster.
+    /// left of the F1 expand button + ✕ cluster.
     pub actions: Rect,
 }
 
 /// Resolve the header band slots for `panel` (the painted surface rect),
 /// reserving `actions_width` for right-side chrome. Band height is the
 /// shared [`super::HEADER_H`] (PAD + title line + pad); the actions slot
-/// sits left of the `ESC` hint zone, the F1 expand/restore button and the
-/// ✕ button (S1 chrome). Degenerate panels clamp instead of inverting.
+/// sits left of the F1 expand/restore button and the ✕ button (S1 chrome —
+/// NC10 retired the header's `ESC` hint, so the right cluster is just
+/// ✕ + gap + expand). Degenerate panels clamp instead of inverting.
 pub fn header_slots(panel: Rect, actions_width: f32) -> HeaderSlots {
     let left = panel.min.x + super::PAD;
-    // ✕ + gap + ESC zone + gap + expand button + gap (F1 right cluster).
+    // ✕ + gap + expand button + gap (F1 right cluster).
     let right = (panel.max.x
         - super::PAD
         - super::CLOSE
         - super::CLOSE_GAP
-        - super::ESC_ZONE
-        - super::EXPAND_GAP
         - super::EXPAND
         - super::CLOSE_GAP)
         .max(left);
@@ -309,30 +308,58 @@ pub fn header_slots(panel: Rect, actions_width: f32) -> HeaderSlots {
     }
 }
 
-/// FUP4: half-span of the expand/restore bracket square — a ~13px visual
-/// span, the ✕ close tier (the close's two 14px strokes straddle the same
-/// band).
-const EXPAND_SPAN: f32 = 6.5;
+// ── Shared ✕/⛶ chrome-button grammar (NC10) ────────────────────────────────
+// The detail surfaces' close (✕) and expand/restore (⛶) buttons are ONE
+// grammar: identical visual span, stroke weight, ink tier, hit rect and
+// hover wash. Every constant below is the single source of truth — the two
+// glyph painters and both `paint_close` call sites derive from it, so the
+// buttons cannot drift apart.
+
+/// NC10: side of the shared close/expand button hit rect — both glyphs
+/// reserve the identical 24×24 square in every detail surface.
+pub const BTN_HIT: f32 = 24.0;
+/// NC10: half-span of the shared glyph band — the ✕'s crossing strokes and
+/// the ⛶'s corner brackets both occupy the identical 12.0 px square about
+/// the button centre (FUP4: the brackets straddle the ✕'s stroke band).
+pub(super) const BTN_SPAN: f32 = 6.0;
+/// NC10: stroke weight shared by both glyphs.
+pub(super) const BTN_STROKE_W: f32 = 1.5;
 /// FUP4: arm length of each corner bracket — crisp, uncramped corners.
 const EXPAND_ARM: f32 = 4.0;
-/// FUP4: stroke weight shared with the ✕ close glyph.
-const EXPAND_STROKE_W: f32 = 1.5;
 
-/// FUP4: the expand/restore glyph matched to the ✕ close grammar — clean
-/// 4-corner brackets at the ✕'s stroke weight spanning ~13px: OUTWARD corner
-/// brackets when collapsed (the maximize ⛶ corners), elbows pulled INWARD
-/// toward the centre when expanded (compress/restore). Idle ink is
-/// [`theme::INK_SUB`], lifting to [`theme::PRIMARY`] on hover — the ✕'s ink
-/// tier. Monochrome chrome, never an accent. Painted unframed inside an
-/// already-resolved hit rect (the hover wash is the caller's).
-pub fn paint_expand_icon(painter: &egui::Painter, rect: Rect, expanded: bool, hovered: bool) {
-    let c = rect.center();
-    let ink = if hovered {
+/// NC10: the shared ink tier — [`theme::INK_SUB`] at rest, lifting to
+/// [`theme::PRIMARY`] on hover. The ✕ close and the ⛶ expand never diverge.
+fn btn_ink(hovered: bool) -> Color32 {
+    if hovered {
         theme::PRIMARY
     } else {
         theme::INK_SUB
-    };
-    let stroke = Stroke::new(EXPAND_STROKE_W, ink);
+    }
+}
+
+/// NC10: the ✕ close glyph — two crossing strokes (font-glyph independent)
+/// at the shared grammar: 12.0 px span, 1.5 px stroke, [`theme::INK_SUB`]
+/// idle / [`theme::PRIMARY`] hover. Painted unframed inside the button's
+/// hit rect; the hover wash is the caller's (identical to the expand
+/// button's).
+pub fn paint_close_icon(painter: &egui::Painter, rect: Rect, hovered: bool) {
+    let c = rect.center();
+    let stroke = Stroke::new(BTN_STROKE_W, btn_ink(hovered));
+    let d = BTN_SPAN;
+    painter.line_segment([c + Vec2::new(-d, -d), c + Vec2::new(d, d)], stroke);
+    painter.line_segment([c + Vec2::new(d, -d), c + Vec2::new(-d, d)], stroke);
+}
+
+/// FUP4: the expand/restore glyph matched to the ✕ close grammar — clean
+/// 4-corner brackets at the shared 1.5px stroke weight spanning 12.0 px:
+/// OUTWARD corner brackets when collapsed (the maximize ⛶ corners), elbows
+/// pulled INWARD toward the centre when expanded (compress/restore). Idle
+/// ink is [`theme::INK_SUB`], lifting to [`theme::PRIMARY`] on hover — the
+/// ✕'s ink tier. Monochrome chrome, never an accent. Painted unframed
+/// inside an already-resolved hit rect (the hover wash is the caller's).
+pub fn paint_expand_icon(painter: &egui::Painter, rect: Rect, expanded: bool, hovered: bool) {
+    let c = rect.center();
+    let stroke = Stroke::new(BTN_STROKE_W, btn_ink(hovered));
     for sx in [-1.0, 1.0] {
         for sy in [-1.0, 1.0] {
             // Collapsed: the elbow sits on the outer corner and the arms run
@@ -341,16 +368,13 @@ pub fn paint_expand_icon(painter: &egui::Painter, rect: Rect, expanded: bool, ho
             // to the corners.
             let (elbow, ax, ay) = if expanded {
                 (
-                    c + Vec2::new(
-                        sx * (EXPAND_SPAN - EXPAND_ARM),
-                        sy * (EXPAND_SPAN - EXPAND_ARM),
-                    ),
+                    c + Vec2::new(sx * (BTN_SPAN - EXPAND_ARM), sy * (BTN_SPAN - EXPAND_ARM)),
                     sx * EXPAND_ARM,
                     sy * EXPAND_ARM,
                 )
             } else {
                 (
-                    c + Vec2::new(sx * EXPAND_SPAN, sy * EXPAND_SPAN),
+                    c + Vec2::new(sx * BTN_SPAN, sy * BTN_SPAN),
                     -sx * EXPAND_ARM,
                     -sy * EXPAND_ARM,
                 )

@@ -2,7 +2,7 @@
 //!
 //! One pure container for the System Info and Settings detail surfaces:
 //! [`show_detail_shell`] owns the chrome (backdrop, panel, header with
-//! title / right meta / ✕ / `ESC` hint, close handling) and delegates the
+//! title / right meta / ✕, close handling) and delegates the
 //! content to a pure `render_fn(&mut Ui, Rect)` closure. The surface kind
 //! comes from [`ott_core::DetailWindowMode`] via [`resolve_mode`]:
 //!
@@ -34,8 +34,8 @@ use crate::{theme, widgets::processes};
 // re-exported here so callers keep one `detail_shell::*` surface.
 mod primitives;
 pub use primitives::{
-    annunciator_chip, chip_rect, header_slots, paint_annunciator_chip, paint_expand_icon,
-    segmented_toggle, ChipTone, HeaderSlots, ToggleResponse,
+    annunciator_chip, chip_rect, header_slots, paint_annunciator_chip, paint_close_icon,
+    paint_expand_icon, segmented_toggle, ChipTone, HeaderSlots, ToggleResponse, BTN_HIT,
 };
 
 /// Smallest viewport (width × height) where `Auto` picks the inline modal;
@@ -49,22 +49,18 @@ const PAD: f32 = 20.0;
 /// 14px Exo line box (title band height).
 const TEXT_H: f32 = 18.0;
 const HEADER_PAD_BOTTOM: f32 = 10.0;
-/// Header band: pad + text + pad — the ✕/title/ESC row.
+/// Header band: pad + text + pad — the ✕/title row.
 const HEADER_H: f32 = PAD + TEXT_H + HEADER_PAD_BOTTOM;
-/// Close (✕) hit area side.
-const CLOSE: f32 = 24.0;
-/// Gap kept between the close button and the ESC hint / meta run.
+/// Close (✕) hit area side — the shared NC10 ✕/⛶ button grammar
+/// ([`primitives::BTN_HIT`]); the expand button reserves the same square.
+const CLOSE: f32 = primitives::BTN_HIT;
+/// Gap kept between the close button and its header neighbour (the expand
+/// button / meta run).
 const CLOSE_GAP: f32 = 10.0;
-/// F1: reserved width of the dim `ESC` hint zone in the header's right
-/// cluster (10px Exo `ESC` ≈ 19px, rounded up) — shared with the P0.1
-/// `header_slots` reservation so v3 surface chrome clears the expand button.
-pub(super) const ESC_ZONE: f32 = 24.0;
-/// F1/FUP4: side of the expand/restore button's clickable hit rect — matched
-/// to the ✕ close's square (the unframed bracket glyph sits inside; the hover
-/// wash is the affordance).
-pub(super) const EXPAND: f32 = 24.0;
-/// F1: clearance between the expand button and its header neighbours.
-pub(super) const EXPAND_GAP: f32 = 10.0;
+/// F1/FUP4: side of the expand/restore button's clickable hit rect — the
+/// shared NC10 button grammar (the unframed bracket glyph sits inside; the
+/// hover wash is the affordance).
+pub(super) const EXPAND: f32 = primitives::BTN_HIT;
 /// F1: the tiny outer margin the expanded modal keeps from the display
 /// edge while filling it (the v0134 mocks' expanded-state grammar).
 pub(super) const EXPANDED_MARGIN: f32 = 10.0;
@@ -77,11 +73,8 @@ const CONTENT_GAP: f32 = 20.0;
 /// `content_height + MODAL_CHROME_HEIGHT` tall; [`shell_geometry`] clamps
 /// it to the screen minus margins.
 pub const MODAL_CHROME_HEIGHT: f32 = HEADER_H + 1.0 + CONTENT_GAP + PAD;
-/// 12px meta text and 10px `ESC` hint (secondary chrome ink).
+/// 12px meta text (secondary chrome ink).
 const META_SIZE: f32 = theme::LABEL_SIZE;
-const ESC_SIZE: f32 = theme::MICRO_SIZE;
-/// The close hint painted next to the ✕ button.
-const ESC_HINT: &str = "ESC";
 
 /// The surface [`show_detail_shell`] paints after resolving the configured
 /// [`DetailWindowMode`] against the root viewport.
@@ -146,9 +139,9 @@ pub struct ShellGeometry {
     /// Close (✕) hit area, top-right of the surface.
     pub close: Rect,
     /// F1: expand/restore hit area — the unframed bracket button (FUP4:
-    /// matched to the ✕ close) left of the `ESC` hint in the header band
-    /// (painted only on the modal surface; the full-viewport HUD is already
-    /// display-filling).
+    /// matched to the ✕ close, NC10: the shared button grammar) directly
+    /// left of the ✕ in the header band (painted only on the modal surface;
+    /// the full-viewport HUD is already display-filling).
     pub expand: Rect,
 }
 
@@ -205,10 +198,11 @@ pub fn shell_geometry(
         Vec2::new(CLOSE, CLOSE),
     );
     // F1: the expand/restore button — right-to-left cluster: ✕, CLOSE_GAP,
-    // the reserved ESC zone, EXPAND_GAP, then the unframed button (FUP4).
+    // then the unframed button (FUP4; NC10: directly left of the ✕, the
+    // header carrying no `ESC` hint — the footer's `ESC CLOSE` owns it).
     let expand = Rect::from_min_size(
         Pos2::new(
-            panel.max.x - PAD - CLOSE - CLOSE_GAP - ESC_ZONE - EXPAND_GAP - EXPAND,
+            panel.max.x - PAD - CLOSE - CLOSE_GAP - EXPAND,
             panel.min.y + PAD + TEXT_H / 2.0 - EXPAND / 2.0,
         ),
         Vec2::splat(EXPAND),
@@ -352,8 +346,9 @@ fn paint_full(
 }
 
 /// Header band (both surfaces): bold title left; right meta (anchored left
-/// of the F1 expand button), dim `ESC` hint and the ✕ button (painted by the
-/// caller) right-to-left.
+/// of the F1 expand button) and the ✕ button (painted by the caller)
+/// right-to-left. NC10: the header carries no inline `ESC` hint — the
+/// surfaces' footers own the close hint (`ESC CLOSE`).
 fn paint_header(ui: &mut egui::Ui, geo: &ShellGeometry, title: &str, meta: &str) {
     let ctx = ui.ctx();
     let painter = ui.painter();
@@ -365,17 +360,6 @@ fn paint_header(ui: &mut egui::Ui, geo: &ShellGeometry, title: &str, meta: &str)
         title,
         theme::exo_bold(theme::TITLE_SIZE),
         theme::PRIMARY,
-    );
-
-    let esc_font = theme::exo(ESC_SIZE);
-    let esc_right = geo.close.min.x - CLOSE_GAP;
-    label_node(ctx, ESC_HINT);
-    painter.text(
-        Pos2::new(esc_right, cy),
-        Align2::RIGHT_CENTER,
-        ESC_HINT,
-        esc_font,
-        theme::INK_DIM,
     );
 
     let meta_right = geo.expand.min.x - CLOSE_GAP;
@@ -392,9 +376,9 @@ fn paint_header(ui: &mut egui::Ui, geo: &ShellGeometry, title: &str, meta: &str)
 }
 
 /// F1: the expand/restore button — the unframed bracket glyph (FUP4: matched
-/// to the ✕ close grammar) left of the `ESC` hint. Clicking flips the shell's
-/// persisted expand state (egui memory, keyed by `id`); the next frame's
-/// geometry fills the display area.
+/// to the ✕ close grammar, NC10: the shared button grammar) directly left of
+/// the ✕. Clicking flips the shell's persisted expand state (egui memory,
+/// keyed by `id`); the next frame's geometry fills the display area.
 fn paint_expand_button(ui: &mut egui::Ui, geo: &ShellGeometry, id: &str) {
     let expanded = expanded_state(ui.ctx(), id);
     // Q5 grammar: clickable chrome — pointing-hand cursor on hover.
@@ -413,7 +397,10 @@ fn paint_expand_button(ui: &mut egui::Ui, geo: &ShellGeometry, id: &str) {
 }
 
 /// Top-right close (✕) drawn as two strokes (font-glyph independent),
-/// same chrome as the Process Detail modal.
+/// same chrome as the Process Detail modal — NC10: the shared ✕/⛶ button
+/// grammar ([`paint_close_icon`]: 12.0 px span, 1.5 px stroke, `INK_SUB`
+/// idle / `PRIMARY` hover) inside the shared 24×24 hit rect, with the same
+/// hover wash the expand button rides.
 fn paint_close(ui: &mut egui::Ui, geo: &ShellGeometry) -> bool {
     // Q5: the ✕ is clickable — pointing-hand cursor on hover.
     let resp = ui
@@ -423,11 +410,7 @@ fn paint_close(ui: &mut egui::Ui, geo: &ShellGeometry) -> bool {
     if resp.hovered() {
         painter.rect_filled(geo.close, 0.0, processes::over(theme::BG, 0.1));
     }
-    let c = geo.close.center();
-    let d = 7.0;
-    let stroke = Stroke::new(1.5, theme::PRIMARY);
-    painter.line_segment([c + Vec2::new(-d, -d), c + Vec2::new(d, d)], stroke);
-    painter.line_segment([c + Vec2::new(d, -d), c + Vec2::new(-d, d)], stroke);
+    paint_close_icon(painter, geo.close, resp.hovered());
     label_node(ui.ctx(), "Close");
     resp.clicked()
 }

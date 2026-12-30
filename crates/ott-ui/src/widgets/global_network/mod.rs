@@ -7,14 +7,15 @@
 //! - **Ledger-first (E15 §1.1/§1.4):** the process-grouped endpoint table
 //!   (System Informer grammar) is the surface; the map/globe lenses
 //!   (GN4/GN5) are *lenses over the same rows*, never the only view.
-//! - **Filter = dim, not hide (r2 discord render):** process / proto / state
-//!   / country filters compose (AND); matching rows keep their ink, the rest
-//!   dim — "nothing is filtered out of the table". The ledger meta reports
-//!   `N of M rows` while any filter is active.
+//! - **Filter = dim, not hide (r2 discord render):** the process filter
+//!   (NC7 declutter retired the proto / state / country facets — the
+//!   toolbar pills are the surface's only filter now); matching rows keep
+//!   their ink, the rest dim — "nothing is filtered out of the table". The
+//!   ledger meta reports `N of M rows` while the filter is active.
 //! - **Honesty chips + footnotes (E15 §3.4/§4):** `GEO LOADED` / `GEO-OFFLINE`
-//!   and `PARTIAL-OWNERSHIP` annunciators, the `OWNERSHIP n/m`, `GEO` and
-//!   `CHURN` footnotes, and the pinned `SCOPE` line — *per-app country
-//!   / endpoints only, no per-peer MB/s without eBPF*.
+//!   and `PARTIAL-OWNERSHIP` annunciators and the ledger's `OWNERSHIP n/m`,
+//!   `GEO` and `CHURN` footnotes (NC7 retired the pinned `SCOPE` band —
+//!   the footer keeps the one quiet DB-IP CC BY 4.0 credit).
 //! - **Sharp grammar (P0.1):** rectilinear `0px` filter pills / cells,
 //!   1px `#5C5C5C` frames, white-inverted active cell; `#c40606` never fires
 //!   (no critical net state in this feature).
@@ -72,6 +73,12 @@ mod diag_tests;
 mod embedded_tests;
 #[cfg(test)]
 mod hub_tests;
+/// NC9: the ledger row-hover → lens highlight seam pins.
+#[cfg(test)]
+mod ledger_hover_tests;
+/// NC8: the ledger's column-overflow regression pins.
+#[cfg(test)]
+mod ledger_tests;
 #[cfg(test)]
 mod ports_tests;
 #[cfg(test)]
@@ -81,7 +88,7 @@ mod tests;
 
 use eframe::egui::{self, pos2, Rect, Vec2};
 use ott_core::{
-    owner_coverage, GeoResolver, GeoStatus, MockGeoDb, MockSocketProvider, OwnerCoverage, Proto,
+    owner_coverage, GeoResolver, GeoStatus, MockGeoDb, MockSocketProvider, OwnerCoverage,
     SocketProvider, SocketRow, SocketState,
 };
 
@@ -93,8 +100,6 @@ pub const UNRESOLVED: &str = "—";
 pub const LOCAL: &str = "LOCAL";
 /// Max process pills after `ALL` (toolbar overflow guard).
 pub const MAX_PILLS: usize = 6;
-/// Fixed display order for the state filter tokens (r2 STATE vocabulary).
-pub const STATE_ORDER: [&str; 4] = ["EST", "LISTEN", "UDP", "T-WAIT"];
 
 // UN5 line-budget split: the ledger vocabulary lives in `ledger.rs`,
 // re-exported here so every call site stays put (the `tokens.rs` precedent).
@@ -137,6 +142,14 @@ pub struct GlobalNetworkState {
     /// survives [`refresh_sample`](Self::refresh_sample) like the filters;
     /// empty = no filter, the full grouped ledger).
     ports_query: String,
+    /// NC5: the dynamic home `(lat, lon)` the locator resolved from the
+    /// host's cached public IP through the bundled DB-IP city table;
+    /// `None` (pending/unresolved) rides the design default home.
+    home: Option<(f32, f32)>,
+    /// NC9: the ledger row index (into [`rows`](Self::rows)) the pointer
+    /// rides right now — the lenses resolve it to its destination's arc +
+    /// marker highlight (the synthetic hover); `None` = off every row.
+    ledger_hover: Option<usize>,
 }
 
 impl GlobalNetworkState {
@@ -167,6 +180,8 @@ impl GlobalNetworkState {
             map2d: map_2d::Map2DView::default(),
             hub_tab: HubTab::default(),
             ports_query: String::new(),
+            home: None,
+            ledger_hover: None,
         }
     }
 
@@ -233,6 +248,35 @@ impl GlobalNetworkState {
         &self.ports_query
     }
 
+    /// NC5: the home `(lat, lon)` every lens paints through — the
+    /// locator-resolved city once it settles, else the design default
+    /// (40.7°N 74°W; the honest fallback, never a guessed home).
+    pub fn home_geo(&self) -> (f32, f32) {
+        self.home.unwrap_or((map_2d::HOME_LAT, map_2d::HOME_LON))
+    }
+
+    /// NC5: push the home locator's settled answer (the app's per-frame
+    /// poll): the globe view re-centers on the resolved home, keeping the
+    /// user's yaw/pitch/zoom offsets; `None` restores the design default
+    /// on both seams (they never diverge).
+    pub fn set_home(&mut self, home: Option<(f32, f32)>) {
+        self.home = home;
+        self.globe.home = home.unwrap_or((map_2d::HOME_LAT, map_2d::HOME_LON));
+    }
+
+    /// NC9: the ledger row index the pointer rides (the ledger's row-hover
+    /// pass writes it every frame; `None` = off every row).
+    pub fn ledger_hover(&self) -> Option<usize> {
+        self.ledger_hover
+    }
+
+    /// NC9: push the ledger's hovered row (the ledger's per-frame write;
+    /// the lenses resolve it to the arc + marker highlight — the synthetic
+    /// hover that mirrors the pointer-hover focus grammar).
+    pub fn set_ledger_hover(&mut self, row: Option<usize>) {
+        self.ledger_hover = row;
+    }
+
     /// The globe view (yaw/pitch drag rotation, GN5).
     pub fn globe(&self) -> &globe_3d::GlobeView {
         &self.globe
@@ -262,21 +306,6 @@ impl GlobalNetworkState {
     /// Set the process filter (`None` = ALL pill).
     pub fn set_process(&mut self, name: Option<&str>) {
         self.filters.process = name.map(str::to_owned);
-    }
-
-    /// Set the proto filter (`None` = ALL cell).
-    pub fn set_proto(&mut self, proto: Option<Proto>) {
-        self.filters.proto = proto;
-    }
-
-    /// Set the state-token filter (`None` = ALL cell).
-    pub fn set_state(&mut self, token: Option<&str>) {
-        self.filters.state = token.map(str::to_owned);
-    }
-
-    /// Set the country-label filter (`None` = ALL cell).
-    pub fn set_cc(&mut self, cc: Option<&str>) {
-        self.filters.cc = cc.map(str::to_owned);
     }
 
     /// Record one poll's churn deltas (the toolbar `60s churn` note).
@@ -358,11 +387,12 @@ impl GlobalNetworkState {
         c
     }
 
-    /// The header meta line (r2 verbatim grammar).
+    /// The header meta line (r2 grammar; NC7 retired the `socket-table
+    /// layer` run — the hero counts stay).
     pub fn header_meta(&self) -> String {
         let (est, listen, udp, twait) = self.counts();
         format!(
-            "{} · user {} · socket-table layer · EST {est} · LISTEN {listen} · UDP {udp} · TIME_WAIT {twait}",
+            "{} · user {} · EST {est} · LISTEN {listen} · UDP {udp} · TIME_WAIT {twait}",
             self.host, self.user
         )
     }
@@ -391,12 +421,12 @@ fn zip_ledger(row: SocketRow, geo: GeoLabel) -> LedgerRow {
 }
 
 /// Renders the whole Global Network surface into the shell content `rect`:
-/// header-band extras (meta + chips) → filter toolbar → proto/state/cc
-/// filter band → body (the active lens — GN4 2D map or GN5 3D globe — left,
-/// ledger right) → the pinned honest-scope band. PA10: the `geo` install
-/// view drives the GEO-OFFLINE empty state; the returned action fires when
-/// its `[DOWNLOAD GEOIP DB]` button was clicked (the app starts the
-/// downloader).
+/// header-band extras (meta + chips) → filter toolbar → body (the active
+/// lens — GN4 2D map or GN5 3D globe — left, ledger right) → the
+/// decluttered footer (NC7: the one quiet DB-IP credit). PA10: the `geo`
+/// install view drives the GEO-OFFLINE empty state; the returned action
+/// fires when its `[DOWNLOAD GEOIP DB]` button was clicked (the app starts
+/// the downloader).
 pub fn render(
     ui: &mut egui::Ui,
     rect: Rect,
@@ -407,10 +437,12 @@ pub fn render(
     render_body(ui, rect, state, geo)
 }
 
-/// UN4: the GN body pipeline below the header band — toolbar → filter band
-/// → lens/ledger body → pinned honest band. [`render`] runs it over the
-/// whole content rect; the tabbed hub runs it into the GLOBAL tab's body
-/// rect (identical behavior over the same shared state).
+/// UN4: the GN body pipeline below the header band — toolbar → lens/ledger
+/// body → decluttered footer (NC7: the proto/state/cc filter band and the
+/// pinned honest-scope band are retired). NC9: the ledger paints ahead of
+/// the lens so its row-hover write lands the same frame. [`render`] runs
+/// it over the whole content rect; the tabbed hub runs it into the GLOBAL
+/// tab's body rect (identical behavior over the same shared state).
 pub fn render_body(
     ui: &mut egui::Ui,
     rect: Rect,
@@ -419,20 +451,15 @@ pub fn render_body(
 ) -> Option<crate::widgets::geo_install::GeoAction> {
     let toolbar = Rect::from_min_size(rect.min, Vec2::new(rect.width(), chrome::TOOLBAR_H));
     chrome::paint_toolbar(ui, toolbar, state);
-    let filt = Rect::from_min_size(
-        pos2(rect.min.x, toolbar.max.y),
-        Vec2::new(rect.width(), chrome::FILT_H),
+    let footer = Rect::from_min_size(
+        pos2(rect.min.x, rect.max.y - chrome::FOOTER_H),
+        Vec2::new(rect.width(), chrome::FOOTER_H),
     );
-    chrome::paint_filter_band(ui, filt, state);
-    let honest = Rect::from_min_size(
-        pos2(rect.min.x, rect.max.y - chrome::HONEST_H),
-        Vec2::new(rect.width(), chrome::HONEST_H),
-    );
-    chrome::paint_honest_band(ui, honest, state);
-    let body_top = filt.max.y + 6.0;
+    chrome::paint_footer(ui, footer);
+    let body_top = toolbar.max.y + 6.0;
     let body = Rect::from_min_max(
         pos2(rect.min.x, body_top),
-        pos2(rect.max.x, (honest.min.y - 8.0).max(body_top)),
+        pos2(rect.max.x, (footer.min.y - 8.0).max(body_top)),
     );
     let split = (body.width() - chrome::COL_GAP) * chrome::LEFT_COL_FRAC;
     let left = Rect::from_min_size(body.min, Vec2::new(split, body.height()));
@@ -443,15 +470,18 @@ pub fn render_body(
             body.height(),
         ),
     );
-    let action = match state.lens_mode() {
+    // NC9: the ledger paints FIRST — its row-hover pass writes
+    // `ledger_hover` on the shared state, and the lenses (painted after)
+    // resolve it to the arc + marker highlight in the SAME frame (the two
+    // columns are disjoint rects, so the paint order carries no z-order).
+    ledger::paint_ledger(ui, right, state);
+    match state.lens_mode() {
         LensMode::Map2D => map_2d::paint_lens(ui, left, state, geo),
         LensMode::Globe3D => {
             globe_3d::paint_lens(ui, left, state);
             None
         }
-    };
-    ledger::paint_ledger(ui, right, state);
-    action
+    }
 }
 
 /// Register painter-only text as an `accesskit::Role::Label` node (the

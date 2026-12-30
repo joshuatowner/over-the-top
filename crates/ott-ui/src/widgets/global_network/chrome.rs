@@ -1,7 +1,10 @@
 //! GN3 chrome bands: the header-band extras (meta line + `GEO LOADED` /
 //! `PARTIAL-OWNERSHIP` annunciators), the filter toolbar (sharp process
-//! pills + 60 s churn note), the proto/state/cc filter band, the reserved
-//! lens frame (GN4 paints the map inside) and the pinned honest-scope band.
+//! pills + 60 s churn note), the reserved lens frame (GN4 paints the map
+//! inside) and the decluttered footer. NC7 retired the proto/state/cc
+//! filter band, the pinned `SCOPE` band and the `socket-table` surface
+//! note — the footer keeps the one quiet CC BY 4.0 credit the bundled
+//! DB-IP Lite license requires.
 //!
 //! Sharp rectilinear grammar throughout (P0.1): 0px corners, 1px `#5C5C5C`
 //! frames, white-inverted active cells; `#c40606` never fires here (no
@@ -23,19 +26,19 @@ use super::{label_node, GlobalNetworkState, LensMode};
 
 /// Toolbar band height (process pills + churn note).
 pub const TOOLBAR_H: f32 = 36.0;
-/// Filter band height (proto / state / cc segmented cells).
-pub const FILT_H: f32 = 28.0;
-/// Honest-scope band height (two lines pinned to the surface bottom).
-pub const HONEST_H: f32 = 44.0;
+/// Footer band height (NC7: the one quiet credit line pinned to the
+/// surface bottom — the retired honest-scope band's 44px two-line budget
+/// shrinks to a single tiny row).
+pub const FOOTER_H: f32 = 16.0;
 /// Shared cell/pill height (P0.1 annunciator band).
 pub const CELL_H: f32 = 20.0;
 /// Cell side padding.
 pub const CELL_PAD_X: f32 = 9.0;
 /// Gap between adjacent process pills.
 pub const PILL_GAP: f32 = 8.0;
-/// Gap between filter controls (proto / state / cc).
+/// Gap between the lens toggle and the toolbar content that follows it.
 pub const SEG_GAP: f32 = 16.0;
-/// Caption-to-frame gap inside a filter control.
+/// Gap between the `FILTER` caption and the first pill.
 pub const CAP_GAP: f32 = 8.0;
 /// Lens frame caption strip height.
 pub const CAP_H: f32 = 24.0;
@@ -45,20 +48,12 @@ pub const COL_GAP: f32 = 12.0;
 pub const LEFT_COL_FRAC: f32 = 0.615;
 /// The filter-row caption (r2 verbatim).
 pub const FILTER_CAP: &str = "FILTER";
-/// Pinned-band lead (r2 verbatim).
-pub const HONEST_LABEL: &str = "SCOPE";
-/// The pinned scope line (footnote, r2 verbatim).
-pub const HONEST_SCOPE: &str =
-    "per-app country / endpoints only — no per-peer MB/s or RTT without eBPF or active probing.";
-/// Geo attribution line (GEO LOADED mode): the CC BY 4.0 credit the DB-IP
-/// Lite license requires (T6b), plus the surface's honesty contract.
-pub const GEO_ATTRIBUTION: &str = "GeoIP: offline DB-IP Lite — IP Geolocation by DB-IP (https://db-ip.com) · CC BY 4.0 · endpoint list in-memory only, never persisted · zero network geolocation calls.";
-/// Geo attribution line (GEO-OFFLINE degrade, E15 §3.4): PA10 replaced the
-/// passive drop-path hint with the one-click install pointer (the map
-/// lens's `[DOWNLOAD GEOIP DB]` button carries the source + license).
-pub const GEO_OFFLINE_NOTE: &str = "GeoIP: no DB loaded — one-click DB-IP Lite install available in the map lens · endpoint list in-memory only, never persisted · zero network geolocation calls.";
-/// Surface footer right note (r2 verbatim).
-pub const SURFACE_NOTE: &str = "socket-table layer · /proc/net";
+/// The footer's single quiet credit (NC7 declutter): the CC BY 4.0
+/// attribution the bundled DB-IP Lite license requires wherever its data
+/// is shown — one tiny line; the retired honest band's scope line and
+/// surface note are gone (the honesty story rides the header chips + the
+/// ledger footnotes).
+pub const GEO_CREDIT: &str = "GeoIP: DB-IP Lite (db-ip.com) · CC BY 4.0";
 /// Lens frame caption + projection meta (GN4 paints the body inside).
 pub const LENS_CAP: &str = "LENS · 2D EQUIRECTANGULAR";
 pub const LENS_META_OFFLINE: &str = "projection: plate carrée · GEO-OFFLINE";
@@ -74,21 +69,6 @@ pub struct FilterPill {
     pub label: String,
     /// The pill rect (hit area == paint area).
     pub rect: Rect,
-}
-
-/// One segmented filter control (proto / state / cc): caption + cell row.
-#[derive(Debug, Clone, PartialEq)]
-pub struct SegControl {
-    /// Caption label painted left of the frame.
-    pub caption: &'static str,
-    /// Cell labels (index 0 is always `ALL`).
-    pub labels: Vec<String>,
-    /// Active cell index (the filter's current value, `ALL` = 0).
-    pub active: usize,
-    /// The framed cell row rect.
-    pub frame: Rect,
-    /// Per-cell rects (index-aligned with `labels`).
-    pub cells: Vec<Rect>,
 }
 
 /// The `[2D MAP │ 3D GLOBE]` lens-toggle rect at the toolbar head (r2
@@ -143,68 +123,6 @@ pub fn pill_layout(ctx: &egui::Context, band: Rect, state: &GlobalNetworkState) 
         out.push(FilterPill { label, rect });
     }
     out
-}
-
-/// Pure segmented-control layout (the painter and the click tests share
-/// it): proto → state → cc left-to-right, each `CAPTION [cells]`; controls
-/// that overflow the band are dropped whole.
-pub fn seg_layouts(ctx: &egui::Context, band: Rect, state: &GlobalNetworkState) -> Vec<SegControl> {
-    let f = state.filters();
-    let mut defs: Vec<(&'static str, Vec<String>, usize)> = Vec::new();
-    let proto_opts = state.proto_options();
-    let proto_active = match f.proto {
-        None => "ALL",
-        Some(ott_core::Proto::Tcp) => "TCP",
-        Some(ott_core::Proto::Udp) => "UDP",
-    };
-    let proto_idx = active_index(&proto_opts, proto_active);
-    defs.push(("PROTO", proto_opts, proto_idx));
-    let state_opts = state.state_options();
-    let state_active = f.state.clone().unwrap_or_else(|| "ALL".to_owned());
-    let state_idx = active_index(&state_opts, &state_active);
-    defs.push(("STATE", state_opts, state_idx));
-    let cc_opts = state.cc_options();
-    let cc_active = f.cc.clone().unwrap_or_else(|| "ALL".to_owned());
-    let cc_idx = active_index(&cc_opts, &cc_active);
-    defs.push(("CC", cc_opts, cc_idx));
-    let mut out = Vec::new();
-    let mut x = band.min.x;
-    for (caption, labels, active) in defs {
-        let cap_w = processes::measure(ctx, theme::exo(theme::MICRO_SIZE), caption);
-        let cell_ws: Vec<f32> = labels
-            .iter()
-            .map(|l| processes::measure(ctx, theme::exo(theme::TAG_SIZE), l) + 2.0 * CELL_PAD_X)
-            .collect();
-        let w = cap_w + CAP_GAP + cell_ws.iter().sum::<f32>();
-        if x + w > band.max.x {
-            break;
-        }
-        let cy = band.min.y + (FILT_H - CELL_H) / 2.0;
-        let frame_x = x + cap_w + CAP_GAP;
-        let mut cells = Vec::new();
-        let mut cx = frame_x;
-        for cw in &cell_ws {
-            cells.push(Rect::from_min_size(
-                Pos2::new(cx, cy),
-                Vec2::new(*cw, CELL_H),
-            ));
-            cx += cw;
-        }
-        out.push(SegControl {
-            caption,
-            labels,
-            active,
-            frame: Rect::from_min_size(Pos2::new(frame_x, cy), Vec2::new(cx - frame_x, CELL_H)),
-            cells,
-        });
-        x = cx + SEG_GAP;
-    }
-    out
-}
-
-/// Index of `label` in `labels` (defensive: falls back to the ALL cell).
-fn active_index(labels: &[String], label: &str) -> usize {
-    labels.iter().position(|l| l == label).unwrap_or(0)
 }
 
 /// Header-band extras: the meta line right of the shell title and the
@@ -288,45 +206,6 @@ pub fn paint_toolbar(ui: &mut egui::Ui, band: Rect, state: &mut GlobalNetworkSta
             theme::exo(theme::MICRO_SIZE),
             theme::INK_DIM,
         );
-    }
-}
-
-/// The proto / state / cc filter band: caption + segmented cells; a cell
-/// click sets the facet (`ALL` clears it).
-pub fn paint_filter_band(ui: &mut egui::Ui, band: Rect, state: &mut GlobalNetworkState) {
-    for ctl in seg_layouts(ui.ctx(), band, state) {
-        let cap_w = processes::measure(ui.ctx(), theme::exo(theme::MICRO_SIZE), ctl.caption);
-        label_node(ui.ctx(), ctl.caption);
-        ui.painter().text(
-            Pos2::new(ctl.frame.min.x - CAP_GAP - cap_w, ctl.frame.center().y),
-            Align2::LEFT_CENTER,
-            ctl.caption,
-            theme::exo(theme::MICRO_SIZE),
-            theme::INK_DIM,
-        );
-        let mut clicked: Option<usize> = None;
-        for (i, cell) in ctl.cells.iter().enumerate() {
-            if paint_cell(ui, *cell, &ctl.labels[i], i == ctl.active) && clicked.is_none() {
-                clicked = Some(i);
-            }
-        }
-        if let Some(i) = clicked {
-            apply_seg_click(state, ctl.caption, &ctl.labels[i]);
-        }
-    }
-}
-
-/// Route a segmented-cell click onto the matching filter facet.
-fn apply_seg_click(state: &mut GlobalNetworkState, caption: &str, label: &str) {
-    match caption {
-        "PROTO" => state.set_proto(match label {
-            "TCP" => Some(ott_core::Proto::Tcp),
-            "UDP" => Some(ott_core::Proto::Udp),
-            _ => None,
-        }),
-        "STATE" => state.set_state(if label == "ALL" { None } else { Some(label) }),
-        "CC" => state.set_cc(if label == "ALL" { None } else { Some(label) }),
-        _ => {}
     }
 }
 
@@ -428,9 +307,12 @@ pub fn paint_lens_frame(ui: &mut egui::Ui, rect: Rect, state: &GlobalNetworkStat
     );
 }
 
-/// The pinned honest-scope band (r2 verbatim): lead + scope line, the geo
-/// attribution line and the surface note right.
-pub fn paint_honest_band(ui: &mut egui::Ui, rect: Rect, state: &GlobalNetworkState) {
+/// The decluttered footer (NC7): one tiny quiet line — the CC BY 4.0
+/// credit the bundled DB-IP Lite license requires — right-anchored in the
+/// surface's bottom band over the shared hairline. The old band's `SCOPE`
+/// lead, scope line and `socket-table` surface note are retired (the
+/// honesty story rides the header chips + the ledger footnotes).
+pub fn paint_footer(ui: &mut egui::Ui, rect: Rect) {
     let ctx = ui.ctx();
     let painter = ui.painter();
     painter.hline(
@@ -438,42 +320,12 @@ pub fn paint_honest_band(ui: &mut egui::Ui, rect: Rect, state: &GlobalNetworkSta
         rect.min.y,
         Stroke::new(1.0, theme::SECONDARY),
     );
-    let cy1 = rect.min.y + 16.0;
-    label_node(ctx, HONEST_LABEL);
+    let cy = rect.min.y + rect.height() / 2.0;
+    label_node(ctx, GEO_CREDIT);
     painter.text(
-        Pos2::new(rect.min.x, cy1),
-        Align2::LEFT_CENTER,
-        HONEST_LABEL,
-        theme::exo_bold(theme::MICRO_SIZE),
-        theme::PRIMARY,
-    );
-    let lead_w = processes::measure(ctx, theme::exo_bold(theme::MICRO_SIZE), HONEST_LABEL);
-    label_node(ctx, HONEST_SCOPE);
-    painter.text(
-        Pos2::new(rect.min.x + lead_w + 12.0, cy1),
-        Align2::LEFT_CENTER,
-        HONEST_SCOPE,
-        theme::exo(theme::TAG_SIZE),
-        theme::INK_SUB,
-    );
-    let geo_line = match state.geo() {
-        ott_core::GeoStatus::Loaded { .. } => GEO_ATTRIBUTION,
-        _ => GEO_OFFLINE_NOTE,
-    };
-    let cy2 = rect.min.y + 32.0;
-    label_node(ctx, geo_line);
-    painter.text(
-        Pos2::new(rect.min.x, cy2),
-        Align2::LEFT_CENTER,
-        geo_line,
-        theme::exo(theme::MICRO_SIZE),
-        theme::INK_DIM,
-    );
-    label_node(ctx, SURFACE_NOTE);
-    painter.text(
-        Pos2::new(rect.max.x, cy2),
+        Pos2::new(rect.max.x, cy),
         Align2::RIGHT_CENTER,
-        SURFACE_NOTE,
+        GEO_CREDIT,
         theme::exo(theme::MICRO_SIZE),
         theme::INK_DIM,
     );

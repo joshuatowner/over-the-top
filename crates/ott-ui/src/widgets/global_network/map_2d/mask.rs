@@ -151,11 +151,20 @@ pub const LAND_BITS: [u128; 127] = [
 
 /// Whether cell `(col, row)` is land (defensive out-of-range → `false`).
 pub fn is_land(col: usize, row: usize) -> bool {
-    if row >= ROWS || col >= COLS {
+    is_land_in(&LAND_BITS, COLS, ROWS, col, row)
+}
+
+/// The shared land-bitset probe: whether cell `(col, row)` of a `cols`-wide,
+/// `rows`-tall row-major LSB-first `[u128]` bitset is land (defensive
+/// out-of-range → `false`). The 2° base grid and the v0137 NC2 LOD tiers
+/// ([`super::mask_1deg`] / [`super::mask_halfdeg`]) all read through this
+/// one seam.
+pub fn is_land_in(bits: &[u128], cols: usize, rows: usize, col: usize, row: usize) -> bool {
+    if row >= rows || col >= cols {
         return false;
     }
-    let idx = row * COLS + col;
-    (LAND_BITS[idx / 128] >> (idx % 128)) & 1 == 1
+    let idx = row * cols + col;
+    (bits[idx / 128] >> (idx % 128)) & 1 == 1
 }
 
 /// Total land-dot count (test seam for the mask contract).

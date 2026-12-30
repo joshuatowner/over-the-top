@@ -7,7 +7,7 @@
 //! - **Lens, not surface (E15 §1.1):** the map paints *inside* the GN3 lens
 //!   frame over the same socket rows; the ledger stays the primary surface.
 //!   Arcs / markers cover ESTABLISHED rows with a resolvable country; LOCAL,
-//!   unresolved and listener rows stay ledger-only (the legend says so).
+//!   unresolved and listener rows stay ledger-only (the ledger carries them).
 //! - **One arc per destination (G1):** ESTABLISHED rows sharing a destination
 //!   — `(city, cc)` when the City DB resolved one, bare `cc` for Country-DB
 //!   rows — dedupe into a single arc + marker landing directly on the exact
@@ -16,7 +16,7 @@
 //!   non-matching arcs / markers dim to `#5C5C5C` — never hidden.
 //! - **GEO-OFFLINE (E15 §3.4):** continent geometry + arcs hide behind the
 //!   centered one-click install stack (PA10 [`crate::widgets::geo_install`]);
-//!   the tally band keeps honest counts.
+//!   the ledger keeps the honest rows.
 //! - **Hover lock (QW5d):** the pointer over the lens body locks the nearest
 //!   endpoint dot (6px) or arc sweep (4px) — the row's arc + marker light up
 //!   together (hover outranks the filter dim) and the crisp tooltip (`CC · n`
@@ -45,11 +45,11 @@
 //! Projection: true plate carrée over the frame body — longitude linear over
 //! −180..180, latitude linear over a +78..−58 crop (the r2 sheet's framing;
 //! the high Arctic / Antarctica fall outside the lens). The home marker sits
-//! at the r2 design home (40.7°N 74°W): v1 has no home geolocation (LOCAL
-//! rows reveal nothing), so the constant is the documented design default.
+//! at the locator-resolved city (NC5: the host's cached public IP through
+//! the bundled DB-IP table), falling back to the r2 design home
+//! (40.7°N 74°W) while the locator is pending/unresolved.
 
 mod arcs;
-pub(crate) mod bands;
 /// AB3 (Algo 3): the weighted-halo hover grammar — √-weighted idle halo
 /// rings, the focus-dim floor ink, the sub-line fan at relaxed true
 /// bearings and the anchored roster placement. Every seam is pure except
@@ -68,6 +68,11 @@ pub mod hover;
 /// world dots once per (body rect, ppp) and ride one `Shape::Mesh` per frame.
 pub(crate) mod land_mesh;
 pub mod mask;
+/// v0137 NC2: the 1° and 0.5° LOD tiers of the land-dot mask — baked from
+/// the same NE 110m fine raster as [`mask`] (any-of-sub-cell, nest-consistent
+/// with the shipped 2° bitset); the NC3 zoom cross-fade reads them.
+pub mod mask_1deg;
+pub mod mask_halfdeg;
 /// The world painter split (the line-budget precedent): everything inside
 /// the lens body — graticule / continents / arcs / markers / the hover layer.
 mod world;
@@ -93,7 +98,7 @@ mod ink_tests;
 #[cfg(test)]
 mod land_mesh_tests;
 #[cfg(test)]
-mod tally_tests;
+mod mask_lod_tests;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
@@ -102,11 +107,12 @@ mod view_tests;
 use eframe::egui::{self, Color32, Pos2, Rect, Vec2};
 use ott_core::{GeoStatus, SocketState};
 
-use crate::widgets::global_network::{chrome, GlobalNetworkState, LOCAL, UNRESOLVED};
+use crate::widgets::global_network::{chrome, GlobalNetworkState, LedgerRow, LOCAL, UNRESOLVED};
 
-/// Design home latitude (r2 reference; v1 has no home geolocation).
+/// Design-default home latitude (the r2 reference; NC5: the locator-resolved
+/// home overrides it — [`super::GlobalNetworkState::home_geo`] is the seam).
 pub const HOME_LAT: f32 = 40.7;
-/// Design home longitude (r2 reference).
+/// Design-default home longitude (NC5: overridden by the resolved home).
 pub const HOME_LON: f32 = -74.0;
 /// Latitude crop top of the lens (the r2 sheet frames 78°N..58°S).
 pub const LAT_TOP: f32 = 78.0;
@@ -119,21 +125,6 @@ pub const DOT_R: f32 = 1.2;
 /// grammar pops against the continents at both the embedded and the pop-out
 /// scales. The 2° mask and [`DOT_R`] stay verbatim — only the ink steps down.
 pub const LAND_INK: Color32 = Color32::from_rgb(0x45, 0x45, 0x45);
-/// Tally band height (`REMOTE COUNTRIES` caption + chips).
-pub const TALLY_H: f32 = 30.0;
-/// Legend band height (glyph swatches + the ledger-only note).
-pub const LEGEND_H: f32 = 16.0;
-/// Gap between the stacked lens bands.
-pub const BAND_GAP: f32 = 8.0;
-/// Chip side padding (the r2 chip grammar).
-pub const CHIP_PAD_X: f32 = 8.0;
-/// Gap between a chip's cc label and its count.
-pub const CHIP_GAP: f32 = 8.0;
-/// Gap between adjacent tally chips.
-pub const CHIP_STEP: f32 = 8.0;
-/// Tally caption (r2 verbatim).
-pub const REMOTE_COUNTRIES: &str = "REMOTE COUNTRIES";
-
 /// Approximate country centroids for the marker lens (`cc → (lat, lon)`).
 /// A cc absent from the table draws no marker / arc — the ledger-only
 /// degrade (the E10 per-field pattern), never a wrong dot.
@@ -314,6 +305,34 @@ pub fn dest_groups(state: &GlobalNetworkState) -> Vec<DestGroup> {
     groups
 }
 
+/// NC9: the dedup destination key of one ledger row — `(cc, city)` with the
+/// city's empty-string filter, exactly [`dest_groups`]'s group key — or
+/// `None` when the row is not plottable (non-EST, LOCAL / unresolved). The
+/// lenses match it against their plan entries to resolve the ledger's row
+/// hover to an arc + marker (the NC9 synthetic-hover seam).
+pub fn row_dest_key(row: &LedgerRow) -> Option<(String, Option<String>)> {
+    if row.row.state != SocketState::Established {
+        return None;
+    }
+    if row.cc == LOCAL || row.cc == UNRESOLVED {
+        return None;
+    }
+    Some((
+        row.cc.clone(),
+        row.city
+            .as_deref()
+            .filter(|c| !c.is_empty())
+            .map(str::to_owned),
+    ))
+}
+
+/// NC9: the hovered ledger row's destination key — [`row_dest_key`] over
+/// [`GlobalNetworkState::ledger_hover`]'s row (`None` = no row hovered /
+/// the index is out of bounds after a sample swap).
+pub fn hover_dest_key(state: &GlobalNetworkState) -> Option<(String, Option<String>)> {
+    row_dest_key(state.rows().get(state.ledger_hover()?)?)
+}
+
 /// The arc plan: one entry per dedup destination (G1) with a resolvable,
 /// plottable country (LOCAL / unresolved / centroid-less rows stay
 /// ledger-only). Same-destination rows fold into a single arc landing on the
@@ -347,8 +366,10 @@ pub fn arc_plan(state: &GlobalNetworkState, proj: Projection) -> Vec<ArcPlan> {
         .collect()
 }
 
-/// The EST-only country tally (the r2 `REMOTE COUNTRIES` chips): count-desc
-/// with first-appearance tiebreak, then `LOCAL`, then [`Unresolved`] last.
+/// The EST-only country tally (NC7 retired the `REMOTE COUNTRIES` chip
+/// band — the tally now seeds the quiet-label budget's priority order):
+/// count-desc with first-appearance tiebreak, then `LOCAL`, then
+/// [`Unresolved`] last.
 pub fn est_tally(state: &GlobalNetworkState) -> Vec<(String, usize)> {
     let mut counts: Vec<(String, usize)> = Vec::new();
     for row in state
@@ -378,27 +399,28 @@ pub fn est_tally(state: &GlobalNetworkState) -> Vec<(String, usize)> {
 }
 
 /// The map-lens body inside the GN3 frame: the frame interior below the
-/// caption hairline, above the stacked tally + legend bands (the r2 sheet's
-/// framing). The single geometry seam — [`paint_lens`] paints it, the hover
-/// probe (QW5d) and the preview harness aim through it.
+/// caption hairline down to the frame's bottom edge (NC7 declutter retired
+/// the tally + legend bands that used to stack below it — the body owns
+/// the whole column). The single geometry seam — [`paint_lens`] paints it,
+/// the hover probe (QW5d) and the preview harness aim through it.
 pub fn lens_body(rect: Rect) -> Rect {
     Rect::from_min_max(
         Pos2::new(rect.min.x + 1.0, rect.min.y + chrome::CAP_H + 1.0),
         Pos2::new(
             rect.max.x - 1.0,
-            (rect.max.y - TALLY_H - LEGEND_H - 2.0 * BAND_GAP).max(rect.min.y + chrome::CAP_H),
+            (rect.max.y - 1.0).max(rect.min.y + chrome::CAP_H),
         ),
     )
 }
 
 /// Renders the whole left lens column: the reserved GN3 frame (caption +
-/// hairline), the map body inside it, the `REMOTE COUNTRIES` tally band and
-/// the ledger-only legend pinned to the column bottom. NM2: the body
-/// allocation doubles as the interaction surface (wheel zoom / drag pan /
-/// double-click + pill reset) over the shared [`Map2DView`] on `state`. The
-/// GEO-OFFLINE empty state routes through [`crate::widgets::geo_install`]
-/// (PA10): the returned action fires when the `[DOWNLOAD GEOIP DB]` button
-/// was clicked.
+/// hairline) and the map body inside it (NC7 declutter retired the
+/// `REMOTE COUNTRIES` tally band + the ledger-only legend below it). NM2:
+/// the body allocation doubles as the interaction surface (wheel zoom /
+/// drag pan / double-click + pill reset) over the shared [`Map2DView`] on
+/// `state`. The GEO-OFFLINE empty state routes through
+/// [`crate::widgets::geo_install`] (PA10): the returned action fires when
+/// the `[DOWNLOAD GEOIP DB]` button was clicked.
 pub fn paint_lens(
     ui: &mut egui::Ui,
     rect: Rect,
@@ -420,16 +442,5 @@ pub fn paint_lens(
             action = crate::widgets::geo_install::paint_lens_offline(ui, body, geo);
         }
     }
-    let tally = est_tally(state);
-    let tally_band = Rect::from_min_size(
-        Pos2::new(rect.min.x, body.max.y + BAND_GAP),
-        Vec2::new(rect.width(), TALLY_H),
-    );
-    bands::paint_tally_band(ui, tally_band, &tally, state.filters().is_active());
-    let legend_band = Rect::from_min_size(
-        Pos2::new(rect.min.x, rect.max.y - LEGEND_H),
-        Vec2::new(rect.width(), LEGEND_H),
-    );
-    bands::paint_legend(ui, legend_band, &tally);
     action
 }

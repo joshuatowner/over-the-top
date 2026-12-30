@@ -38,8 +38,9 @@ const BTN_H: f32 = 38.0;
 const GAP: f32 = 10.0;
 /// Feedback banner band height.
 const BANNER_H: f32 = 24.0;
-/// Close (✕) hit area side.
-const CLOSE: f32 = 24.0;
+/// Close (✕) hit area side — the shared NC10 ✕/⛶ button grammar
+/// (`detail_shell::BTN_HIT`); the expand button reserves the same square.
+const CLOSE: f32 = detail_shell::BTN_HIT;
 /// Gap kept between the close button and the header usage run.
 const CLOSE_GAP: f32 = 10.0;
 /// Panel size cap and minimum screen margin around it.
@@ -114,8 +115,9 @@ pub struct ModalGeometry {
     /// Close (✕) hit area at the panel's top-right.
     pub close: Rect,
     /// F1: expand/restore hit area — the unframed button (FUP4: matched to
-    /// the ✕ close) left of the ✕ in the header band (this modal has no
-    /// `ESC` hint, so the button sits directly left of the ✕).
+    /// the ✕ close, NC10: the shared button grammar) directly left of the ✕
+    /// in the header band (as every detail surface lays it out — NC10
+    /// retired the shell header's `ESC` hint).
     pub expand: Rect,
 }
 
@@ -174,8 +176,8 @@ pub fn modal_geometry(screen: Rect, banner_shown: bool, expanded: bool) -> Modal
         Pos2::new(panel.max.x - PAD - CLOSE, panel.min.y + PAD - 3.0),
         Vec2::new(CLOSE, CLOSE),
     );
-    // F1: the expand/restore button sits directly left of the ✕ (this
-    // modal carries no `ESC` hint), centered on the header line.
+    // F1: the expand/restore button sits directly left of the ✕, centered
+    // on the header line — the shared NC10 header layout (no `ESC` hint).
     let expand = Rect::from_min_size(
         Pos2::new(
             panel.max.x - PAD - CLOSE - CLOSE_GAP - detail_shell::EXPAND,
@@ -412,7 +414,11 @@ fn paint_buttons(
     }
 }
 
-/// Top-right close (✕) drawn as two strokes (font-glyph independent).
+/// Top-right close (✕) drawn as two strokes (font-glyph independent) —
+/// NC10: the shared ✕/⛶ button grammar (`detail_shell::paint_close_icon`:
+/// 12.0 px span, 1.5 px stroke, `INK_SUB` idle / `PRIMARY` hover) inside
+/// the shared 24×24 hit rect, with the same hover wash the expand button
+/// rides.
 fn paint_close(ui: &mut egui::Ui, geo: &ModalGeometry) -> bool {
     // Q5: the ✕ is clickable — pointing-hand cursor on hover.
     let resp = ui
@@ -422,11 +428,7 @@ fn paint_close(ui: &mut egui::Ui, geo: &ModalGeometry) -> bool {
     if resp.hovered() {
         painter.rect_filled(geo.close, 0.0, processes::over(theme::BG, 0.1));
     }
-    let c = geo.close.center();
-    let d = 7.0;
-    let stroke = Stroke::new(1.5, theme::PRIMARY);
-    painter.line_segment([c + Vec2::new(-d, -d), c + Vec2::new(d, d)], stroke);
-    painter.line_segment([c + Vec2::new(d, -d), c + Vec2::new(-d, d)], stroke);
+    detail_shell::paint_close_icon(painter, geo.close, resp.hovered());
     label_node(ui.ctx(), "Close");
     resp.clicked()
 }

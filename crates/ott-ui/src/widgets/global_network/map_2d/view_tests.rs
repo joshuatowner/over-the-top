@@ -263,7 +263,7 @@ fn hit_test_follows_the_zoomed_plan() {
     let at = plan[focus].at;
     assert!(body.contains(at), "the focused landing rides the window");
     assert_eq!(
-        hit_test(at, &plan, home, body),
+        hit_test(at, &plan, home, &proj),
         Some(Hit::Dot(focus)),
         "the zoomed landing locks its plan entry"
     );

@@ -40,6 +40,9 @@ fn geometry_places_buttons_and_close() {
     assert_eq!(geo.buttons[0].height(), BTN_H);
     assert_eq!(geo.buttons[0].min.y, geo.panel.max.y - 10.0 - BTN_H);
 
+    // NC10: the close button rides the shared ✕/⛶ grammar — the 24×24 hit
+    // rect derives from the one `detail_shell::BTN_HIT` constant.
+    assert_eq!(CLOSE, detail_shell::BTN_HIT);
     assert_eq!(geo.close.width(), CLOSE);
     assert_eq!(geo.close.max.x, geo.panel.max.x - PAD);
     assert_eq!(geo.close.center().y, geo.panel.min.y + PAD + TEXT_H / 2.0);
@@ -256,4 +259,81 @@ fn expand_button_click_toggles_the_state() {
         },
     );
     assert!(!state.expanded, "a second click restores");
+}
+
+/// NC8: every PID-table cell strict-fits its column span — a u32-max pid,
+/// an 80-char name, a 305-char command and wide cpu/mem readouts all
+/// ellipsize inside their own columns instead of bleeding into the
+/// neighbouring column (the small screen squeezes every column below its
+/// verbatim width, forcing all five overruns).
+#[test]
+fn pid_row_cells_ellipsis_fit_their_columns() {
+    use ott_core::ProcessInstance;
+
+    let group = ProcessGroup {
+        name: "victim".to_owned(),
+        cpu: 0.0,
+        mem: 0,
+        processes: vec![ProcessInstance {
+            pid: u32::MAX,
+            name: "n".repeat(80),
+            command: format!("/opt/{}", "c".repeat(300)),
+            cpu: 350.0,
+            mem: u64::MAX,
+        }],
+    };
+    let inst = &group.processes[0];
+    // Small screen: the 400×300 panel squeezes every column below its
+    // verbatim width.
+    let small = Rect::from_min_size(Pos2::ZERO, Vec2::new(500.0, 400.0));
+    let geo = modal_geometry(small, false, false);
+    let ctx = egui::Context::default();
+    ctx.set_fonts(theme::font_definitions());
+    let mut output = ctx.run_ui(
+        egui::RawInput {
+            screen_rect: Some(small),
+            ..Default::default()
+        },
+        |ui| {
+            let mut state = ProcessDetailState::open("victim");
+            paint(ui, small, &mut state, &group);
+        },
+    );
+    // Headless: no backend applies the font-atlas delta — drop it
+    // intentionally (the testutil contract) before `output` drops.
+    output.textures_delta.clear();
+    let texts: Vec<String> = output
+        .shapes
+        .iter()
+        .filter_map(|cs| match &cs.shape {
+            egui::epaint::Shape::Text(t) => Some(t.galley.text().to_owned()),
+            _ => None,
+        })
+        .collect();
+    let font = theme::exo(FONT_SIZE);
+    // The column's text budget: its fraction of the body width minus the
+    // symmetric 8px cell pads (the v1 grammar every cell rides).
+    let cell_w = |i: usize| COLUMNS[i] * geo.table_body.width() - 2.0 * CELL_PAD;
+    let sources = [
+        inst.pid.to_string(),
+        inst.name.clone(),
+        inst.command.clone(),
+        format!("{:.2}%", inst.cpu),
+        format::format_binary_bytes(inst.mem),
+    ];
+    for (i, src) in sources.iter().enumerate() {
+        assert!(
+            !texts.iter().any(|t| t == src),
+            "the verbatim cell {i} ({src:?}) must not bleed"
+        );
+        assert!(
+            texts.iter().any(|t| {
+                t.ends_with('…')
+                    && src.starts_with(&t[..t.len() - '…'.len_utf8()])
+                    && processes::measure(&ctx, font.clone(), t) <= cell_w(i) + 0.5
+            }),
+            "cell {i} never ellipsized into its {:?}px column: {texts:?}",
+            cell_w(i)
+        );
+    }
 }

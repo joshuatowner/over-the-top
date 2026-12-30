@@ -16,7 +16,10 @@ use eframe::egui::{self, Pos2, Rect, Vec2};
 
 use crate::theme;
 
-use super::{land_mesh, mask, view, Map2DView, Projection, DOT_R, LAND_INK, LAT_BOT, LAT_TOP};
+use super::{
+    land_mesh, mask, mask_1deg, mask_halfdeg, view, Map2DView, Projection, DOT_R, LAND_INK,
+    LAT_BOT, LAT_TOP,
+};
 
 /// A production-ish pop-out lens body at an off-origin position (fractional
 /// pixel rounding must match too — the memory O2 test's stance). The 778px
@@ -219,6 +222,43 @@ fn land_dot_cache_hits_and_invalidates_on_size_change() {
     assert!(Arc::ptr_eq(&back, &again), "the rebuild then hits");
 }
 
+/// NC1: the cache key quantizes the wheel zoom — the identity view sits on
+/// the grid (every frozen identity pin rides byte-identically), two views
+/// inside one `KEY_ZOOM_STEP` bucket share one mesh (consecutive wheel
+/// frames hit instead of re-tessellating the full lattice), a bucket
+/// crossing rebuilds, and the mid-bucket view's key IS the bucket view (the
+/// stored mesh and its key stay consistent — the mesh was built from the
+/// bucket's view).
+#[test]
+fn land_dot_cache_key_quantizes_the_zoom() {
+    let ctx = font_ctx(1.0);
+    let body = test_body();
+    assert_eq!(
+        land_mesh::quantized_view(Map2DView::default()),
+        Map2DView::default(),
+        "the identity view sits on the quantization grid"
+    );
+    let id = egui::Id::unique("land_quantum");
+    let a = Map2DView::at(2.40, Vec2::splat(0.5));
+    let b = Map2DView::at(2.42, Vec2::splat(0.5));
+    let mesh_a = land_mesh::land_dot_mesh(&ctx, id, body, a);
+    assert!(!mesh_a.is_empty(), "the test body must carry dots");
+    // One bucket: the 2.42 frame hits the 2.40 mesh — no re-tessellation.
+    let hit = land_mesh::land_dot_mesh(&ctx, id, body, b);
+    assert!(
+        Arc::ptr_eq(&mesh_a, &hit),
+        "one step-bucket shares the mesh"
+    );
+    // The key rides the bucket: quantizing the mid-bucket view lands exactly
+    // on the bucket's view — the mesh `a` built IS the mesh `b`'s key asks
+    // for (mesh and key stay consistent).
+    assert_eq!(land_mesh::quantized_view(b), a, "the key rides the bucket");
+    // A crossing rebuilds.
+    let c = Map2DView::at(2.46, Vec2::splat(0.5));
+    let mesh_c = land_mesh::land_dot_mesh(&ctx, id, body, c);
+    assert!(!Arc::ptr_eq(&mesh_a, &mesh_c), "a bucket crossing rebuilds");
+}
+
 /// V1 (opt 1): the compact embedded body's 2° pitch (2.0px) fuses the 2.4px
 /// dots into solid mush, so its lattice resolves to the coarse matrix —
 /// pitch ≥ 4.0px on both axes (the no-overlap floor) and every dot pair at
@@ -321,11 +361,18 @@ fn zoomed_land_mesh_culls_off_window_dots() {
     let zoomed_view = Map2DView::at(8.0, Vec2::new(0.161, 0.298));
     let zoomed = land_mesh::dot_shapes(body, zoomed_view);
     assert!(!zoomed.is_empty(), "the zoomed window still plots land");
+    // NM2 + NC3: the windowed 3-tier emission stays far below the full-extent
+    // 2° lattice, and the 0.5° grid (86k cells) never fully loads.
     assert!(
         zoomed.len() * 4 < identity.len(),
-        "the 8× window ({}) must be far sparser than the full extent ({})",
+        "the 8× window ({}) stays sparse vs the full extent ({})",
         zoomed.len(),
         identity.len()
+    );
+    assert!(
+        zoomed.len() < mask_halfdeg::land_dots(),
+        "the 0.5° grid never fully loads into the window: {}",
+        zoomed.len()
     );
     let cull = body.expand(DOT_R + 1.0);
     for shape in &zoomed {
@@ -348,10 +395,12 @@ fn zoomed_land_mesh_culls_off_window_dots() {
     }
 }
 
-/// NM2: the zoomed emission is exactly the frozen lattice re-projected
+/// NM2 + NC3: the zoomed emission is exactly the frozen lattice re-projected
 /// through the view and culled to the window — a test-side copy of the
 /// builder's loop (the `legacy_shapes` pattern) re-derives every dot's
 /// transformed centre, and the two sets must match exactly (order-insensitive).
+/// At 3.0× the 1° tier's band is fully open, so the re-derivation covers the
+/// 2° base **and** the 1° sublayer (the 0.5° tier is still below its band).
 #[test]
 fn zoomed_land_dots_ride_the_view_transform() {
     let body = test_body();
@@ -376,6 +425,25 @@ fn zoomed_land_dots_ride_the_view_transform() {
             }
         }
     }
+    // NC3: the 1° tier at full alpha under the same view + crop + cull —
+    // the windowed builder set equals this full-grid set under the cull.
+    for row in 0..mask_1deg::ROWS {
+        let lat = 90.0 - (row as f32 + 0.5) * mask_1deg::STEP;
+        if lat > LAT_TOP || lat < LAT_BOT {
+            continue;
+        }
+        for col in 0..mask_1deg::COLS {
+            if !mask_1deg::is_land(col, row) {
+                continue;
+            }
+            let lon = -180.0 + (col as f32 + 0.5) * mask_1deg::STEP;
+            let m = Vec2::new((lon + 180.0) / 360.0, (LAT_TOP - lat) / (LAT_TOP - LAT_BOT));
+            let p_z = view::map_to_screen(m, body, &view);
+            if cull.contains(p_z) {
+                expected.push(p_z);
+            }
+        }
+    }
     let mut actual = centers(&land_mesh::dot_shapes(body, view));
     expected.sort_by(|a, b| a.x.total_cmp(&b.x).then(a.y.total_cmp(&b.y)));
     actual.sort_by(|a, b| a.x.total_cmp(&b.x).then(a.y.total_cmp(&b.y)));
@@ -384,4 +452,49 @@ fn zoomed_land_dots_ride_the_view_transform() {
         actual, expected,
         "the zoomed emission must be the frozen lattice under the view"
     );
+}
+
+/// NC3: the dynamic dot density crossfades instead of popping — `tier_alpha`
+/// ramps 0→1 across each band (zero at/below the start, one at/above the end,
+/// no hard LOD switch anywhere); the identity frame emits the frozen 2° ink
+/// only (no sublayer rides it); and at the 1° band's midpoint the base lattice
+/// stays full-ink while the sublayer rides exactly the ramped-alpha ink.
+#[test]
+fn lod_tiers_crossfade_without_popping() {
+    let d1 = land_mesh::DEG1_BAND;
+    assert_eq!(land_mesh::tier_alpha(1.0, d1), 0.0);
+    assert_eq!(land_mesh::tier_alpha(1.75, d1), 0.0);
+    assert_eq!(land_mesh::tier_alpha(2.0, d1), 0.5);
+    assert_eq!(land_mesh::tier_alpha(2.25, d1), 1.0);
+    assert_eq!(land_mesh::tier_alpha(8.0, d1), 1.0);
+    let h = land_mesh::HALFDEG_BAND;
+    assert_eq!(land_mesh::tier_alpha(3.4, h), 0.0);
+    assert_eq!(land_mesh::tier_alpha(4.0, h), 0.5);
+    assert_eq!(land_mesh::tier_alpha(4.5, h), 1.0);
+
+    // The identity frame: every dot rides the frozen LAND_INK verbatim.
+    let body = test_body();
+    let ident = land_mesh::dot_shapes(body, Map2DView::default());
+    assert!(!ident.is_empty());
+    for shape in &ident {
+        let egui::Shape::Circle(c) = shape else {
+            panic!("land dots are circle_filled");
+        };
+        assert_eq!(c.fill, LAND_INK, "the identity frame stays verbatim");
+    }
+
+    // The 1° band's midpoint (2.0×): base dots stay full-ink, the sublayer
+    // rides exactly the half-alpha ink, and nothing else (the 0.5° tier is
+    // still below its 3.5× band) — the fade, readable in the vertex colors.
+    let mid = land_mesh::dot_shapes(body, Map2DView::at(2.0, Vec2::splat(0.5)));
+    let ramped = land_mesh::tier_ink(0.5);
+    let mut sub = 0;
+    for shape in &mid {
+        let egui::Shape::Circle(c) = shape else {
+            panic!("land dots are circle_filled");
+        };
+        assert!(c.fill == LAND_INK || c.fill == ramped);
+        sub += (c.fill == ramped) as usize;
+    }
+    assert!(sub > 100, "the 1° tier must fade in at the midpoint: {sub}");
 }

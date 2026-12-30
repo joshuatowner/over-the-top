@@ -100,8 +100,12 @@ fn paint_pid_rows(
     }
 }
 
-/// The five value cells of one PID row (v1 td: 8px pad, left-aligned,
-/// ellipsized command).
+/// The five value cells of one PID row (v1 td: 8px pad, left-aligned).
+/// NC8: every cell strict-fits its column span via
+/// [`processes::truncate`] — the v1 `text-overflow: ellipsis` grammar the
+/// CMD cell already rode now covers the pid / name / cpu / mem cells too,
+/// so a long name or wide readout never bleeds into the neighbouring
+/// column at any panel width.
 fn paint_pid_row_cells(
     painter: &egui::Painter,
     ctx: &egui::Context,
@@ -111,13 +115,20 @@ fn paint_pid_row_cells(
 ) {
     let font = theme::exo(FONT_SIZE);
     let cy = row.min.y + CELL_PAD + TEXT_H / 2.0;
-    let cmd_w = COLUMNS[2] * geo.table_body.width() - 2.0 * CELL_PAD;
+    // The column's text budget: its fraction of the body width minus the
+    // symmetric 8px cell pads (the CMD cell's v1 grammar, every column).
+    let cell_w = |i: usize| COLUMNS[i] * geo.table_body.width() - 2.0 * CELL_PAD;
     let values = [
-        inst.pid.to_string(),
-        inst.name.clone(),
-        processes::truncate(ctx, &font, &inst.command, cmd_w),
-        format!("{:.2}%", inst.cpu),
-        format::format_binary_bytes(inst.mem),
+        processes::truncate(ctx, &font, &inst.pid.to_string(), cell_w(0)),
+        processes::truncate(ctx, &font, &inst.name, cell_w(1)),
+        processes::truncate(ctx, &font, &inst.command, cell_w(2)),
+        processes::truncate(ctx, &font, &format!("{:.2}%", inst.cpu), cell_w(3)),
+        processes::truncate(
+            ctx,
+            &font,
+            &format::format_binary_bytes(inst.mem),
+            cell_w(4),
+        ),
     ];
     label_node(ctx, &values[2]);
     for (i, value) in values.iter().enumerate() {

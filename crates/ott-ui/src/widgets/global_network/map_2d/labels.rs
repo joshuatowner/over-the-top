@@ -68,7 +68,7 @@ pub fn label_slot_box(at: Pos2, w: f32, slot: usize) -> Rect {
 /// Pure QW8a-H2 declutter: the first slot whose box clears every box in
 /// `placed` (placed labels carry their [`LABEL_CLEAR`] moat) and stays
 /// inside `body` with the label grammar's 2px margin; `None` when the label
-/// skips honestly (ledger-only — the tally band still carries the cc).
+/// skips honestly (ledger-only — the ledger row still carries the cc).
 pub fn pick_label_slot(at: Pos2, w: f32, body: Rect, placed: &[Rect]) -> Option<usize> {
     (0..label_slots().len()).find(|&slot| {
         let box_r = label_slot_box(at, w, slot);
@@ -117,8 +117,8 @@ pub fn place_cc_label(
 /// clearance from every other placed label. QW8a-H2: the placement order
 /// follows the tally count descending (stable first-appearance tiebreak) —
 /// the busiest countries claim the budget first and the rest skip honestly
-/// (a label that clears nothing stays ledger-only; the tally band still
-/// carries every cc), never a fused clump. AB3: `focus` steps the non-hot
+/// (a label that clears nothing stays ledger-only; the ledger rows still
+/// carry every cc), never a fused clump. AB3: `focus` steps the non-hot
 /// labels down to the quiet background ink while a multi-city cluster owns
 /// the pointer.
 #[allow(clippy::too_many_arguments)]
@@ -158,14 +158,14 @@ pub(super) fn place_cc_labels(
     let mut labelled: Vec<&str> = Vec::new();
     for &i in &order {
         // AB2: the quiet-label budget — once [`LABEL_BUDGET`] codes land the
-        // pass stops (the rest skip honestly; the tally band carries them).
+        // pass stops (the rest skip honestly; the ledger carries them).
         if labelled.len() >= LABEL_BUDGET {
             break;
         }
         let arc = &plan[i];
         // W2: the micro-pinpoints skip the label pass — the primaries label
         // (the study's honest skip: a cc whose every city is a micro-pinpoint
-        // stays ledger-only, the tally band still carries its count).
+        // stays ledger-only, the ledger row still carries its count).
         if dense.role(i) == clusters::MarkerRole::Micro {
             continue;
         }

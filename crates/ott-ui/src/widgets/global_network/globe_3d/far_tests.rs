@@ -130,14 +130,15 @@ fn far_destinations_keep_a_limb_wrap_stub() {
 }
 
 /// G2: the stub inherits the group's filter crispness (G1 semantics) and
-/// stays out of the hover plan — the cc filter leaves JP/SG unmatched (both
-/// stubs dim, still drawn), and a probe riding a stub's run can only lock a
-/// *near* plan entry or nothing, never a mis-indexed stub.
+/// stays out of the hover plan — the process filter leaves JP/SG unmatched
+/// (firefox owns neither row: both stubs dim, still drawn), and a probe
+/// riding a stub's run can only lock a *near* plan entry or nothing, never
+/// a mis-indexed stub.
 #[test]
 fn far_stubs_inherit_crispness_and_never_mis_index() {
     let o = ortho();
     let mut state = mock();
-    state.set_cc(Some("US"));
+    state.set_process(Some("firefox"));
     let plan = arc_plan(&state, &o);
     assert_eq!(
         plan.far_arcs.len(),
@@ -146,7 +147,7 @@ fn far_stubs_inherit_crispness_and_never_mis_index() {
     );
     assert!(
         plan.far_arcs.iter().all(|fa| !fa.crisp),
-        "the cc=US filter dims the JP/SG stubs"
+        "the firefox filter dims the JP/SG stubs"
     );
     for fa in &plan.far_arcs {
         for run in arcs::great_circle_runs(&o, HOME_GEO, fa.to) {

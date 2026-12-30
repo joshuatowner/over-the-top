@@ -97,6 +97,28 @@ fn drag_rotates_and_clamps() {
     assert!(lat >= -89.0 - 1e-3, "center lat = {lat}");
 }
 
+/// NC5: the view rides its home — `center` + `globe_meta` are home-relative
+/// (the resolved city pins verbatim), and the pitch clamp rides the home
+/// latitude too: a 0°N home floors the tilt at −89° (the design-default
+/// 40.7°N home would floor it at −129.7°), and the center stays on the
+/// sphere at every home.
+#[test]
+fn view_rides_the_dynamic_home() {
+    let v = GlobeView {
+        home: (52.5, 13.4),
+        ..Default::default()
+    };
+    assert_eq!(v.center(), (52.5, 13.4));
+    assert_eq!(globe_meta(&v), "centered on 52.5°N 13.4°E");
+    let mut d = GlobeView {
+        home: (0.0, 0.0),
+        ..Default::default()
+    };
+    d.apply_drag(vec2(0.0, -1000.0));
+    assert_eq!(d.pitch, -89.0, "the clamp rides the home latitude");
+    assert_eq!(d.center().0, -89.0, "the center stays on the sphere");
+}
+
 /// The arc plan splits the r2 story into dedup destinations (G1): 5 near-side
 /// arcs (US ×3 · BR · GB · DE · FR folded to one landing each) and the
 /// far-side hidden tally (JP ×2 · SG ×1), all crisp unfiltered.

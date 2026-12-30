@@ -38,12 +38,26 @@
 //! square lattice, a cell drawing a dot when ≥50% of the 2° mask cells it
 //! covers are land — 2.1px crisp dark gaps keep the Mediterranean and the
 //! coasts readable at 1:1. The large pop-out lens keeps the full 2° density.
+//!
+//! NC3 (v0137) — dynamic 3-tier dot density: as the pop-out lens zooms
+//! 1× → 8× the 2° pitch widens (~34px at 8×) and the coastline freezes into
+//! a 2° staircase; the two finer NC2 tiers ([`mask_1deg`] / [`mask_halfdeg`])
+//! fade in underneath across the 1.75–2.25× / 3.5–4.5× bands ([`tier_alpha`]),
+//! filling the widening gaps at the screen-constant [`DOT_R`]. The fade rides
+//! the cached mesh's vertex colors — [`tier_ink`], `LAND_INK`'s monochrome RGB
+//! at ramped alpha — so the untextured WHITE_UV tessellation contract holds
+//! unchanged, the emission stays windowed (only the visible tier cells
+//! tessellate; the 0.5° grid never fully loads), and no hard LOD switch
+//! exists anywhere: zero popping at every zoom. The embedded lens never zooms
+//! (identity view → both bands dark), so it emits byte-identically.
 
 use std::sync::Arc;
 
-use eframe::egui::{self, Rect, Vec2};
+use eframe::egui::{self, Color32, Rect, Vec2};
 
-use super::{mask, view, Map2DView, Projection, DOT_R, LAND_INK, LAT_BOT, LAT_TOP};
+use super::{
+    mask, mask_1deg, mask_halfdeg, view, Map2DView, Projection, DOT_R, LAND_INK, LAT_BOT, LAT_TOP,
+};
 
 /// NM2 cull margin: a dot whose centre sits a dot diameter clear of the body
 /// can never paint a pixel — the zoomed rebuild tessellates only the visible
@@ -97,10 +111,131 @@ pub(super) fn lattice(body: Rect) -> Lattice {
     }
 }
 
+/// NC3: the 1° tier's fade-in band (zoom multiples) — the NC2 bake's
+/// zero-popping window around the 2× boundary.
+pub(super) const DEG1_BAND: (f32, f32) = (1.75, 2.25);
+/// NC3: the 0.5° tier's fade-in band — around the 4× boundary.
+pub(super) const HALFDEG_BAND: (f32, f32) = (3.5, 4.5);
+
+/// NC3: a tier's alpha at `zoom` — 0 at/below the band start, 1 at/above the
+/// band end, linear in between (the priors' crossfade: the layer ramps over
+/// the band instead of popping on at a hard LOD boundary). A pure function of
+/// the zoom, so the cache key's quantized view keeps mesh and alpha honest.
+pub(super) fn tier_alpha(zoom: f32, band: (f32, f32)) -> f32 {
+    ((zoom - band.0) / (band.1 - band.0)).clamp(0.0, 1.0)
+}
+
+/// NC3: a tier's vertex ink — `LAND_INK`'s monochrome RGB at the ramped
+/// alpha (the strict-palette fade rides the mesh's vertex colors; the
+/// untextured WHITE_UV tessellation is untouched).
+pub(super) fn tier_ink(alpha: f32) -> Color32 {
+    let a = (LAND_INK.a() as f32 * alpha.clamp(0.0, 1.0)).round() as u8;
+    Color32::from_rgba_unmultiplied(LAND_INK.r(), LAND_INK.g(), LAND_INK.b(), a)
+}
+
+/// NC3: one finer LOD mask tier + its fade-in band — the 1°/0.5° bakes
+/// ([`mask_1deg`] / [`mask_halfdeg`]) described uniformly for
+/// [`sublayer_shapes`].
+struct LodTier {
+    bits: &'static [u128],
+    cols: usize,
+    rows: usize,
+    step: f32,
+    band: (f32, f32),
+}
+
+/// NC3: the 1° mid-zoom tier (fades in across [`DEG1_BAND`]).
+const DEG1_TIER: LodTier = LodTier {
+    bits: &mask_1deg::LAND_BITS,
+    cols: mask_1deg::COLS,
+    rows: mask_1deg::ROWS,
+    step: mask_1deg::STEP,
+    band: DEG1_BAND,
+};
+/// NC3: the 0.5° deep-zoom tier (fades in across [`HALFDEG_BAND`]).
+const HALFDEG_TIER: LodTier = LodTier {
+    bits: &mask_halfdeg::LAND_BITS,
+    cols: mask_halfdeg::COLS,
+    rows: mask_halfdeg::ROWS,
+    step: mask_halfdeg::STEP,
+    band: HALFDEG_BAND,
+};
+
+/// NC3: one LOD sublayer's dots under `view` — the windowed resampling of a
+/// finer mask tier at its ramped [`tier_alpha`]. Only the mask cells the
+/// culled view window covers are iterated (the 0.5° tier's 86k-cell grid never
+/// fully tessellates), cell centres project through the same view + crop +
+/// cull as the base lattice, and the vertex ink carries the ramped alpha.
+/// Below the band the layer is empty — the identity frame (and the embedded
+/// lens) emits byte-identically.
+fn sublayer_shapes(body: Rect, view: Map2DView, tier: &LodTier) -> Vec<egui::Shape> {
+    let mut out = Vec::new();
+    let alpha = tier_alpha(view.zoom, tier.band);
+    if alpha <= 0.0 || !body.is_positive() {
+        return out;
+    }
+    let ink = tier_ink(alpha);
+    let proj = Projection::with_view(body, view);
+    // The iteration window: the cull rect's map-extent bounds (a hair wider
+    // than the body — the cull margin keeps the edge-sliver dots), so the
+    // windowed set is exactly the full-grid set under the same cull.
+    let cull = cull(body);
+    let lo = view::screen_to_map(cull.min, body, &view);
+    let hi = view::screen_to_map(cull.max, body, &view);
+    let col0 = ((lo.x * tier.cols as f32).floor() as isize).clamp(0, tier.cols as isize) as usize;
+    let col1 = ((hi.x * tier.cols as f32).ceil() as isize).clamp(0, tier.cols as isize) as usize;
+    // The tier grid spans 90..−90° over `rows`; the lens crops to
+    // [`LAT_TOP`]..[`LAT_BOT`], so a row's index rides the crop's fraction.
+    let y0 = (90.0 - LAT_TOP) / tier.step;
+    let yspan = (LAT_TOP - LAT_BOT) / tier.step;
+    let row0 = ((y0 + lo.y * yspan).floor() as isize).clamp(0, tier.rows as isize) as usize;
+    let row1 = ((y0 + hi.y * yspan).ceil() as isize).clamp(0, tier.rows as isize) as usize;
+    for row in row0..row1 {
+        let lat = 90.0 - (row as f32 + 0.5) * tier.step;
+        for col in col0..col1 {
+            if !mask::is_land_in(tier.bits, tier.cols, tier.rows, col, row) {
+                continue;
+            }
+            let lon = -180.0 + (col as f32 + 0.5) * tier.step;
+            // `project` owns the latitude crop (polar cells → `None`).
+            if let Some(p) = proj.project(lon, lat) {
+                if cull.contains(p) {
+                    out.push(egui::Shape::circle_filled(p, DOT_R, ink));
+                }
+            }
+        }
+    }
+    out
+}
+
 /// The pop-out 2D lens's cache slot (`world::paint_world`).
 const MAP_2D_SLOT: &str = "gn_map_2d_land_dots";
 /// The embedded preview's cache slot (`embedded::paint_dot_matrix`).
 const EMBEDDED_SLOT: &str = "gn_embedded_land_dots";
+
+/// NC1: the cache key's zoom-quantization step. Wheel zoom emits continuous
+/// f32 (`view::wheel_factor`), so an exact-view key re-tessellates the full
+/// 6–8k-dot lattice on every wheel frame at low zoom; snapping the key's zoom
+/// to this grid lets consecutive wheel frames inside one step hit the cache
+/// instead. The slot stores the quantized view and builds the mesh from it —
+/// mesh and key stay consistent — so the decorative dot layer rides a view
+/// quantized to `KEY_ZOOM_STEP`: the worst-case drift against the live view
+/// is sub-half-step (≤ 0.025 · ½ · body span px), bounded and texture-local,
+/// and gone on the next bucket change. The embedded lens never zooms (the
+/// identity view is on the grid) and rides byte-identically.
+pub(super) const KEY_ZOOM_STEP: f32 = 0.05;
+
+/// NC1: the cache key's view — the zoom snapped to the [`KEY_ZOOM_STEP`]
+/// grid (rounded to nearest), the center kept exact (a pan would only trade
+/// alignment for churn at any sub-pixel grid). The identity view is on the
+/// grid — `20 · 0.05` rounds back to `1.0` bit-exactly — so every frozen
+/// identity pin rides verbatim.
+pub(super) fn quantized_view(view: Map2DView) -> Map2DView {
+    Map2DView {
+        zoom: (view.zoom / KEY_ZOOM_STEP).round() * KEY_ZOOM_STEP,
+        center: view.center,
+    }
+}
 
 /// Submit the pop-out 2D lens's cached land-dot mesh into `painter` (one
 /// shape add; a degenerate body carries no dots and adds nothing). NM2: the
@@ -122,7 +257,10 @@ pub fn paint_embedded_dots(painter: &egui::Painter, body: Rect) {
 }
 
 /// The slot seam: the cached mesh for `(body, view)`, rebuilt only when
-/// `(body, pixels_per_point, view)` changes. `pub(super)` — the cache tests
+/// `(body, pixels_per_point, view)` changes. NC1: the view rides the key
+/// quantized to [`KEY_ZOOM_STEP`] (`quantized_view`) — a wheel gesture
+/// rebuilds at most once per bucket instead of every frame, and the mesh is
+/// built from the very view its key carries. `pub(super)` — the cache tests
 /// pin hit/invalidation through the same seam the painters use.
 pub(super) fn land_dot_mesh(
     ctx: &egui::Context,
@@ -130,6 +268,7 @@ pub(super) fn land_dot_mesh(
     body: Rect,
     view: Map2DView,
 ) -> Arc<egui::Mesh> {
+    let view = quantized_view(view);
     let ppp = ctx.pixels_per_point();
     if let Some(slot) = ctx.data(|d| d.get_temp::<LandDotSlot>(id)) {
         if slot.matches(body, ppp, view) {
@@ -174,15 +313,19 @@ impl LandDotSlot {
 }
 
 /// The dot emission for `body` under `view`: the dense 2° resampling or the
-/// adaptive coarse matrix per [`lattice`] (V1 opt 1) — the single builder
-/// seam both the cached mesh and the lattice tests ride. NM2: every dot
-/// centre rides the view transform, and the [`cull`] margin drops the
-/// off-window dots the zoomed rebuild would otherwise tessellate in vain.
+/// adaptive coarse matrix per [`lattice`] (V1 opt 1), plus the NC3 LOD
+/// sublayers faded in by zoom — the single builder seam both the cached mesh
+/// and the lattice tests ride. NM2: every dot centre rides the view transform,
+/// and the [`cull`] margin drops the off-window dots the zoomed rebuild would
+/// otherwise tessellate in vain.
 pub(super) fn dot_shapes(body: Rect, view: Map2DView) -> Vec<egui::Shape> {
-    match lattice(body) {
+    let mut out = match lattice(body) {
         Lattice::Dense => dense_dot_shapes(body, view),
         Lattice::Coarse { cols, rows, .. } => coarse_dot_shapes(body, cols, rows, view),
-    }
+    };
+    out.extend(sublayer_shapes(body, view, &DEG1_TIER));
+    out.extend(sublayer_shapes(body, view, &HALFDEG_TIER));
+    out
 }
 
 /// The dense 2° emission under `view` — the frozen resampling (the row count

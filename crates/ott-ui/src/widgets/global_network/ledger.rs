@@ -142,8 +142,10 @@ pub fn cc_column(ctx: &egui::Context, rect: Rect, rows: &[LedgerRow]) -> Option<
 }
 
 /// The whole ledger column: framed panel, caption strip, column headers,
-/// grouped rows (drop-guarded) and the pinned footnotes.
-pub fn paint_ledger(ui: &egui::Ui, rect: Rect, state: &GlobalNetworkState) {
+/// grouped rows (drop-guarded) and the pinned footnotes. NC9: the row-hover
+/// pass writes [`GlobalNetworkState::set_ledger_hover`] every frame (the
+/// lenses resolve it to the arc + marker highlight).
+pub fn paint_ledger(ui: &egui::Ui, rect: Rect, state: &mut GlobalNetworkState) {
     let ctx = ui.ctx();
     let painter = ui.painter();
     painter.rect_stroke(
@@ -175,23 +177,15 @@ pub fn paint_ledger(ui: &egui::Ui, rect: Rect, state: &GlobalNetworkState) {
         .enumerate()
     {
         label_node(ctx, head);
-        if i == 4 {
-            painter.text(
-                Pos2::new(xs[4], cols_cy),
-                Align2::RIGHT_CENTER,
-                *head,
-                theme::exo(theme::MICRO_SIZE),
-                theme::INK_DIM,
-            );
-        } else {
-            painter.text(
-                Pos2::new(xs[i], cols_cy),
-                Align2::LEFT_CENTER,
-                *head,
-                theme::exo(theme::MICRO_SIZE),
-                theme::INK_DIM,
-            );
-        }
+        // The STATE head rides right-aligned; the rest left-align on the grid.
+        let align = [Align2::LEFT_CENTER, Align2::RIGHT_CENTER][usize::from(i == 4)];
+        painter.text(
+            Pos2::new(xs[i], cols_cy),
+            align,
+            *head,
+            theme::exo(theme::MICRO_SIZE),
+            theme::INK_DIM,
+        );
     }
     painter.hline(
         (rect.min.x)..=(rect.max.x),
@@ -215,6 +209,8 @@ pub fn paint_ledger(ui: &egui::Ui, rect: Rect, state: &GlobalNetworkState) {
     // body edges (the sysinfo-ledger / disk-list pattern).
     let prev_spacing = body_ui.spacing().item_spacing;
     body_ui.spacing_mut().item_spacing = Vec2::ZERO;
+    // NC9: the hovered row — the per-row bands below write it (off-row clears).
+    let mut hovered: Option<usize> = None;
     egui::ScrollArea::vertical()
         .id_salt(ROWS_SCROLL_ID)
         .content_margin(Margin::ZERO)
@@ -230,9 +226,19 @@ pub fn paint_ledger(ui: &egui::Ui, rect: Rect, state: &GlobalNetworkState) {
             );
             for (drawn, idx) in order.iter().enumerate() {
                 let cy = origin.y + drawn as f32 * ROW_PITCH + ROW_PITCH / 2.0;
+                // NC9: the row's hover band — the pointer riding it writes
+                // `ledger_hover` (the lenses read it the same frame).
+                let band = Rect::from_min_size(
+                    Pos2::new(origin.x, cy - ROW_PITCH / 2.0),
+                    Vec2::new(vp.viewport.width(), ROW_PITCH),
+                );
+                if ui.allocate_rect(band, Sense::hover()).hovered() {
+                    hovered = Some(*idx);
+                }
                 paint_row(ui, rect, state, *idx, cy, cc_w);
             }
         });
+    state.set_ledger_hover(hovered);
     body_ui.spacing_mut().item_spacing = prev_spacing;
     paint_footnotes(ui, rect, vp.footnotes_top, state);
 }
@@ -326,6 +332,13 @@ fn paint_caption(ui: &egui::Ui, rect: Rect, state: &GlobalNetworkState) {
 /// STATE with the dim-not-hide inks. T6b: `cc_w` above [`COL_CC`] swaps the
 /// CC cell to the row's `city, cc` place (the widened-column grammar);
 /// rows without a city keep their bare token.
+///
+/// NC8: every cell strict-fits its column span via
+/// [`processes::truncate`](crate::widgets::processes::truncate) — a long
+/// process name, pid, place or address ellipsizes inside its own column
+/// and never bleeds into its neighbour. The REMOTE cell's bound is the
+/// drawn STATE token's left edge (the STATE cell itself fits
+/// [`STATE_FLOOR_W`], its documented column).
 #[allow(clippy::too_many_arguments)] // the `world::place_cc_label` precedent
 fn paint_row(
     ui: &egui::Ui,
@@ -353,11 +366,12 @@ fn paint_row(
         bar,
     );
     let proc_font = theme::exo_medium(theme::LABEL_SIZE);
-    label_node(ctx, entry.proc_group());
+    let proc_cell = processes::truncate(ctx, &proc_font, entry.proc_group(), COL_PROC);
+    label_node(ctx, &proc_cell);
     painter.text(
         Pos2::new(xs[0], cy),
         Align2::LEFT_CENTER,
-        entry.proc_group(),
+        &proc_cell,
         proc_font,
         proc_ink,
     );
@@ -366,13 +380,15 @@ fn paint_row(
         .pid
         .map(|p| p.to_string())
         .unwrap_or_else(|| UNRESOLVED.to_owned());
-    let cc_cell = if cc_w > COL_CC {
+    let cc_src = if cc_w > COL_CC {
         entry.place().unwrap_or_else(|| entry.cc.clone())
     } else {
         entry.cc.clone()
     };
     let cell_font = theme::exo(theme::TAG_SIZE);
-    for (x, text) in [(xs[1], pid), (xs[2], cc_cell)] {
+    let pid_cell = processes::truncate(ctx, &cell_font, &pid, COL_PID);
+    let cc_cell = processes::truncate(ctx, &cell_font, &cc_src, cc_w);
+    for (x, text) in [(xs[1], pid_cell), (xs[2], cc_cell)] {
         label_node(ctx, &text);
         painter.text(
             Pos2::new(x, cy),
@@ -382,24 +398,29 @@ fn paint_row(
             cell_ink,
         );
     }
+    // NC8: the STATE cell first — the drawn token's width is the REMOTE
+    // cell's hard right bound, so the address never crosses into it.
+    let token = super::state_token(entry.row.state);
+    let state_cell = processes::truncate(ctx, &cell_font, token, STATE_FLOOR_W);
+    let state_w = processes::measure(ctx, cell_font.clone(), &state_cell);
     let addr = match (entry.row.raddr, entry.row.rport) {
         (Some(ip), Some(port)) => format!("{ip}:{port}"),
         _ => format!("{}:{}", entry.row.laddr, entry.row.lport),
     };
-    label_node(ctx, &addr);
+    let addr_cell = processes::truncate(ctx, &cell_font, &addr, (xs[4] - state_w - xs[3]).max(0.0));
+    label_node(ctx, &addr_cell);
     painter.text(
         Pos2::new(xs[3], cy),
         Align2::LEFT_CENTER,
-        &addr,
+        &addr_cell,
         cell_font.clone(),
         state_ink,
     );
-    let token = super::state_token(entry.row.state);
-    label_node(ctx, token);
+    label_node(ctx, &state_cell);
     painter.text(
         Pos2::new(xs[4], cy),
         Align2::RIGHT_CENTER,
-        token,
+        &state_cell,
         cell_font,
         state_ink,
     );

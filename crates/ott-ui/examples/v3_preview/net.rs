@@ -172,11 +172,11 @@ pub(super) fn run_global_net_hover(harness: &mut Harness<'_, PreviewApp>) {
     // The `render_body` split over the shell content (the public chrome
     // constants — the same math the production painter runs).
     use ott_ui::widgets::global_network::chrome;
-    let body_top = geo.content.min.y + chrome::TOOLBAR_H + chrome::FILT_H + 6.0;
-    let honest_top = geo.content.max.y - chrome::HONEST_H;
+    let body_top = geo.content.min.y + chrome::TOOLBAR_H + 6.0;
+    let footer_top = geo.content.max.y - chrome::FOOTER_H;
     let body = egui::Rect::from_min_max(
         egui::pos2(geo.content.min.x, body_top),
-        egui::pos2(geo.content.max.x, (honest_top - 8.0).max(body_top)),
+        egui::pos2(geo.content.max.x, (footer_top - 8.0).max(body_top)),
     );
     let split = (body.width() - chrome::COL_GAP) * chrome::LEFT_COL_FRAC;
     let left = egui::Rect::from_min_size(body.min, egui::vec2(split, body.height()));
@@ -206,11 +206,11 @@ pub(super) fn run_global_net_city_hover(harness: &mut Harness<'_, PreviewApp>) {
         false,
     );
     use ott_ui::widgets::global_network::chrome;
-    let body_top = geo.content.min.y + chrome::TOOLBAR_H + chrome::FILT_H + 6.0;
-    let honest_top = geo.content.max.y - chrome::HONEST_H;
+    let body_top = geo.content.min.y + chrome::TOOLBAR_H + 6.0;
+    let footer_top = geo.content.max.y - chrome::FOOTER_H;
     let body = egui::Rect::from_min_max(
         egui::pos2(geo.content.min.x, body_top),
-        egui::pos2(geo.content.max.x, (honest_top - 8.0).max(body_top)),
+        egui::pos2(geo.content.max.x, (footer_top - 8.0).max(body_top)),
     );
     let split = (body.width() - chrome::COL_GAP) * chrome::LEFT_COL_FRAC;
     let left = egui::Rect::from_min_size(body.min, egui::vec2(split, body.height()));
@@ -260,11 +260,11 @@ fn run_dense_map_hover(harness: &mut Harness<'_, PreviewApp>, city: &str) {
         false,
     );
     use ott_ui::widgets::global_network::chrome;
-    let body_top = geo.content.min.y + chrome::TOOLBAR_H + chrome::FILT_H + 6.0;
-    let honest_top = geo.content.max.y - chrome::HONEST_H;
+    let body_top = geo.content.min.y + chrome::TOOLBAR_H + 6.0;
+    let footer_top = geo.content.max.y - chrome::FOOTER_H;
     let body = egui::Rect::from_min_max(
         egui::pos2(geo.content.min.x, body_top),
-        egui::pos2(geo.content.max.x, (honest_top - 8.0).max(body_top)),
+        egui::pos2(geo.content.max.x, (footer_top - 8.0).max(body_top)),
     );
     let split = (body.width() - chrome::COL_GAP) * chrome::LEFT_COL_FRAC;
     let left = egui::Rect::from_min_size(body.min, egui::vec2(split, body.height()));
@@ -307,11 +307,11 @@ pub(super) fn run_dense_3d_hover(harness: &mut Harness<'_, PreviewApp>) {
         false,
     );
     use ott_ui::widgets::global_network::chrome;
-    let body_top = geo.content.min.y + chrome::TOOLBAR_H + chrome::FILT_H + 6.0;
-    let honest_top = geo.content.max.y - chrome::HONEST_H;
+    let body_top = geo.content.min.y + chrome::TOOLBAR_H + 6.0;
+    let footer_top = geo.content.max.y - chrome::FOOTER_H;
     let body = egui::Rect::from_min_max(
         egui::pos2(geo.content.min.x, body_top),
-        egui::pos2(geo.content.max.x, (honest_top - 8.0).max(body_top)),
+        egui::pos2(geo.content.max.x, (footer_top - 8.0).max(body_top)),
     );
     let split = (body.width() - chrome::COL_GAP) * chrome::LEFT_COL_FRAC;
     let left = egui::Rect::from_min_size(body.min, egui::vec2(split, body.height()));
@@ -346,11 +346,11 @@ pub(super) fn run_global_net_3d_hover(harness: &mut Harness<'_, PreviewApp>) {
     // The `render_body` split over the shell content (the public chrome
     // constants — the same math the production painter runs).
     use ott_ui::widgets::global_network::chrome;
-    let body_top = geo.content.min.y + chrome::TOOLBAR_H + chrome::FILT_H + 6.0;
-    let honest_top = geo.content.max.y - chrome::HONEST_H;
+    let body_top = geo.content.min.y + chrome::TOOLBAR_H + 6.0;
+    let footer_top = geo.content.max.y - chrome::FOOTER_H;
     let body = egui::Rect::from_min_max(
         egui::pos2(geo.content.min.x, body_top),
-        egui::pos2(geo.content.max.x, (honest_top - 8.0).max(body_top)),
+        egui::pos2(geo.content.max.x, (footer_top - 8.0).max(body_top)),
     );
     let split = (body.width() - chrome::COL_GAP) * chrome::LEFT_COL_FRAC;
     let left = egui::Rect::from_min_size(body.min, egui::vec2(split, body.height()));

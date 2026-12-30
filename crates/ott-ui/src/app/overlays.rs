@@ -400,8 +400,8 @@ impl OverTheTopApp {
         let geo = self.geoip_view();
         // UN4: the hub's inputs — the 802.11 radio sweep (the WI-FI tab's
         // auto-hide; the same per-painted-frame host-sample pattern as the
-        // sysinfo/disk shells) and the summary band's live readings (each
-        // source hides its cell when it has no reading this frame).
+        // sysinfo/disk shells). NC6: the LINK / PING / LIS summary band is
+        // retired — no band readings to assemble.
         let radio = ott_core::net_wifi::detect();
         // WF2: tick the Wi-Fi lane while the shell is open (the tab's only
         // consumer) and hand the hub the owned frame.
@@ -409,19 +409,6 @@ impl OverTheTopApp {
             .tick(self.started.elapsed().as_millis() as u64);
         let wifi_data = self.wifi_run.view();
         let rows = self.global_net.rows();
-        let (_, listeners, _, _) = self.global_net.counts();
-        let band = widgets::global_network::hub::BandData {
-            interface: self.network.interface().to_owned(),
-            oper_state: self.network.link_info().1.map(str::to_owned),
-            up_bps: self.network.rates().0,
-            down_bps: self.network.rates().1,
-            ping_value: self.net_status.ping().value().to_owned(),
-            ping_outcome: self.net_status.ping().outcome(),
-            listeners,
-            ownership: self.global_net.coverage(),
-            resolved: rows.iter().filter(|r| r.row.pid.is_some()).count(),
-            total: rows.len(),
-        };
         // UN5: the PORTS lens over the same rows (iface join in ott-core —
         // zero new collectors); DIAG drains + spawns its bounded sweep.
         let socket_rows: Vec<ott_core::SocketRow> = rows.iter().map(|r| r.row.clone()).collect();
@@ -443,7 +430,6 @@ impl OverTheTopApp {
         let mut action = None;
         let mut hub_spec = widgets::global_network::hub::HubSpec {
             geo: &geo,
-            band: &band,
             radio: &radio,
             ports: &ports,
             diag: &mut self.diag_run.data,

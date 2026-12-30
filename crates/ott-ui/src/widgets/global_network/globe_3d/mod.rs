@@ -7,8 +7,9 @@
 //! - **Lens, not surface (E15 §1.1):** the globe paints *inside* the GN3
 //!   lens frame over the same rows; the ledger stays the primary surface.
 //! - **Orthographic, computed:** a true orthographic projection centered on
-//!   the design home (40.7°N 74°W) with a `30°` graticule; drag on the body
-//!   rotates yaw/pitch (the view lives on [`super::GlobalNetworkState`]).
+//!   the home (NC5: the locator-resolved city, else the 40.7°N 74°W design
+//!   default) with a `30°` graticule; drag on the body rotates yaw/pitch
+//!   (the view lives on [`super::GlobalNetworkState`]).
 //! - **Elevated great-circle arcs (U2):** ESTABLISHED rows with a resolvable
 //!   country draw true 3D great-circle arcs from the home marker, radially
 //!   elevated by `1 + h·sin(PI·t)` (the lift `h` scaling with the sweep) and
@@ -101,11 +102,9 @@ pub const FAR_SIDE_CAP: &str = "FAR SIDE (hidden by curvature):";
 /// Far-side readout anchor: fraction of the lens body height above its
 /// bottom edge (the r2 lower-right quadrant; keeps the text off the limb).
 pub const FAR_SIDE_LOW_FRAC: f32 = 0.18;
-/// Legend tail (r2 grammar).
-pub const LEGEND_TAIL: &str = "· hidden far-side endpoints stay in the ledger";
 
-/// The globe view: yaw / pitch (degrees) off the design-home center + the
-/// NM3 wheel-zoom factor. The drag handler accumulates into it;
+/// The globe view: yaw / pitch (degrees) off the home center + the NM3
+/// wheel-zoom factor. The drag handler accumulates into it;
 /// [`GlobeView::center`] is the projection center after clamping.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct GlobeView {
@@ -115,6 +114,10 @@ pub struct GlobeView {
     pub pitch: f32,
     /// NM3: the wheel-zoom factor (`1.0×`–`2.5×`; every seam clamps).
     pub zoom: f32,
+    /// NC5: the home the view centers on — the design default until the
+    /// locator resolves, then the resolved `(lat, lon)` (the app pushes it
+    /// through [`GlobalNetworkState::set_home`]).
+    pub home: (f32, f32),
 }
 
 impl Default for GlobeView {
@@ -123,20 +126,23 @@ impl Default for GlobeView {
             yaw: 0.0,
             pitch: 0.0,
             zoom: zoom::ZOOM_MIN,
+            home: (map_2d::HOME_LAT, map_2d::HOME_LON),
         }
     }
 }
 
 impl GlobeView {
-    /// The pitch clamp keeping the center latitude on the sphere.
-    fn pitch_bounds() -> (f32, f32) {
-        (-(map_2d::HOME_LAT + 89.0), 89.0 - map_2d::HOME_LAT)
+    /// The pitch clamp keeping the center latitude on the sphere (NC5: the
+    /// bounds ride the view's home latitude).
+    fn pitch_bounds(&self) -> (f32, f32) {
+        let lat = self.home.0;
+        (-(lat + 89.0), 89.0 - lat)
     }
 
-    /// The center `(lat, lon)` after yaw/pitch (degrees).
+    /// The center `(lat, lon)` after yaw/pitch off [`home`](Self::home).
     pub fn center(&self) -> (f32, f32) {
-        let lat = (map_2d::HOME_LAT + self.pitch).clamp(-89.0, 89.0);
-        (lat, map_2d::HOME_LON + self.yaw)
+        let lat = (self.home.0 + self.pitch).clamp(-89.0, 89.0);
+        (lat, self.home.1 + self.yaw)
     }
 
     /// Apply one drag delta (screen px): a right drag slides the surface
@@ -144,7 +150,7 @@ impl GlobeView {
     pub fn apply_drag(&mut self, delta: Vec2) {
         self.yaw -= delta.x * YAW_PER_PX;
         self.pitch += delta.y * YAW_PER_PX;
-        let (lo, hi) = Self::pitch_bounds();
+        let (lo, hi) = self.pitch_bounds();
         self.pitch = self.pitch.clamp(lo, hi);
     }
 }
@@ -433,13 +439,15 @@ pub fn globe_meta(view: &GlobeView) -> String {
     }
 }
 
-/// Renders the whole left lens column in globe mode: the reserved GN3 frame,
-/// the orthographic body (graticule → rim → arcs → markers → home), the
-/// far-side readout, the tally band and the globe legend. The body allocation
-/// is the lens's single interaction surface ([`zoom::apply_interactions`]):
-/// dragging rotates yaw/pitch on the shared state, the wheel zooms
-/// `1.0×`–`2.5×`, a double-click resets, and the same allocation carries the
-/// QW6c hover probe (suppressed mid-drag).
+/// Renders the whole left lens column in globe mode: the reserved GN3 frame
+/// and the orthographic body (graticule → rim → arcs → markers → home) with
+/// the far-side readout inside it (NC7 declutter retired the tally band +
+/// the globe legend below the body — the far-side readout's `— see ledger`
+/// tail carries the honesty story). The body allocation is the lens's single
+/// interaction surface ([`zoom::apply_interactions`]): dragging rotates
+/// yaw/pitch on the shared state, the wheel zooms `1.0×`–`2.5×`, a
+/// double-click resets, and the same allocation carries the QW6c hover probe
+/// (suppressed mid-drag).
 pub fn paint_lens(ui: &mut egui::Ui, rect: Rect, state: &mut GlobalNetworkState) {
     chrome::paint_lens_frame(ui, rect, state);
     // The single geometry seam — the same lens body the 2D map frames (the
@@ -452,15 +460,4 @@ pub fn paint_lens(ui: &mut egui::Ui, rect: Rect, state: &mut GlobalNetworkState)
         world::paint_globe(ui, &ortho, &plan, state, pointer);
         bands::paint_far_side(ui, &ortho, &plan.far);
     }
-    let tally = map_2d::est_tally(state);
-    let tally_band = Rect::from_min_size(
-        Pos2::new(rect.min.x, body.max.y + map_2d::BAND_GAP),
-        Vec2::new(rect.width(), map_2d::TALLY_H),
-    );
-    map_2d::bands::paint_tally_band(ui, tally_band, &tally, state.filters().is_active());
-    let legend_band = Rect::from_min_size(
-        Pos2::new(rect.min.x, rect.max.y - map_2d::LEGEND_H),
-        Vec2::new(rect.width(), map_2d::LEGEND_H),
-    );
-    bands::paint_legend(ui, legend_band);
 }

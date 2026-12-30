@@ -2,15 +2,16 @@
 //! mask contract, the EST-only country tally, the arc plan (G1 dedupe,
 //! dim-not-hide crispness) and the bezier bow/tessellation seams.
 
-use eframe::egui::{pos2, vec2, Rect};
+use eframe::egui::{pos2, vec2, Pos2, Rect};
 
 use ott_core::SocketState;
 
+use super::arcs::bow_controls_map;
 use super::hover;
 use super::{
     arc_plan, bezier_points, bow_controls, bow_controls_fit, centroid, contained, est_tally,
-    label_slot_box, marker_box, mask, pick_label_slot, Projection, ARC_PAD, HOME_LAT, HOME_LON,
-    HOME_PAD, LABEL_BUDGET, LABEL_CLEAR, LAT_BOT, LAT_TOP, MARKER_PAD,
+    label_slot_box, marker_box, mask, pick_label_slot, Map2DView, Projection, ARC_PAD, HOME_LAT,
+    HOME_LON, HOME_PAD, LABEL_BUDGET, LABEL_CLEAR, LAT_BOT, LAT_TOP, MARKER_PAD,
 };
 use crate::widgets::global_network::{GlobalNetworkState, LOCAL, UNRESOLVED};
 
@@ -164,9 +165,9 @@ fn deduped_markers_stay_separated() {
 /// honestly — tally-priority order, each label taking the first slot that
 /// clears the placed set (marker boxes + the wide [`LABEL_CLEAR`] moat),
 /// stopping at [`LABEL_BUDGET`]. The dense IE/GB/NL/DE/FR clump places at
-/// most the budget's well-spaced codes and skips the rest (the tally band
-/// still carries them) instead of fusing into a glyph clump; on a sparse map
-/// the budget's two distant codes both land.
+/// most the budget's well-spaced codes and skips the rest (the ledger still
+/// carries them) instead of fusing into a glyph clump; on a sparse map the
+/// budget's two distant codes both land.
 #[test]
 fn the_label_budget_trims_the_dense_eu_cluster_honestly() {
     let body = Rect::from_min_size(pos2(0.0, 0.0), vec2(1276.0, 672.0));
@@ -343,6 +344,52 @@ fn bow_fit_is_lossless_when_it_fits_and_tightens_otherwise() {
     assert!(
         tight.shrink(ARC_PAD).contains(t0) && tight.shrink(ARC_PAD).contains(t1),
         "the starved body pulls the sweep back inside: c0 {t0}, c1 {t1}"
+    );
+}
+
+/// NC1: the map-space bow rides the surface rigidly — under a zoomed view
+/// the controls are the identity-frame controls transformed by the view's
+/// affine map (uniform scale `zoom` about the body center + the pan
+/// translation; the bezier is affine-invariant, so the projected controls
+/// draw the identity sweep scaled + panned, never re-fitted to the live
+/// chord). The test-side affine contract is derived independently of the
+/// seam's round-trip; the old screen-fit bow of the same zoomed endpoints
+/// sits a whole clamp step away (the `BOW_MIN` regime), so the pin
+/// discriminates the fix.
+#[test]
+fn rigid_bow_rides_the_view_transform() {
+    let body = Rect::from_min_size(pos2(0.0, 0.0), vec2(720.0, 400.0));
+    let view = Map2DView::at(2.4, vec2(0.283, 0.277));
+    let ident = Projection::new(body);
+    let zoomed = Projection::with_view(body, view);
+    // Home → a destination ~8° east: the identity chord (~16px) sits far
+    // below the 50px `BOW_MIN` floor and the 2.4× chord (~39px) just under
+    // it — the clamp regime where the screen-fit bow re-bows and the rigid
+    // bow does not.
+    let h_id = ident.project(HOME_LON, HOME_LAT).expect("home in crop");
+    let t_id = ident.project(-82.0, 40.0).expect("in crop");
+    let h_z = zoomed.project(HOME_LON, HOME_LAT).expect("home in crop");
+    let t_z = zoomed.project(-82.0, 40.0).expect("in crop");
+    // The view's affine contract, derived here: `map_to_screen` is a uniform
+    // scale `zoom` about the body center + the pan translation.
+    let ride = |p: Pos2| {
+        body.center() + view.zoom * (p - body.center())
+            - view.zoom * (view.center - vec2(0.5, 0.5)) * body.size()
+    };
+    let (c0_id, c1_id) = bow_controls_map(h_id, t_id, body, &Map2DView::default());
+    let (c0_z, c1_z) = bow_controls_map(h_z, t_z, body, &view);
+    assert!(
+        (c0_z - ride(c0_id)).length() < 0.05 && (c1_z - ride(c1_id)).length() < 0.05,
+        "the rigid bow rides the view transform: c0 {} vs {}",
+        c0_z,
+        ride(c0_id)
+    );
+    // The old screen-space fit re-bows: in the `BOW_MIN` clamp regime its
+    // control sits a whole clamp step (10 vs 2.4×10 px) from the rigid one.
+    let (f0, _) = bow_controls_fit(h_z, t_z, body);
+    assert!(
+        (f0 - c0_z).length() > 1.0,
+        "the screen-fit bow must differ from the rigid one: {f0} vs {c0_z}"
     );
 }
 

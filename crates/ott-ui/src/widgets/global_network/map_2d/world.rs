@@ -15,10 +15,11 @@ use crate::{
     },
 };
 
+use super::arcs::bow_controls_map;
 use super::{
-    arc_plan, bezier_points, bow_controls_fit, contained, halo,
+    arc_plan, bezier_points, contained, halo,
     hover::{hit_test_drawn, place_label, tooltip_lines},
-    labels, land_mesh, view, ArcPlan, Projection, HOME_LAT, HOME_LON, HOME_PAD,
+    hover_dest_key, labels, land_mesh, view, ArcPlan, Projection, HOME_PAD,
 };
 
 /// The marker exclusion box: ring + fill footprint a cc label must clear.
@@ -75,6 +76,12 @@ pub fn micro_ink(crisp: bool, hot: bool) -> Color32 {
 /// NM2: `pointer` arrives from [`super::paint_lens`]'s interaction
 /// allocation (the drag rect owns the body — wheel zoom / pan / reset ride
 /// it), `None` mid-drag suppressing the hover layer.
+///
+/// NC9: the ledger's hovered row ([`super::hover_dest_key`] → the plan
+/// entry) rides the same hot gate as the pointer — its destination's arc +
+/// marker light up (the whole tight cluster, W2) and everything else steps
+/// down to the [`halo::FOCUS_DIM_INK`] focus floor. The pointer-position
+/// tooltip stays pointer-only (the ledger row carries the readout).
 pub(super) fn paint_world(
     ui: &mut egui::Ui,
     proj: &Projection,
@@ -97,9 +104,12 @@ pub(super) fn paint_world(
     let plan = arc_plan(state, *proj);
     // NM2: the home containment is the identity view's contract; under zoom
     // home keeps its true screen position (arcs sweep in from off-lens, the
-    // clip rect owns the edge).
+    // clip rect owns the edge). NC5: home is the locator-resolved city
+    // (design default until it settles) — every arc origin + the home marker
+    // ride the one answer.
+    let (home_lat, home_lon) = state.home_geo();
     let home_base = proj
-        .project(HOME_LON, HOME_LAT)
+        .project(home_lon, home_lat)
         .unwrap_or_else(|| proj.body.center());
     let home = if proj.view.is_identity() {
         contained(home_base, proj.body, HOME_PAD)
@@ -128,19 +138,25 @@ pub(super) fn paint_world(
     // (the tooltip anchor). `None` = the pointer is off the lens or over
     // empty map — nothing highlights. AB2: the arc candidates ride the drawn
     // trunks only (`drawn`), so the hit region rides the sweep pixel-for-pixel.
-    let hover: Option<(usize, Pos2)> = pointer
-        .and_then(|p| hit_test_drawn(p, &plan, home, proj.body, &drawn).map(|h| (h.index(), p)));
+    let pointer_hover: Option<(usize, Pos2)> =
+        pointer.and_then(|p| hit_test_drawn(p, &plan, home, proj, &drawn).map(|h| (h.index(), p)));
+    // NC9: the ledger's hovered row resolves to its destination's plan entry
+    // — a synthetic hover (the pointer stays on the ledger; the pointer hover
+    // wins when both are live). The row's whole cluster lights + the focus
+    // floor dims the rest: exactly the pointer-hover grammar below.
+    let ledger_hot = hover_dest_key(state)
+        .and_then(|(cc, city)| plan.iter().position(|a| a.cc == cc && a.city == city));
+    let hot_idx = pointer_hover.map(|(h, _)| h).or(ledger_hot);
     // W2: the hot gate rides the whole tight cluster — a hovered member
     // lights every cluster member (isolated markers keep the single-target
     // grammar); the hub's trunk lights with its cluster.
-    let hot_of = |i: usize| hover.is_some_and(|(h, _)| h == i || dense.same_cluster(h, i));
+    let hot_of = |i: usize| hot_idx.is_some_and(|h| h == i || dense.same_cluster(h, i));
     // AB3: the focus gate (multi-city hovers only — an isolated marker keeps
     // the single-target grammar) + the idle weighted-halo entries (one
     // √-weighted ring per *other* multi-city hub, the focused hub's ring
     // yielding to its bloom), drawn under the trunks; under focus the
     // resting rings step down to the focus floor with everything else.
-    let (focus, halo_entries) =
-        halo::focus_and_idle_halos(&dense, hover.map(|(h, _)| h), |i| plan[i].at);
+    let (focus, halo_entries) = halo::focus_and_idle_halos(&dense, hot_idx, |i| plan[i].at);
     halo::paint_idle_halos(&painter, &halo_entries, focus.is_some());
     for (i, arc) in plan.iter().enumerate() {
         if !drawn[i] {
@@ -153,7 +169,11 @@ pub(super) fn paint_world(
         } else {
             arc_style(trunk_crisp[dense.cluster(i)], hot_of(i))
         };
-        let (c0, c1) = bow_controls_fit(home, arc.at, proj.body);
+        // NC1: the bow is pinned to map space — the controls ride the
+        // identity frame and project through the live view, so the sweep
+        // scales/pans rigidly with the surface instead of re-bowing to the
+        // screen chord every frame (the `hover` hit test reads the same one).
+        let (c0, c1) = bow_controls_map(home, arc.at, proj.body, &proj.view);
         painter.add(egui::epaint::PathShape::line(
             bezier_points(home, c0, c1, arc.at),
             Stroke::new(w, ink),
@@ -181,22 +201,22 @@ pub(super) fn paint_world(
     // primitive, clamped inside the body (the shared sharp-tooltip grammar).
     // W2 + AB3: a multi-city cluster hover instead blooms the weighted halo
     // + the sub-line fan and parks the anchored roster clear of the hub;
-    // isolated cities keep the single-city pointer tooltip unchanged.
-    if let Some((idx, p)) = hover {
-        if let Some(h) = focus {
-            paint_cluster_hover(
-                ui,
-                &painter,
-                proj.body,
-                home,
-                state.host(),
-                &plan,
-                &dense,
-                h,
-            );
-        } else {
-            viz::paint_tooltip(ui, proj.body, p, &hover_tooltip(&plan, &dense, idx));
-        }
+    // isolated cities keep the single-city pointer tooltip unchanged. NC9:
+    // the bloom/roster rides ANY hot source (the pointer OR the ledger's
+    // hovered row); the pointer-position tooltip stays pointer-only.
+    if let Some(h) = focus {
+        paint_cluster_hover(
+            ui,
+            &painter,
+            proj.body,
+            home,
+            state.host(),
+            &plan,
+            &dense,
+            h,
+        );
+    } else if let Some((idx, p)) = pointer_hover {
+        viz::paint_tooltip(ui, proj.body, p, &hover_tooltip(&plan, &dense, idx));
     }
 }
 
@@ -205,8 +225,8 @@ pub(super) fn paint_world(
 /// screen bearing, then the anchored metro roster parked in the first slot
 /// that clears the hub, its sub-lines (all inside `reach`) and every marker
 /// (the marker footprints + the home readout seed the avoid set). A
-/// slot-less cluster skips the panel honestly — the bloom, the tally band
-/// and the ledger still carry the story.
+/// slot-less cluster skips the panel honestly — the bloom and the ledger
+/// still carry the story.
 #[allow(clippy::too_many_arguments)]
 fn paint_cluster_hover(
     ui: &mut egui::Ui,

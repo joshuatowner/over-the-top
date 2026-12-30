@@ -277,11 +277,11 @@ fn expanded_geometry_fills_the_display_with_a_tiny_margin() {
     );
 }
 
-/// F1/FUP4: the expand/restore hit area is the unframed square in the header
-/// band — matched to the ✕ close's height — left of the reserved `ESC` zone
-/// and the ✕, on the header line.
+/// F1/FUP4/NC10: the expand/restore hit area is the unframed square in the
+/// header band — the shared 24×24 button grammar, directly left of the ✕
+/// (NC10 retired the header's `ESC` zone) on the header line.
 #[test]
-fn expand_button_sits_left_of_the_esc_zone_and_close() {
+fn expand_button_sits_directly_left_of_close() {
     let geo = shell_geometry(
         ResolvedMode::InlineModal,
         screen(1440.0, 900.0),
@@ -295,10 +295,10 @@ fn expand_button_sits_left_of_the_esc_zone_and_close() {
         geo.close.height(),
         "FUP4: the hit rect matches the ✕ close's height"
     );
-    assert_eq!(
-        geo.expand.max.x,
-        geo.close.min.x - CLOSE_GAP - ESC_ZONE - EXPAND_GAP
-    );
+    // NC10: both buttons derive their hit rect from the one shared constant.
+    assert_eq!(CLOSE, EXPAND, "the ✕ and ⛶ share the NC10 hit rect");
+    assert_eq!(CLOSE, 24.0, "NC10: the shared hit rect is 24×24");
+    assert_eq!(geo.expand.max.x, geo.close.min.x - CLOSE_GAP);
     assert_eq!(geo.expand.center().y, geo.close.center().y);
     // The P0.1 actions reservation clears the button (v3 chrome never collides).
     let slots = crate::widgets::detail_shell::header_slots(geo.panel, 236.0);

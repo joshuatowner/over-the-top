@@ -7,6 +7,8 @@
 
 use eframe::egui::{Pos2, Rect, Vec2};
 
+use super::{view, Map2DView};
+
 /// Arc bow fraction of the home→target distance (clamped below).
 pub const BOW_FRAC: f32 = 0.2;
 /// Arc bow clamp (px).
@@ -81,6 +83,38 @@ pub fn bow_controls_fit(p0: Pos2, p1: Pos2, body: Rect) -> (Pos2, Pos2) {
     };
     let off = Vec2::new(fit(off.x, lo_x, hi_x), fit(off.y, lo_y, hi_y));
     (b0 + off, b1 + off)
+}
+
+/// NC1: the map-space bow — the arc's control points pinned to the map
+/// surface instead of re-fitted to the live screen chord every frame. The
+/// bow is fitted ONCE against the identity frame (the frozen full-extent
+/// reference — `map_to_screen` collapses bit-identically to the plate-carrée
+/// formula there), then both controls are projected through the live view:
+/// a bezier is affine-invariant and the view is a uniform scale + translation,
+/// so the projected controls draw the identity-frame sweep scaled + panned
+/// rigidly with the surface — zoom/pan rides the arc, the arc never re-bows.
+/// The identity view short-circuits to [`bow_controls_fit`] byte-identically
+/// (the transform collapses), so every frozen identity pin rides verbatim.
+pub fn bow_controls_map(p0: Pos2, p1: Pos2, body: Rect, view: &Map2DView) -> (Pos2, Pos2) {
+    if view.is_identity() {
+        return bow_controls_fit(p0, p1, body);
+    }
+    let identity = Map2DView::default();
+    // The endpoints' map-extent fractions, then their identity-frame screen
+    // positions: the bow is fitted against the true geographic geometry
+    // (q0/q1), never the live screen chord.
+    let q0 = view::map_to_screen(view::screen_to_map(p0, body, view), body, &identity);
+    let q1 = view::map_to_screen(view::screen_to_map(p1, body, view), body, &identity);
+    let (c0, c1) = bow_controls_fit(q0, q1, body);
+    // Pin the controls to map space: project them through the live view so
+    // the sweep rides the surface. The painter tessellates the projected
+    // curve and [`super::hover`]'s hit test reads the same one — the hit
+    // region stays pixel-locked to the drawn sweep at every zoom.
+    let to_map = |c: Pos2| view::screen_to_map(c, body, &identity);
+    (
+        view::map_to_screen(to_map(c0), body, view),
+        view::map_to_screen(to_map(c1), body, view),
+    )
 }
 
 /// Tessellate a cubic bezier into a polyline (the `PathShape::line` house

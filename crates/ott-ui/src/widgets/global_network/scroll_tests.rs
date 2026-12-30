@@ -144,10 +144,10 @@ fn ledger_viewport_degenerate_clamps() {
 /// row's clip rides the viewport band between header and footnotes.
 #[test]
 fn ledger_paints_every_row_inside_the_scroll_viewport() {
-    let state = busy_state();
+    let mut state = busy_state();
     let rect = ledger_rect();
     let vp = ledger::ledger_viewport(rect, state.rows().len());
-    let texts = painted(rect, |ui| ledger::paint_ledger(ui, rect, &state));
+    let texts = painted(rect, |ui| ledger::paint_ledger(ui, rect, &mut state));
     let all: Vec<&str> = texts.iter().map(|(t, _)| t.as_str()).collect();
     assert!(
         !all.iter().any(|t| t.contains("TALLER VIEWPORT")),

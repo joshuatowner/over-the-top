@@ -131,6 +131,9 @@ fn free_tail_appears_only_above_one_mib() {
         name: name.to_owned(),
         size_bytes: size,
         start_sector: 0,
+        partname: None,
+        fs_type: None,
+        fs_label: None,
     };
     let mut d = PhysicalDisk {
         name: "vdx".to_owned(),
@@ -182,6 +185,76 @@ fn tile_label_names_swap_and_efi_from_reported_fields() {
     assert_eq!(partitions::tile_label(&d, &part, Some(&row)), "SWAP");
     // No story at all: the partition's own name stays honest.
     assert_eq!(partitions::tile_label(&d, &part, None), "p1");
+}
+
+/// DF5: one enriched partition row (the UDisks2 merge's output shape).
+fn enriched_part(
+    name: &str,
+    fs: Option<&str>,
+    label: Option<&str>,
+    partname: Option<&str>,
+) -> DiskPartition {
+    DiskPartition {
+        name: name.to_owned(),
+        size_bytes: 64 * 1024 * 1024,
+        start_sector: 0,
+        partname: partname.map(str::to_owned),
+        fs_type: fs.map(str::to_owned),
+        fs_label: label.map(str::to_owned),
+    }
+}
+
+/// DF5: an unmounted partition with the cached UDisks2 enrichment and
+/// no usage row still earns its honest tile story — `msftres`/`swap`
+/// name the tile and the real fs rides the meta row instead of `—`;
+/// the kernel's live mount fs outranks the enrichment when both speak.
+#[test]
+fn unmounted_tiles_carry_the_enriched_fs_story() {
+    let d = PhysicalDisk {
+        name: "sdx".to_owned(),
+        vendor: None,
+        model: None,
+        serial: None,
+        bus: ott_core::Bus::Unknown,
+        disk_class: ott_core::DiskClass::Unknown,
+        size_bytes: 192 * 1024 * 1024,
+        rotational: None,
+        removable: false,
+        partitions: vec![
+            enriched_part(
+                "sdx1",
+                Some("msftres"),
+                None,
+                Some("Microsoft reserved partition"),
+            ),
+            enriched_part("sdx2", Some("swap"), None, None),
+            enriched_part("sdx3", Some("ntfs"), Some("Games and Data"), None),
+            enriched_part("sdx4", None, None, None),
+        ],
+    };
+    // No usage rows at all — the unmounted seam.
+    let tiles = partitions::space_tiles(&d, &[]);
+    assert_eq!(tiles.len(), 4, "fully allocated: no FREE tail");
+    assert_eq!(tiles[0].label, "MSR");
+    assert_eq!(tiles[1].label, "SWAP");
+    assert_eq!(tiles[0].fs.as_deref(), Some("msftres"));
+    assert_eq!(tiles[2].fs.as_deref(), Some("ntfs"));
+    // The label never leaks into the tile's fs slot — the bare
+    // partition keeps `—` for both (per-field degrade).
+    assert_eq!(tiles[3].label, "sdx4");
+    assert_eq!(tiles[3].fs, None);
+    // Mounted: the kernel's live mount fs outranks the enrichment.
+    let mut mounted = d.clone();
+    mounted.partitions[2].fs_type = Some("ntfs".to_owned());
+    let usage = vec![ott_core::PartitionUsage {
+        name: "sdx3".to_owned(),
+        mount: Some("/data".to_owned()),
+        fs_type: Some("fuseblk".to_owned()),
+        usage_pct: Some(44.0),
+    }];
+    let tiles = partitions::space_tiles(&mounted, &usage);
+    assert_eq!(tiles[2].fs.as_deref(), Some("fuseblk"));
+    assert_eq!(tiles[2].label, "sdx3");
 }
 
 #[test]

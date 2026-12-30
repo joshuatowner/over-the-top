@@ -113,14 +113,18 @@ fn field(value: Option<&str>) -> Option<&str> {
 
 /// The small-tile label grammar: the reported fields name the tile
 /// honestly — `/boot/efi` → `EFI`, `msftres` → `MSR`, `swap` → `SWAP` —
-/// anything else keeps the partition's short name (`pN` / `sdaN`).
+/// anything else keeps the partition's short name (`pN` / `sdaN`). DF5:
+/// the fs story falls back to the partition's cached UDisks2 `IdType`
+/// when no mounted usage row carries one, so an *unmounted* `msftres`/
+/// `swap` partition still earns its honest name.
 pub fn tile_label(
     disk: &PhysicalDisk,
     part: &DiskPartition,
     usage: Option<&PartitionUsage>,
 ) -> String {
     let mount = field(usage.and_then(|u| u.mount.as_deref()));
-    let fs = field(usage.and_then(|u| u.fs_type.as_deref()));
+    let fs =
+        field(usage.and_then(|u| u.fs_type.as_deref())).or_else(|| field(part.fs_type.as_deref()));
     match (mount, fs) {
         (Some("/boot/efi"), _) => "EFI".to_owned(),
         (_, Some("msftres")) => "MSR".to_owned(),
@@ -149,8 +153,12 @@ pub fn space_tiles(disk: &PhysicalDisk, usage: &[PartitionUsage]) -> Vec<SpaceTi
                 mount: row
                     .and_then(|u| field(u.mount.as_deref()))
                     .map(str::to_owned),
+                // DF5: the kernel's live mount fs outranks the cached
+                // UDisks2 `IdType` enrichment — an unmounted partition
+                // still shows its real fs instead of a bare `—`.
                 fs: row
                     .and_then(|u| field(u.fs_type.as_deref()))
+                    .or_else(|| field(part.fs_type.as_deref()))
                     .map(str::to_owned),
                 usage_pct,
                 critical: usage_pct.is_some_and(|p| p >= CRITICAL_USAGE_PCT),

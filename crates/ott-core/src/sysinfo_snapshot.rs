@@ -318,8 +318,8 @@ mod tests {
         assert_eq!(snap.gpu_driver.as_deref(), Some("NVIDIA 550.54"));
         assert_eq!(snap.display_res.as_deref(), Some("2560 × 1440"));
         assert_eq!(snap.local_ip.as_deref(), Some("192.168.1.42"));
-        // M6: the mock carries the user-name rung of the Fastfetch pair —
-        // the badge renders `OTT@OTT-DEMO` from it + the mock hostname.
+        // M6/DF11: the mock carries the user-name rung of the Fastfetch
+        // pair — the badge renders `ott@ott-demo` from it + the hostname.
         assert_eq!(snap.username.as_deref(), Some("ott"));
     }
 

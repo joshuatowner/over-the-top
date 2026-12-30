@@ -16,6 +16,9 @@ const SEED: u64 = 0x5EED;
 fn part(label: &str, capacity: u64, usage_percent: f32) -> PartitionInfo {
     PartitionInfo {
         label: label.to_owned(),
+        // DF1: the clustering pipeline never reads the mount point (it is
+        // the row-hover key's second half, UI-side only).
+        mount_point: String::new(),
         fs_type: "ext4".to_owned(),
         capacity,
         usage: (capacity as f64 * f64::from(usage_percent) / 100.0) as u64,

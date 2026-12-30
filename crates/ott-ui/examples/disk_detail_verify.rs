@@ -44,6 +44,9 @@ fn a1_disk() -> PhysicalDisk {
         name: name.to_owned(),
         size_bytes: size,
         start_sector: start,
+        partname: None,
+        fs_type: None,
+        fs_label: None,
     };
     let mut lba = FIRST_LBA;
     let mut at = |size: u64| {

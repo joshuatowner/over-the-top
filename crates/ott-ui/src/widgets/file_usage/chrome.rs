@@ -1,16 +1,16 @@
 //! FU4 chrome bands: the header-band extras (meta next to the shell title +
 //! the `[SUNBURST │ TREEMAP]` toggle aligned through P0.1 `header_slots`),
-//! the unified top strip (the volume story told once — `used/total GB ·
-//! bar · %` when the partition stats are known, else the scanned-GB hero),
-//! the breadcrumb drill bar and the framed reserved viz body (FU5 paints
-//! it).
+//! the unified top strip (the live scanned story while walking, the volume
+//! story told once when the walk settles), the breadcrumb drill bar and the
+//! framed reserved viz body (FU5 paints it).
 //!
 //! Geometry follows the `05_file_usage_r2` sheets: one 34px top strip, the
 //! 26px breadcrumb band and a clean 6px gap before the two-column body (FUP2:
-//! no full-width rule bridging the panels). The strip never renders a SCAN
-//! percentage while walking (E14 §3 honesty rule — the scan denominator does
-//! not exist until the walk ends); the partition pct is the volume's real
-//! statvfs story, shown exactly once.
+//! no full-width rule bridging the panels). While walking the strip tells the
+//! live scanned story (DF9: `<bytes_seen> GB SCANNED` + the honest `~<pct>%`
+//! approximation off the statvfs denominator, clamped to 99 — never a fake
+//! completion); terminal states settle into the volume's real statvfs story
+//! (`used/total GB · bar · %`), shown exactly once.
 
 use eframe::egui::{self, Align2, Pos2, Rect, Sense, Stroke, StrokeKind, Vec2};
 use ott_core::{Progress, ScanSummary};
@@ -26,7 +26,8 @@ use crate::{
 };
 
 use super::{
-    comma, elapsed_s, gb1, label_node, partition, FileUsageState, ScanState, VizMode, TITLE,
+    comma, elapsed_s, gb1, label_node, partition, scan_hero, FileUsageState, ScanState, VizMode,
+    TITLE,
 };
 
 /// Unified top strip height (hero + counters + chip).
@@ -69,7 +70,7 @@ pub const SWEEP_BLOCK_H: f32 = 4.0;
 pub const SWEEP_PERIOD: f64 = 1.6;
 
 /// Scanning counters: live `DIRS · FILES` over the walk so far (the hero
-/// carries the bytes seen; no denominator, no percentage).
+/// carries the bytes seen; the percentage story is the hero's alone — DF9).
 pub fn scanning_counters(progress: Option<Progress>) -> String {
     let p = progress.unwrap_or(Progress {
         dirs_done: 0,
@@ -160,39 +161,46 @@ pub fn paint_header_band(ui: &mut egui::Ui, content: Rect, state: &mut FileUsage
     state.select_mode(resp.clicked);
 }
 
-/// The unified top strip (FUP2): the volume story told once — the
-/// partition's `used/total GB · bar · %` via [`partition::paint_inline`]
-/// when the stats are known (the old two-band stack doubled the disk-usage
-/// readout), else the scanned-GB hero fallback (live bytes while the walk
-/// is in flight, E14 §3) — with the `DIRS · FILES` counters right beside
-/// it, the state chip (abnormal states only) and the scanning right zone
-/// (sweep + `CANCEL`, or the cancelled note). Returns the strip's bottom y
-/// (the breadcrumb band starts there).
+/// The unified top strip (FUP2 + DF9): while scanning, the live scanned
+/// story — [`scan_hero::paint_scanning_hero`]'s `<bytes_seen> GB SCANNED`
+/// hero + the honest `~<pct>%` bar when the statvfs denominator is known;
+/// the terminal states tell the volume story once — the partition's
+/// `used/total GB · bar · %` via [`partition::paint_inline`] when the stats
+/// are known, else the summary hero — with the `DIRS · FILES` counters right
+/// beside it, the state chip (abnormal states only) and the scanning right
+/// zone (sweep + `CANCEL`, or the cancelled note). Returns the strip's
+/// bottom y (the breadcrumb band starts there).
 pub fn paint_stats(ui: &mut egui::Ui, rect: Rect, state: &mut FileUsageState) -> f32 {
     let ctx = ui.ctx();
     let top = rect.min.y;
     let cy = top + STATS_H / 2.0 - 1.0;
     let scanning = matches!(state.state(), ScanState::Scanning);
-    // Hero zone: the partition story when known, else the scanned GB.
-    let mut x = match partition::paint_inline(ctx, ui.painter(), rect.min.x, cy, state) {
-        Some(after) => after,
-        None => {
-            let hero_gb = if scanning {
-                state.progress().map(|p| p.bytes_seen).unwrap_or(0)
-            } else {
-                state.summary().map(|s| s.total_bytes).unwrap_or(0)
-            };
-            let hero = format!("{} GB", gb1(hero_gb));
-            label_node(ctx, &hero);
-            let hero_font = theme::exo_bold(theme::TITLE_SIZE);
-            ui.painter().text(
-                Pos2::new(rect.min.x, cy),
-                Align2::LEFT_CENTER,
-                &hero,
-                hero_font.clone(),
-                theme::PRIMARY,
-            );
-            rect.min.x + processes::measure(ctx, hero_font, &hero) + partition::PART_GAP
+    // Hero zone (DF9): while scanning, the strip tells the live scanned
+    // story — the `<bytes_seen> GB SCANNED` run + the honest `~<pct>%`
+    // completion bar when the statvfs denominator is known; the terminal
+    // states settle into the partition's volume readout when known, else
+    // the summary hero fallback.
+    let mut x = if scanning {
+        scan_hero::paint_scanning_hero(ctx, ui.painter(), rect.min.x, cy, state)
+    } else {
+        match partition::paint_inline(ctx, ui.painter(), rect.min.x, cy, state) {
+            Some(after) => after,
+            None => {
+                let hero = format!(
+                    "{} GB",
+                    gb1(state.summary().map(|s| s.total_bytes).unwrap_or(0))
+                );
+                label_node(ctx, &hero);
+                let hero_font = theme::exo_bold(theme::TITLE_SIZE);
+                ui.painter().text(
+                    Pos2::new(rect.min.x, cy),
+                    Align2::LEFT_CENTER,
+                    &hero,
+                    hero_font.clone(),
+                    theme::PRIMARY,
+                );
+                rect.min.x + processes::measure(ctx, hero_font, &hero) + partition::PART_GAP
+            }
         }
     };
     // Counters right beside the hero (live `DIRS · FILES` / terminal + scan).

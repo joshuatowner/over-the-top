@@ -27,7 +27,7 @@ mod socket_table;
 mod statvfs;
 
 use crate::config::Config;
-use crate::disk::{build_partitions, PartitionInfo, RawPartition};
+use crate::disk::{build_partitions, filter_raw, PartitionInfo, RawPartition};
 use crate::geoip::GeoResolver;
 use crate::gpu::{GpuSnapshot, GpuSource};
 use crate::network::{
@@ -257,10 +257,10 @@ impl SysinfoProvider {
         };
         system.refresh_cpu_frequency();
         let freqs: Vec<u64> = system.cpus().iter().map(|c| c.frequency()).collect();
-        // M5: sysinfo's Apple path freezes one static clock scalar per core — degrade.
+        // M5/DF7: frozen scalar → avg None (no fake live arc); max preserved (see `static_max_degrade`).
         #[cfg(target_os = "macos")]
-        if macos::is_static_clock(&freqs) {
-            self.last_speed = (None, None);
+        if let Some(pair) = macos::static_max_degrade(&freqs) {
+            self.last_speed = pair;
             return self.last_speed;
         }
         let positive: Vec<u64> = freqs.iter().copied().filter(|&f| f > 0).collect();
@@ -392,10 +392,9 @@ impl SysinfoProvider {
     }
 
     /// T29: filtered + sorted partition list (v1 `partitionInfo` + the
-    /// `diskRows.tsx` pipeline). sysinfo's Linux mount parsing already drops
-    /// pseudo-mounts (`/sys`, `/proc`, `/run`, sunrpc), the v1 `rw` filter's
-    /// job; returns empty when the disk list cannot be read. On macOS the M4
-    /// stage collapses duplicate APFS container volumes first.
+    /// `diskRows.tsx` pipeline). DF1: rows first pass through [`filter_raw`]
+    /// (btop/df/duf pseudo-disk filter — 0 B, denied fs types, empty names);
+    /// empty if the disk list cannot be read. macOS: M4 collapses APFS first.
     pub fn sample_disks(&mut self) -> Vec<PartitionInfo> {
         let Some(disks) = self.disks.as_mut().ok() else {
             return Vec::new();
@@ -426,6 +425,7 @@ impl SysinfoProvider {
                 }
             })
             .collect();
+        let raw = filter_raw(raw);
         // M4: macOS mounts one APFS container as several browsable volumes
         // (the `/` + `/System/Volumes/Data` pair, user-created siblings,
         // system helpers) — collapse them to one bar per container before

@@ -305,7 +305,7 @@ impl MockTelemetryProvider {
     /// [`mock_disk_partitions`]. SI1 adds the content-spec §7 Tier B
     /// identity rows (DESKTOP/BOOT/BOARD/BIOS/GPU DRIVER/DISPLAY/LOCAL IP)
     /// matching the Alt 3 reference panel; M6 adds the `ott` user name the
-    /// hero badge pairs into its Fastfetch-style `OTT@OTT-DEMO` line.
+    /// hero badge pairs into its Fastfetch-style `ott@ott-demo` banner.
     pub fn system_info(&self) -> SystemInfoSnapshot {
         SystemInfoSnapshot {
             os_name: Some("Ott Linux".to_string()),

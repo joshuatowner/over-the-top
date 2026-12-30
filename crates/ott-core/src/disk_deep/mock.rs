@@ -73,16 +73,25 @@ fn nvme0n1() -> PhysicalDisk {
                 name: "nvme0n1p1".to_owned(),
                 size_bytes: EFI_SIZE,
                 start_sector: FIRST_LBA,
+                partname: None,
+                fs_type: None,
+                fs_label: None,
             },
             DiskPartition {
                 name: "nvme0n1p2".to_owned(),
                 size_bytes: 16 * 1024 * 1024,
                 start_sector: p2_start,
+                partname: None,
+                fs_type: None,
+                fs_label: None,
             },
             DiskPartition {
                 name: "nvme0n1p3".to_owned(),
                 size_bytes: size - EFI_SIZE - 16 * 1024 * 1024,
                 start_sector: p3_start,
+                partname: None,
+                fs_type: None,
+                fs_label: None,
             },
         ],
     }
@@ -109,11 +118,17 @@ fn sda() -> PhysicalDisk {
                 name: "sda1".to_owned(),
                 size_bytes: EFI_SIZE,
                 start_sector: FIRST_LBA,
+                partname: None,
+                fs_type: None,
+                fs_label: None,
             },
             DiskPartition {
                 name: "sda2".to_owned(),
                 size_bytes: size - EFI_SIZE,
                 start_sector: FIRST_LBA + EFI_SIZE / 512,
+                partname: None,
+                fs_type: None,
+                fs_label: None,
             },
         ],
     }
@@ -138,6 +153,9 @@ fn sdb() -> PhysicalDisk {
             name: "sdb1".to_owned(),
             size_bytes: size - FIRST_LBA * 512,
             start_sector: FIRST_LBA,
+            partname: None,
+            fs_type: None,
+            fs_label: None,
         }],
     }
 }

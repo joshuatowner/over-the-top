@@ -264,7 +264,7 @@ pub fn paint_display(
     rect: Rect,
     state: &mut DiskBlobsState,
     partitions: &[PartitionInfo],
-    hovered: &mut Option<String>,
+    hovered: &mut Option<(String, String)>,
     interactive: bool,
 ) -> Option<String> {
     if !chart_visible(rect) {
@@ -279,7 +279,7 @@ pub fn paint_display(
         egui::Id::unique("disk_blobs_panel"),
         egui::UiBuilder::new().max_rect(chart_rect(rect)),
     );
-    let clicked = paint_chart(&chart_ui, clustered, hovered);
+    let clicked = paint_chart(&chart_ui, clustered, partitions, hovered);
     let divider = divider_rect(rect);
     ui.painter().vline(
         divider.center().x,
@@ -297,7 +297,7 @@ fn paint_list(
     ui: &mut egui::Ui,
     rect: Rect,
     partitions: &[PartitionInfo],
-    hovered: &mut Option<String>,
+    hovered: &mut Option<(String, String)>,
     interactive: bool,
 ) -> Option<String> {
     let mut builder = egui::UiBuilder::new().max_rect(rect);
@@ -336,17 +336,33 @@ fn interact_from_pointer(
     (disk, clicked)
 }
 
+/// DF1: the unique `(label, mount_point)` hover key for a chart disk —
+/// the first partition row carrying that label (the chart merges
+/// same-label rows into one cell group, so the first row stands for the
+/// group). Falls back to an empty mount when no row matches (a stale
+/// chart over a changed partition set) — never a fabricated row.
+fn hover_key_of(partitions: &[PartitionInfo], disk: &str) -> (String, String) {
+    partitions.iter().find(|p| p.label == disk).map_or_else(
+        || (disk.to_owned(), String::new()),
+        |p| (p.label.clone(), p.mount_point.clone()),
+    )
+}
+
 /// Paint cells → borders → hover border + centroid label into the chart ui.
-/// Returns the clicked disk id (DD5 deep-dive trigger), if any.
+/// Returns the clicked disk id (DD5 deep-dive trigger), if any. `hovered`
+/// carries the DF1-unique `(label, mount_point)` row key (resolved from
+/// the hovered disk via `partitions`); the border tint and centroid label
+/// read the label half.
 pub fn paint_chart(
     ui: &egui::Ui,
     data: &Clustered,
-    hovered: &mut Option<String>,
+    partitions: &[PartitionInfo],
+    hovered: &mut Option<(String, String)>,
 ) -> Option<String> {
     let chart = ui.max_rect();
     let content = content_rect(chart);
     let (hover, clicked) = interact_from_pointer(ui, data, &content);
-    *hovered = hover;
+    *hovered = hover.map(|disk| hover_key_of(partitions, &disk));
     let painter = ui.painter_at(chart);
 
     // V4: the v1 SVG strokes live in viewBox units, so they scale with the
@@ -372,7 +388,9 @@ pub fn paint_chart(
         painter.add(PathShape::convex_polygon(pts, fill, cell_stroke));
     }
     for (disk, paths) in &data.borders {
-        let stroke = if hovered.as_deref() == Some(disk.as_str()) {
+        // DF1: the tint rides the label half of the row key — any row of
+        // a same-label group tints the (merged) chart disk.
+        let stroke = if hovered.as_ref().is_some_and(|(l, _)| l == disk) {
             hover_stroke
         } else {
             border_stroke
@@ -384,7 +402,7 @@ pub fn paint_chart(
             ));
         }
     }
-    if let Some(disk) = hovered {
+    if let Some((disk, _)) = hovered {
         paint_hover_label(&painter, &content, data, disk);
     }
     clicked

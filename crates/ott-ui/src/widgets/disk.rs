@@ -105,14 +105,25 @@ fn over(base: Color32, white_alpha: f32) -> Color32 {
     Color32::from_rgb(f(base.r()), f(base.g()), f(base.b()))
 }
 
+/// DF1: a row highlights only on its own unique `(label, mount_point)`
+/// hover key — duplicate device names (bind mounts, macOS sibling
+/// volumes) no longer highlight together. Shared by the painter and the
+/// unit tests.
+pub(crate) fn row_is_hovered(hovered: &Option<(String, String)>, part: &PartitionInfo) -> bool {
+    hovered
+        .as_ref()
+        .is_some_and(|(l, m)| l == &part.label && m == &part.mount_point)
+}
+
 /// Paint the whole disk list widget into the allocated child ui. `hovered`
-/// is the T33 shared hover state: set on row hover, read for the blob-sync
-/// tint. Returns the clicked partition label (DD5: the row click is the
-/// deep-dive trigger; `None` when nothing was clicked).
+/// is the T33 shared hover state, keyed by the DF1-unique
+/// `(label, mount_point)` row key: set on row hover, read for the
+/// blob-sync tint. Returns the clicked partition label (DD5: the row click
+/// is the deep-dive trigger; `None` when nothing was clicked).
 pub fn paint(
     ui: &mut egui::Ui,
     partitions: &[PartitionInfo],
-    hovered: &mut Option<String>,
+    hovered: &mut Option<(String, String)>,
 ) -> Option<String> {
     // `max_rect` (not `min_rect`) is the allocated widget rect on a fresh
     // top-level `Ui::new` (T25 API note).
@@ -181,7 +192,7 @@ fn paint_rows(
     ui: &mut egui::Ui,
     geo: &DiskGeometry,
     partitions: &[PartitionInfo],
-    hovered: &mut Option<String>,
+    hovered: &mut Option<(String, String)>,
 ) -> Option<String> {
     let origin = ui.max_rect().min;
     let dx = origin.x - geo.list.min.x;
@@ -201,12 +212,14 @@ fn paint_rows(
             .on_hover_cursor(egui::CursorIcon::PointingHand);
         let local_hover = resp.hovered();
         if local_hover {
-            *hovered = Some(part.label.clone());
+            // DF1: the unique `(label, mount_point)` row key — never the
+            // bare label (duplicate device names would collapse).
+            *hovered = Some((part.label.clone(), part.mount_point.clone()));
         }
         if resp.clicked() && clicked.is_none() {
             clicked = Some(part.label.clone());
         }
-        let hovered = local_hover || hovered.as_deref() == Some(part.label.as_str());
+        let hovered = local_hover || row_is_hovered(hovered, part);
         {
             let painter = ui.painter();
             if hovered {
@@ -314,7 +327,54 @@ mod tests {
             }),
             egui::CursorIcon::PointingHand
         );
-        assert_eq!(hovered.as_deref(), Some(partitions[0].label.as_str()));
+        // DF1: the shared state carries the unique `(label, mount_point)`
+        // row key, not the bare label.
+        assert_eq!(
+            hovered,
+            Some((
+                partitions[0].label.clone(),
+                partitions[0].mount_point.clone()
+            ))
+        );
+    }
+
+    /// DF1: duplicate device names (bind mounts, macOS sibling volumes)
+    /// highlight independently — the hover key is the unique
+    /// `(label, mount_point)` pair, so a row never lights up with a
+    /// same-label sibling.
+    #[test]
+    fn duplicate_labels_highlight_only_their_own_row() {
+        let rows = [
+            PartitionInfo {
+                label: "sdb1".to_owned(),
+                mount_point: "/mnt/a".to_owned(),
+                fs_type: "ext4".to_owned(),
+                capacity: 500,
+                usage: 0,
+                usage_percent: 0.0,
+                inodes_pct: None,
+            },
+            PartitionInfo {
+                label: "sdb1".to_owned(),
+                mount_point: "/mnt/b".to_owned(),
+                fs_type: "ext4".to_owned(),
+                capacity: 500,
+                usage: 0,
+                usage_percent: 0.0,
+                inodes_pct: None,
+            },
+        ];
+        // Hovering row 0 keys `(sdb1, /mnt/a)`: row 0 matches, the
+        // same-label row 1 does not.
+        let hovered = Some(("sdb1".to_owned(), "/mnt/a".to_owned()));
+        assert!(row_is_hovered(&hovered, &rows[0]));
+        assert!(!row_is_hovered(&hovered, &rows[1]));
+        // A bare-label key (the old T33 shape) matches nothing.
+        assert!(!row_is_hovered(
+            &Some(("sdb1".to_owned(), String::new())),
+            &rows[0]
+        ));
+        assert!(!row_is_hovered(&None, &rows[0]));
     }
 
     /// DD5: a row click is the deep-dive trigger — clicking row 0 returns

@@ -84,6 +84,34 @@ pub fn speed_label_text(current_ghz: f32, max_ghz: f32) -> String {
     format!("{current_ghz:.2} GHz / {max_ghz:.2} GHz")
 }
 
+/// DF7: the bare rated-max run for hosts that expose no live clock (the
+/// macOS static-clock degrade): `"{max:.2} GHz"` — the honest ceiling
+/// alone in the v1 label grammar, never a fabricated pair.
+pub fn speed_label_max_text(max_ghz: f32) -> String {
+    format!("{max_ghz:.2} GHz")
+}
+
+/// DF7: the curved-label run for a CPU sample, as a pure decision:
+/// * a live `avg` + finite `max` → the full `"{cur} GHz / {max} GHz"`
+///   pair (SPEC §3.2, unchanged);
+/// * no `avg` (the macOS static-clock degrade: sysinfo's Apple path
+///   freezes one rated-max scalar, never a live clock) + a finite `max`
+///   → the bare `"{max} GHz"` rated-max run — the restored static max
+///   displayed cleanly beside the dark arc (the avg stays `None`, so
+///   the arc fraction is 0.0 and the `avg == max` 100% peg can never
+///   come back);
+/// * everything else (no max, non-finite values, a *broken* avg) →
+///   `None`, the existing unknown-frequency dead label.
+pub fn speed_label_run(avg_freq_ghz: Option<f32>, max_freq_ghz: Option<f32>) -> Option<String> {
+    match (avg_freq_ghz, max_freq_ghz) {
+        (Some(cur), Some(max)) if cur.is_finite() && max.is_finite() => {
+            Some(speed_label_text(cur, max))
+        }
+        (None, Some(max)) if max.is_finite() => Some(speed_label_max_text(max)),
+        _ => None,
+    }
+}
+
 /// One glyph placed on the curved bottom speed-label arc.
 #[derive(Debug, Clone, PartialEq)]
 pub struct SpeedGlyph {
@@ -216,7 +244,9 @@ pub(super) fn paint_speed_arc(painter: &Painter, center: Pos2, radius: f32, frac
 }
 
 /// Curved bottom GHz label in the speed arc's 6-o'clock gap; draws nothing
-/// until both speeds exist (v1 `CpuSpeedGraph` returns null without them).
+/// until an honest run exists (v1 `CpuSpeedGraph` returns null without
+/// them) — the [`speed_label_run`] decision: the full pair with a live
+/// avg, the bare rated max alone in the DF7 macOS static-clock state.
 /// The run registers an `accesskit::Role::Label` node (painter text alone
 /// never reaches the widget tree — T4 API note).
 pub(super) fn paint_speed_label(
@@ -226,13 +256,9 @@ pub(super) fn paint_speed_label(
     radius: f32,
     snapshot: &ott_core::CpuSnapshot,
 ) {
-    let (Some(cur), Some(max)) = (snapshot.avg_freq_ghz, snapshot.max_freq_ghz) else {
+    let Some(text) = speed_label_run(snapshot.avg_freq_ghz, snapshot.max_freq_ghz) else {
         return;
     };
-    if !cur.is_finite() || !max.is_finite() {
-        return;
-    }
-    let text = speed_label_text(cur, max);
     let font = theme::exo(SPEED_LABEL_SIZE_VIEWBOX * radius / VIEWBOX_RADIUS);
 
     ctx.accesskit_node_builder(egui::Id::unique(("cpu_speed_label", &text)), |node| {

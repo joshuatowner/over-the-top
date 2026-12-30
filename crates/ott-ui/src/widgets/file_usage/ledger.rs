@@ -1,8 +1,10 @@
 //! FU5 ledger column: the Option A redesign's crisp children list — FUP3
-//! compact 30..34 px single-line rows (`NAME | proportional bar | GiB | %`)
-//! under clickable NAME/SIZE sort headers, inside a vertical scroll area,
-//! a hairline separator under every row, a subtle hover lift and
-//! click-to-drill. The r2 two-line row (name + coverage chips over an
+//! compact 30..34 px single-line rows (`NAME | share bar | SIZE %` — DF8:
+//! the bar reads the row's share of the current directory and Size + %
+//! share ONE unified right-hand run: bold white `52.3 GB` + quiet dim
+//! `40.9%`) under clickable NAME/SIZE sort headers, inside a vertical
+//! scroll area, a hairline separator under every row, a subtle hover lift
+//! and click-to-drill. The r2 two-line row (name + coverage chips over an
 //! underline bar, GB + count meta, hover Reveal/Copy icons, copy-feedback
 //! footnote) is retired: coverage honesty lives in the viz (sunburst/
 //! treemap chips and boundary stubs), the ledger row stays a clean aligned
@@ -26,12 +28,13 @@ pub const NAME_LANE: f32 = 190.0;
 pub const BAR_W: f32 = 120.0;
 /// Bar height (px).
 pub const BAR_H: f32 = 4.0;
-/// GiB column right anchor inset (the mock's `pw - 78`).
-pub const GIB_INSET: f32 = 78.0;
-/// Clearance kept between the bar lane and the GiB column on narrow panes
-/// (the widest `~1,024.0` bold GB string — the mock's fixed anchors assume
-/// the 556px expanded pane; the clamp only bites below ~460px).
-pub const GIB_GAP: f32 = 64.0;
+/// Gap between the bold size string and the dim percent inside the unified
+/// value run (DF8: one right-hand column, two ink weights).
+pub const RUN_GAP: f32 = 10.0;
+/// Clearance kept between the bar lane and this frame's widest size string
+/// on narrow panes (the mock's fixed anchors assume the 556px expanded
+/// pane; the clamp only bites on narrow panes).
+pub const RUN_CLEAR: f32 = 8.0;
 /// Scroll-viewport bottom inset (the mock's 3px clip margin).
 pub const VIEW_BOT_INSET: f32 = 3.0;
 /// Boundary-row count meta (r2: the dashed `— NOT SCANNED` stub).
@@ -61,21 +64,28 @@ pub fn paint_ledger(ui: &mut egui::Ui, rect: Rect, state: &mut FileUsageState) {
     // QW8b/N7: the pitch absorbs the column's slack (capped) so a short
     // list fills the pane; an overflowing list scrolls at the floor pitch.
     let pitch = ledger_pitch(viewport.height(), kids.len());
-    let max_gb = kids
-        .iter()
-        .filter_map(|&i| state.node(i))
-        .map(|n| n.size_bytes)
-        .max()
-        .unwrap_or(0);
     let parent_gb = state
         .node(state.current())
         .map(|n| n.size_bytes)
         .unwrap_or(0);
     // PA5 FU-1: in-flight row totals are the arena snapshot — GB figures `~`.
     let scanning = matches!(state.state(), ScanState::Scanning);
+    // DF8: the unified value run — the dim percent right-anchored at the
+    // panel edge, the bold size on a frame-stable slot left of it (the
+    // widest possible `100.0%` keeps every row's size right edge aligned),
+    // and the bar lane clamped clear of this frame's widest size string.
+    let run_right = rect.max.x - ROW_PAD_X;
+    let pct_w = processes::measure(ui.ctx(), theme::exo(theme::MICRO_SIZE), "100.0%");
+    let size_font = theme::exo_bold(theme::LABEL_SIZE);
+    let size_w = kids
+        .iter()
+        .filter_map(|&i| state.node(i))
+        .map(|n| processes::measure(ui.ctx(), size_font.clone(), &row_size_text(n, scanning)))
+        .fold(0.0, f32::max);
     let cols = RowCols {
-        gib_right: rect.max.x - GIB_INSET,
-        pct_right: rect.max.x - ROW_PAD_X,
+        run_right,
+        size_right: run_right - pct_w - RUN_GAP,
+        size_w,
     };
     let mut body = egui::Ui::new(
         ui.ctx().clone(),
@@ -118,7 +128,6 @@ pub fn paint_ledger(ui: &mut egui::Ui, rect: Rect, state: &mut FileUsageState) {
                     idx,
                     &node,
                     &RowValues {
-                        max_gb,
                         parent_gb,
                         scanning,
                         cols,
@@ -169,11 +178,12 @@ fn paint_sort_headers(ui: &mut egui::Ui, rect: Rect, state: &mut FileUsageState)
     if name_resp.clicked() {
         state.toggle_sort(SortCol::Name);
     }
-    // SIZE header: right-anchored over the GB column, arrow left of it.
+    // SIZE header: right-anchored over the unified value run (DF8: size +
+    // percent share one right-hand column), arrow left of it.
     let size_w = processes::measure(ui.ctx(), font.clone(), "SIZE");
-    let gib_right = rect.max.x - GIB_INSET;
+    let run_right = rect.max.x - ROW_PAD_X;
     let size_hit = Rect::from_min_size(
-        Pos2::new(gib_right - size_w - 20.0, rect.min.y),
+        Pos2::new(run_right - size_w - 20.0, rect.min.y),
         Vec2::new(size_w + 24.0, super::chrome::CAP_H),
     );
     let size_resp = ui
@@ -186,14 +196,14 @@ fn paint_sort_headers(ui: &mut egui::Ui, rect: Rect, state: &mut FileUsageState)
     };
     label_node(ui.ctx(), "SIZE");
     ui.painter().text(
-        Pos2::new(gib_right, cy),
+        Pos2::new(run_right, cy),
         Align2::RIGHT_CENTER,
         "SIZE",
         font,
         size_ink,
     );
     if col == SortCol::Size {
-        paint_sort_arrow(ui.painter(), gib_right - size_w - 11.0, cy, asc);
+        paint_sort_arrow(ui.painter(), run_right - size_w - 11.0, cy, asc);
     }
     if size_resp.clicked() {
         state.toggle_sort(SortCol::Size);
@@ -224,9 +234,8 @@ fn paint_sort_arrow(painter: &egui::Painter, x: f32, cy: f32, asc: bool) {
 /// The column scalars the row values need (bundled to keep the painter
 /// under the workspace `too_many_arguments` lint).
 struct RowValues {
-    /// Largest child size — the bar lane's 100% reference.
-    max_gb: u64,
-    /// The current directory's size — the percent column's denominator.
+    /// The current directory's size — the bar's 100% reference and the
+    /// percent's denominator (DF8: both read share-of-parent).
     parent_gb: u64,
     /// Whether the walk is still in flight (the `~` GB prefix, E14 §3).
     scanning: bool,
@@ -237,17 +246,20 @@ struct RowValues {
 /// The row's right-anchored column positions (frame-derived).
 #[derive(Clone, Copy)]
 struct RowCols {
-    /// Right anchor of the bold GiB column.
-    gib_right: f32,
-    /// Right anchor of the dim percent column.
-    pct_right: f32,
+    /// Right anchor of the unified value run (the dim percent's right edge).
+    run_right: f32,
+    /// Right anchor of the bold size string — `run_right` minus the
+    /// reserved percent slot and [`RUN_GAP`].
+    size_right: f32,
+    /// This frame's widest size string — the bar lane's right clearance.
+    size_w: f32,
 }
 
-/// One ledger row: the truncated name, the max-normalised proportional bar
-/// on the fixed lane, the bold GiB and the dim share-of-parent percent —
-/// all vertically centred on the row, over a hairline separator. The row
-/// is the drill click target; hover lifts it a step (the pointing hand
-/// claims the pointer).
+/// One ledger row: the truncated name, the share-of-parent proportional
+/// bar on the fixed lane and DF8's unified right-hand run (bold GB size +
+/// dim percent) — all vertically centred on the row, over a hairline
+/// separator. The row is the drill click target; hover lifts it a step
+/// (the pointing hand claims the pointer).
 #[allow(clippy::too_many_arguments)]
 fn paint_row(
     ui: &mut egui::Ui,
@@ -257,7 +269,6 @@ fn paint_row(
     vals: &RowValues,
     state: &mut FileUsageState,
 ) {
-    let boundary = node.flags.contains(ott_core::NodeFlags::MOUNT_BOUNDARY);
     let resp = ui
         .allocate_rect(row, Sense::click())
         .on_hover_cursor(egui::CursorIcon::PointingHand);
@@ -268,9 +279,11 @@ fn paint_row(
     }
     let cy = row.center().y;
     // Columns on the mock's anchors: name lane left, fixed bar lane, then
-    // the two right-anchored value columns. A narrow pane clamps the bar
-    // lane (with a GiB-string clearance) so the columns never collide.
-    let bar_x = (row.min.x + NAME_LANE).min(vals.cols.gib_right - BAR_W - GIB_GAP);
+    // DF8's unified right-hand run. A narrow pane clamps the bar lane
+    // (clear of this frame's widest size string) so the columns never
+    // collide.
+    let bar_x =
+        (row.min.x + NAME_LANE).min(vals.cols.size_right - vals.cols.size_w - BAR_W - RUN_CLEAR);
     let name_font = theme::exo(theme::LABEL_SIZE);
     let name_w = (bar_x - row.min.x - ROW_PAD_X - 8.0).max(24.0);
     let name = processes::truncate(ctx, &name_font, &node.name, name_w);
@@ -282,15 +295,12 @@ fn paint_row(
         name_font,
         theme::PRIMARY,
     );
-    // Proportional bar: a quiet track lane with the max-normalised fill
-    // (the mock's lane grammar — uniform ink, never the rank ladder).
+    // Proportional bar: a quiet track lane with the share-of-parent fill
+    // (DF8: the bar and the percent column read the same denominator —
+    // the mock's lane grammar, uniform ink, never the rank ladder).
     let bar = Rect::from_min_size(Pos2::new(bar_x, cy - BAR_H / 2.0), Vec2::new(BAR_W, BAR_H));
     painter.rect_filled(bar, theme::RADIUS_SHARP, theme::GUIDE_SECONDARY);
-    let fill = if boundary || vals.max_gb == 0 {
-        0.0
-    } else {
-        bar.width() * (node.size_bytes as f32 / vals.max_gb as f32)
-    };
+    let fill = bar.width() * bar_fill_frac(node, vals.parent_gb);
     if fill > 0.0 {
         painter.rect_filled(
             Rect::from_min_size(bar.min, Vec2::new(fill, BAR_H)),
@@ -298,7 +308,7 @@ fn paint_row(
             theme::INK_SUB,
         );
     }
-    paint_row_values(ui, row, node, boundary, vals);
+    paint_row_values(ui, row, node, vals);
     // The hairline separator under every row (the mock's crisp rhythm);
     // the scroll clip trims the tail row's like any other. (Re-acquired
     // here: the earlier `painter` handle must not stay live across the
@@ -313,50 +323,77 @@ fn paint_row(
     }
 }
 
-/// The row's right value block: bold decimal GB (a scanning walk keeps its
-/// `~` prefix) + the dim share-of-parent percent, right-anchored on the
-/// mock's columns. The boundary stub and a zero-total parent degrade both
-/// to `—` (per-field honesty — never a fake share).
-fn paint_row_values(
-    ui: &mut egui::Ui,
-    row: Rect,
-    node: &ott_core::FileNode,
-    boundary: bool,
-    vals: &RowValues,
-) {
+/// The row's right value block: DF8's unified run — the bold decimal-GB +
+/// `GB` size (a scanning walk keeps its `~` prefix) flush against the dim
+/// share-of-parent percent, ONE right-anchored column. The boundary stub
+/// carries a single honest `—` (no size, no share); a zero-total parent
+/// degrades the percent to `—` (never a fake share).
+fn paint_row_values(ui: &mut egui::Ui, row: Rect, node: &ott_core::FileNode, vals: &RowValues) {
     let ctx = ui.ctx();
     let cy = row.center().y;
-    let gb = if boundary {
-        "—".to_owned()
-    } else if vals.scanning {
-        format!("~{}", gb1(node.size_bytes))
-    } else {
-        gb1(node.size_bytes)
-    };
-    label_node(ctx, &gb);
+    let size = row_size_text(node, vals.scanning);
+    label_node(ctx, &size);
     ui.painter().text(
-        Pos2::new(vals.cols.gib_right, cy),
+        Pos2::new(vals.cols.size_right, cy),
         Align2::RIGHT_CENTER,
-        &gb,
+        &size,
         theme::exo_bold(theme::LABEL_SIZE),
         theme::PRIMARY,
     );
-    let pct = if boundary || vals.parent_gb == 0 {
-        "—".to_owned()
-    } else {
-        format!(
-            "{:.1}%",
-            node.size_bytes as f32 / vals.parent_gb as f32 * 100.0
-        )
-    };
+    // The unscanned stub carries no share — one honest dash, never two.
+    if node.flags.contains(ott_core::NodeFlags::MOUNT_BOUNDARY) {
+        return;
+    }
+    let pct = row_pct_text(node, vals.parent_gb);
     label_node(ctx, &pct);
     ui.painter().text(
-        Pos2::new(vals.cols.pct_right, cy),
+        Pos2::new(vals.cols.run_right, cy),
         Align2::RIGHT_CENTER,
         &pct,
         theme::exo(theme::MICRO_SIZE),
         theme::INK_DIM,
     );
+}
+
+/// DF8: the row's bar fill fraction — the row's share of the current
+/// directory (the percent's own denominator), clamped to the lane: a child
+/// can never outgrow its parent by construction, so the clamp is free
+/// honesty. Boundary stubs and a zero-total parent fill nothing (no fake
+/// share — the old max-child normalisation is gone).
+pub(super) fn bar_fill_frac(node: &ott_core::FileNode, parent_bytes: u64) -> f32 {
+    if node.flags.contains(ott_core::NodeFlags::MOUNT_BOUNDARY) || parent_bytes == 0 {
+        0.0
+    } else {
+        (node.size_bytes as f32 / parent_bytes as f32).min(1.0)
+    }
+}
+
+/// DF8: the row's bold size string — the decimal GB + `GB` unit (the
+/// feature-wide unit grammar), the scanning walk's `~` prefix (E14 §3),
+/// and the boundary stub's bare `—` (no size was ever read).
+pub(super) fn row_size_text(node: &ott_core::FileNode, scanning: bool) -> String {
+    if node.flags.contains(ott_core::NodeFlags::MOUNT_BOUNDARY) {
+        return "—".to_owned();
+    }
+    let gb = gb1(node.size_bytes);
+    if scanning {
+        format!("~{} GB", gb)
+    } else {
+        format!("{} GB", gb)
+    }
+}
+
+/// DF8: the row's dim percent string — the share of the current directory
+/// at one decimal; a boundary stub or a zero-total parent degrades to `—`
+/// (never a fake share).
+pub(super) fn row_pct_text(node: &ott_core::FileNode, parent_bytes: u64) -> String {
+    if node.flags.contains(ott_core::NodeFlags::MOUNT_BOUNDARY) || parent_bytes == 0 {
+        return "—".to_owned();
+    }
+    format!(
+        "{:.1}%",
+        node.size_bytes as f32 / parent_bytes as f32 * 100.0
+    )
 }
 
 /// Row count meta: `<files> files · <dirs> dirs`, `—` for file-less dirs,

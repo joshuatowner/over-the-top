@@ -101,8 +101,9 @@ pub struct OverTheTopApp {
     /// the partition table changes).
     disk_blobs: widgets::disk_blobs::DiskBlobsState,
     /// T33: hover shared between the blob chart and the T29 partition list
-    /// (v1 `hoveredDiskId`), reset every frame.
-    disk_hovered: Option<String>,
+    /// (v1 `hoveredDiskId`), reset every frame. DF1: keyed by the unique
+    /// `(label, mount_point)` pair — duplicate names never light together.
+    disk_hovered: Option<(String, String)>,
     /// DD5: per-device I/O counters → 60-sample rate rings (the deep-dive
     /// 60 s R/W sparkline window), app-owned state fed at ~1 Hz.
     disk_io: ott_core::DiskIoTracker,

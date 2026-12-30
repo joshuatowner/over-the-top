@@ -4,9 +4,10 @@
 //!
 //! Grammar (rectilinear, strict monochrome):
 //! - **One header row:** dim bold `LIVE I/O · 60 S` left, the right-anchored
-//!   `R <n>  W <n> MiB/s` legend (white R value, `#9A9A9A` W value, dim
-//!   labels + unit). An empty ring degrades the legend to a dim `NO DATA` —
-//!   never a blank hole, never a stretched lie.
+//!   `READ <n> MiB/s  WRITE <n> MiB/s` legend (DF6: the explicit `MiB/s`
+//!   unit rides BOTH directions — white READ value, `#9A9A9A` WRITE value,
+//!   dim labels + units). An empty ring degrades the legend to a dim
+//!   `NO DATA` — never a blank hole, never a stretched lie.
 //! - **One plot box** (`#333333` hairline frame + mid hairline) carrying
 //!   both traces on ONE shared scale (window peak × 1.12 headroom, floored
 //!   at 1 MiB/s so a quiet window never divides by zero): the white 1.5 px
@@ -45,11 +46,12 @@ const SCALE_FLOOR_BPS: f64 = MIB;
 const HEADER_TITLE: &str = "LIVE I/O · 60 S";
 /// Empty-window legend (honest degrade, never a blank hole).
 const NO_DATA: &str = "NO DATA";
-/// The legend's shared rate unit.
+/// The legend's rate unit — DF6 spells it out after BOTH directions
+/// (`READ <n> MiB/s` + `WRITE <n> MiB/s`), never a single shared suffix.
 const UNIT: &str = "MiB/s";
-/// Legend glyph labels (`R` / `W`).
-const R_LABEL: &str = "R";
-const W_LABEL: &str = "W";
+/// Legend direction labels (DF6: spelled out, not the bare `R`/`W` glyphs).
+const READ_LABEL: &str = "READ";
+const WRITE_LABEL: &str = "WRITE";
 /// Trace strokes (the A1 mock: READ 1.5 white, WRITE 1.2 dim).
 const READ_STROKE: f32 = 1.5;
 const WRITE_STROKE: f32 = 1.2;
@@ -65,7 +67,7 @@ const MIN_PLOT_H: f32 = 36.0;
 /// (the A1 mock lays the run out right-to-left with per-piece gaps).
 #[derive(Debug, Clone, PartialEq)]
 pub struct LegendSeg {
-    /// Segment text (`R`, `97`, `W`, `32`, `MiB/s`, …).
+    /// Segment text (`READ`, `97`, `MiB/s`, `WRITE`, `32`, `MiB/s`).
     pub text: String,
     /// Segment font.
     pub font: FontId,
@@ -129,8 +131,36 @@ fn trace_for(
         .collect()
 }
 
-/// The legend run: `R <n>  W <n> MiB/s` over the newest samples, or the dim
-/// `NO DATA` when the ring is empty (honest degrade, E10 §5 rule 1).
+/// One spelled-out rate group: dim `READ`/`WRITE` label, bold value, dim
+/// `MiB/s` unit (DF6: the explicit unit rides BOTH directions). `unit_gap`
+/// is the breathing room after the unit — the wider gap between the READ
+/// group and the WRITE group visually separates the two rates.
+fn rate_group(label: &str, value: u64, value_ink: Color32, unit_gap: f32) -> [LegendSeg; 3] {
+    [
+        LegendSeg {
+            text: label.to_owned(),
+            font: theme::exo(theme::MICRO_SIZE),
+            ink: theme::INK_DIM,
+            gap_after: 4.0,
+        },
+        LegendSeg {
+            text: value.to_string(),
+            font: theme::exo_bold(theme::TAG_SIZE),
+            ink: value_ink,
+            gap_after: 4.0,
+        },
+        LegendSeg {
+            text: UNIT.to_owned(),
+            font: theme::exo(theme::MICRO_SIZE),
+            ink: theme::INK_DIM,
+            gap_after: unit_gap,
+        },
+    ]
+}
+
+/// The legend run: `READ <n> MiB/s  WRITE <n> MiB/s` over the newest
+/// samples (DF6: spelled-out direction + explicit `MiB/s` on BOTH), or the
+/// dim `NO DATA` when the ring is empty (honest degrade, E10 §5 rule 1).
 fn legend_for(samples: &[DiskIoSample]) -> Vec<LegendSeg> {
     let Some(last) = samples.last() else {
         return vec![LegendSeg {
@@ -142,38 +172,13 @@ fn legend_for(samples: &[DiskIoSample]) -> Vec<LegendSeg> {
     };
     let r = (last.read_bps.max(0.0) / MIB).round() as u64;
     let w = (last.write_bps.max(0.0) / MIB).round() as u64;
-    vec![
-        LegendSeg {
-            text: R_LABEL.to_owned(),
-            font: theme::exo(theme::MICRO_SIZE),
-            ink: theme::INK_SUB,
-            gap_after: 4.0,
-        },
-        LegendSeg {
-            text: r.to_string(),
-            font: theme::exo_bold(theme::TAG_SIZE),
-            ink: theme::PRIMARY,
-            gap_after: 10.0,
-        },
-        LegendSeg {
-            text: W_LABEL.to_owned(),
-            font: theme::exo(theme::MICRO_SIZE),
-            ink: theme::INK_DIM,
-            gap_after: 4.0,
-        },
-        LegendSeg {
-            text: w.to_string(),
-            font: theme::exo_bold(theme::TAG_SIZE),
-            ink: theme::INK_SUB,
-            gap_after: 6.0,
-        },
-        LegendSeg {
-            text: UNIT.to_owned(),
-            font: theme::exo(theme::MICRO_SIZE),
-            ink: theme::INK_DIM,
-            gap_after: 0.0,
-        },
-    ]
+    let mut segs = Vec::with_capacity(6);
+    // READ keeps the white value (mirroring the white READ trace); WRITE
+    // the `#9A9A9A` sub value (mirroring its dimmer trace). The wider
+    // 10 px gap after the READ unit splits the two rate groups.
+    segs.extend(rate_group(READ_LABEL, r, theme::PRIMARY, 10.0));
+    segs.extend(rate_group(WRITE_LABEL, w, theme::INK_SUB, 0.0));
+    segs
 }
 
 /// Resolves the compact band layout for `rect` (measure-then-paint).

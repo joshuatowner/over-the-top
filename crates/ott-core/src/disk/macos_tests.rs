@@ -7,8 +7,9 @@ use super::macos::{container_number, dedup_apfs_mounts, is_helper_mount, survivo
 use super::RawPartition;
 
 /// One raw mount row: the fields the dedup stage reads (name/mount/fs/
-/// capacity/available); `free`/`inodes` stay `None` unless a test sets
-/// them (the survivor must keep whatever it carries).
+/// capacity — DF2 dropped `available` from the container key because it
+/// drifts between statfs calls); `free`/`inodes` stay `None` unless a
+/// test sets them (the survivor must keep whatever it carries).
 fn row(name: &str, mount: &str, fs: &str, capacity: u64, available: u64) -> RawPartition {
     RawPartition {
         name: name.to_owned(),
@@ -133,16 +134,70 @@ fn survivor_ranks_order_the_preferred_mounts() {
     assert_eq!(survivor_rank("/Volumes/a"), survivor_rank("/Volumes/b"));
 }
 
-/// Distinct containers stay distinct: a different capacity OR a
-/// different available pair means a different group (never merged).
+/// Distinct capacities stay distinct containers (never merged) — the
+/// capacity half of the group key still separates real containers.
 #[test]
-fn distinct_container_signals_stay_separate() {
+fn distinct_capacities_stay_separate() {
     let out = dedup_apfs_mounts(vec![
         row("SSD-A", "/Volumes/a", "apfs", 500, 250),
-        row("SSD-B", "/Volumes/b", "apfs", 500, 249), // same capacity, other available
-        row("SSD-C", "/Volumes/c", "apfs", 499, 250), // other capacity
+        row("SSD-B", "/Volumes/b", "apfs", 499, 250), // other capacity
+        row("SSD-C", "/Volumes/c", "apfs", 501, 249), // other capacity
     ]);
     assert_eq!(labels(out), ["SSD-A", "SSD-B", "SSD-C"]);
+}
+
+/// DF2: the intermittent duplicate-row fix — sibling volumes of ONE
+/// container are statfs'd microseconds apart on a live filesystem, so
+/// `available` drifts by a few KB between the calls; the old
+/// `(capacity, available)` pair key intermittently failed to match and
+/// split one container into duplicate `Macintosh HD` rows. Capacity-only
+/// keying collapses them regardless of the drift.
+#[test]
+fn available_drift_never_splits_one_container() {
+    let out = dedup_apfs_mounts(vec![
+        row(
+            "Macintosh HD",
+            "/",
+            "apfs",
+            494_384_795_648,
+            120_000_000_000,
+        ),
+        // statfs'd moments later: available drifted, capacity stable.
+        row(
+            "Macintosh HD",
+            "/System/Volumes/Data",
+            "apfs",
+            494_384_795_648,
+            119_999_996_160,
+        ),
+        row(
+            "workplace",
+            "/Volumes/workplace",
+            "apfs",
+            494_384_795_648,
+            119_999_990_272,
+        ),
+    ]);
+    assert_eq!(
+        out.len(),
+        1,
+        "one bar per container despite available drift: {out:?}"
+    );
+    assert_eq!(out[0].mount_point, "/");
+}
+
+/// DF2: blank/empty-name rows drop — a row with no volume name can be
+/// neither displayed nor keyed (DF1's `filter_raw` already drops them
+/// upstream in `sample_disks`; this pins the module's own contract).
+#[test]
+fn blank_name_rows_drop() {
+    let out = dedup_apfs_mounts(vec![
+        row("", "/Volumes/x", "apfs", 500, 250),
+        row("   ", "/Volumes/y", "apfs", 500, 250),
+        row("\t", "/Volumes/z", "hfs", 500, 250),
+        row("Real", "/Volumes/real", "apfs", 500, 250),
+    ]);
+    assert_eq!(labels(out), ["Real"]);
 }
 
 /// Only APFS rows collapse: ext4/fuseblk rows with identical

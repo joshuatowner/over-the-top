@@ -133,16 +133,17 @@ fn apply_settles_phases_from_the_event_stream() {
     assert!(matches!(state3.state(), ScanState::Failed(_)));
 }
 
-/// The honesty rule: nothing in the scanning strip carries a SCAN `%` (the
-/// denominator does not exist until the walk ends — E14 §3), and FUP2's chip
-/// set: `Completed` is chip-free while the abnormal states keep their pills.
+/// The honesty rule, DF9-scoped: a scanning strip without the statvfs
+/// denominator carries no SCAN `%` at all (the honest `~%` approximation
+/// fires only with a known denominator — `scan_hero_tests`), and FUP2's
+/// chip set: `Completed` is chip-free while the abnormal states keep pills.
 #[test]
 fn scanning_band_is_indeterminate_never_percent() {
     let state = FileUsageState::new("~");
     let Some((chip, _, _)) = stats_chip(&state) else {
         panic!("scanning carries the SCANNING chip");
     };
-    let hero = format!("{} GB", gb1(0));
+    let hero = format!("{} GB SCANNED", gb1(0));
     let band = format!("{hero} / — {} {chip}", scanning_counters(state.progress()));
     assert!(!band.contains('%'), "no fake percentage while scanning");
     assert_eq!(chip, "SCANNING");
@@ -360,14 +361,14 @@ fn sort_headers_click_and_hover() {
     let panel_x = rect.min.x + split + chrome::COL_GAP;
     let cap_cy =
         rect.min.y + chrome::STATS_H + chrome::BREAD_H + chrome::BODY_GAP + chrome::CAP_H / 2.0;
-    let gib_right = rect.max.x - ledger::GIB_INSET;
+    let run_right = rect.max.x - ledger::ROW_PAD_X;
     let mut state = FileUsageState::mock_completed();
     click_at(screen, Pos2::new(panel_x + 20.0, cap_cy), |ui| {
         render_at_depth(ui, rect, &mut state)
     });
     assert_eq!(state.sort_col, SortCol::Name);
     assert!(state.sort_asc);
-    click_at(screen, Pos2::new(gib_right - 10.0, cap_cy), |ui| {
+    click_at(screen, Pos2::new(run_right - 10.0, cap_cy), |ui| {
         render_at_depth(ui, rect, &mut state)
     });
     assert_eq!(state.sort_col, SortCol::Size);

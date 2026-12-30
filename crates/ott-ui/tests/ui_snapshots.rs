@@ -1633,13 +1633,14 @@ fn sysinfo_modal_open_close_and_export() {
     );
 
     // 1. `i` opens the modal with the full W3 grammar: the neofetch hero
-    // card + the four grouped sections carrying the SI1 Tier B rows. M6: the
-    // hero's identity line is the Fastfetch pair (`ott` @ `ott-demo`).
+    // card + the four grouped sections carrying the SI1 Tier B rows. DF11:
+    // the hero's top banner is the Fastfetch pair in original case
+    // (`ott@ott-demo`, dim `@`).
     key_tap(&mut harness, egui::Key::I);
     harness.step();
     let found = texts_of(&harness);
     for want in [
-        "OTT@OTT-DEMO",
+        "ott@ott-demo",
         "MEMORY",
         "HARDWARE",
         "OS & KERNEL",
@@ -1818,9 +1819,9 @@ fn sysinfo_modal_short_screen_caps_panel_and_scrolls_ledger() {
 
     // The capped geometry: 480 − 2·50 = 380 tall, centered (y 50..430);
     // content rect y 119..410, unified scroll viewport y 119..352 over the
-    // 654px hero+grid content (172px-tall Var 1 card — M6: 429px wide with
-    // the `OTT@OTT-DEMO` identity line + 24 gap + 458 grid),
-    // pinned footer/note band y 352..410.
+    // 690px hero+grid content (208px-tall Var 1 card — DF11/OPT 1: 403px
+    // wide, crest alone left + the `ott@ott-demo` banner band right + 24 gap
+    // + 458 grid), pinned footer/note band y 352..410.
     let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::Vec2::new(1200.0, 480.0));
     let snap = ott_core::MockTelemetryProvider::new().system_info();
     let geo = ott_ui::widgets::detail_shell::shell_geometry(
@@ -1861,22 +1862,25 @@ fn sysinfo_modal_short_screen_caps_panel_and_scrolls_ledger() {
             .filter(|p| p.0.iter().all(|&c| c >= 200))
             .count()
     };
-    // 1. Before: the hero card's white value column (Var 1: M6 — the wider
-    //    `OTT@OTT-DEMO` identity line pushes the values' hard left edge to
-    //    x ≈ 619, card centered → x 385–815, card top y 119, first two rows
-    //    cy 150/172) sits at the top of the scroll content. The band
-    //    x 610–760 / y 140–184 catches both white rows.
+    // 1. Before: the hero card's white value column (Var 1: DF11/OPT 1 —
+    //    the crest-alone column is narrower, the measured `ott@ott-demo`
+    //    banner (97px) stays under the key↔value pair, so the card is 403px
+    //    wide, centered → x 398–802, card top y 119, first two rows cy
+    //    186/208 with the values' hard left edge at x ≈ 606) sits at the top
+    //    of the scroll content. The band x 610–760 / y 176–214 catches both
+    //    white value rows.
     assert!(
-        bright_count(&before, 610, 140, 760, 184) > 20,
+        bright_count(&before, 610, 176, 760, 214) > 20,
         "the hero card must start at the scroll-content top before scrolling"
     );
     // 2. After the wheel: the card scrolled away (clipped above the
-    //    viewport) — the band lands on the right column's title/rule zone
-    //    (title clears it, the rule is dark #4D4D4D, the keys are dim
-    //    #9A9A9A and the right-aligned values end far right of the band),
-    //    so nothing bright remains.
+    //    viewport, bottom edge at y 127) — the band lands between the right
+    //    column's title rule (y 179, dark #4D4D4D; the title itself clears
+    //    the band's top) and the first row's keys (dim #9A9A9A), and the
+    //    right-aligned values end far right of the band, so nothing bright
+    //    remains.
     assert_eq!(
-        bright_count(&after, 610, 140, 760, 184),
+        bright_count(&after, 610, 176, 760, 214),
         0,
         "wheel-scrolling must move the hero card off-screen"
     );

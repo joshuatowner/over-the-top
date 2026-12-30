@@ -1,19 +1,22 @@
-//! W3 SysInfo **Var 1** (locked Item B) — the clean uniform-border hero
-//! card (M6), per `refactor/research/v0134_ux/sysinfo_opt2_riffs/var_1_right_aligned_keys`
-//! and the user's lock: *"I definitely prefer 1 over 2 … let's be careful on
-//! spacing and black space to make sure it looks consistent padding."*
+//! W3 SysInfo **Var 1** (locked Item B) hero card with the v0136 **OPT 1**
+//! Fastfetch top banner — the clean uniform-border plaque (M6) per
+//! `refactor/research/v0136_priors/sysinfo_badge_mocks/
+//! opt1_fastfetch_top_banner`: the long-identity study locked the structure
+//! after `joshua@joshuas-macbook-pro` proved too wide under the crest.
 //!
-//! The top of the unified scroll: a content-fit card (`#2B2B2B` raised fill
-//! on the `#242424` canvas) closed by a **uniform 1.0 px `#4D4D4D` border**
-//! (M6: `StrokeKind::Inside` on a pixel-snapped rect — zero corner brackets,
-//! crosshairs or internal dividers) holding the left identity column (the
-//! monochrome OS crest, ~90 px, with the wide-tracked Fastfetch-style
-//! `USER@HOSTNAME` line centered cleanly below it) and the right spec column
-//! (**bold ALL-CAPS keys right-aligned** to a crisp `18 px` gutter next to
-//! crisp white left-aligned values). The width is measured around the real
-//! content (symmetric outer padding, balanced crest↔key breathing room —
-//! zero lopsided dead black space), clamped to ~500 px and to narrow
-//! viewports. Pure painter code — no interactivity.
+//! The card is a content-fit plaque (`#2B2B2B` raised fill on the `#242424`
+//! canvas) closed by a **uniform 1.0 px `#4D4D4D` border** (M6:
+//! `StrokeKind::Inside` on a pixel-snapped rect — zero corner brackets,
+//! crosshairs or internal dividers). The left column holds the monochrome OS
+//! crest **alone, centered**; the right column leads with the Fastfetch-style
+//! top banner — original-case `user@hostname` in Exo Medium with a dim `@`,
+//! the bare hostname when the user name is unreadable — spanning the column
+//! over a subtle 1 px `#333` hairline, and the locked **Var 1 bold ALL-CAPS
+//! right-aligned keys + crisp white left-aligned values** sit directly below
+//! at the crisp 18 px gutter. The width is measured around the real content
+//! (symmetric outer padding, balanced crest↔column breathing room — zero
+//! lopsided dead black space), clamped to ~500 px and to narrow viewports.
+//! Pure painter code — no interactivity.
 
 use eframe::egui::{self, Align2, Color32, FontId, Pos2, Rect, Stroke, StrokeKind};
 use ott_core::SystemInfoSnapshot;
@@ -41,40 +44,66 @@ pub const HERO_CARD_MAX_W: f32 = 500.0;
 /// Symmetric card inner padding — equal on all four sides (the Var 1
 /// consistent-padding rule).
 pub const HERO_PAD: f32 = 20.0;
-/// OS crest size inside the card (the Var 1 88–92px band).
+/// OS crest size inside the card (the Var 1 88–92px band) — DF11/OPT 1: the
+/// crest stands **alone**, centered in its column (the identity line moved
+/// to the right column's top banner).
 pub const HERO_CREST: f32 = 90.0;
-/// Gap between the crest's bottom edge and the identity line.
-pub const HERO_HOST_GAP: f32 = 12.0;
-/// Line box of the identity caps (12px bold).
-pub const HERO_HOST_LINE: f32 = 14.0;
-/// Extra tracking between identity-line characters (the wide-tracked caps).
-pub const HERO_HOST_TRACK: f32 = 2.0;
-/// Breathing gutter between the crest block and the right-aligned key column.
+/// Line box of the Fastfetch banner (15px Exo Medium).
+pub const HERO_BANNER_LINE: f32 = 18.0;
+/// Banner line bottom → the 1px hairline (the banner's crisp underline).
+const HERO_HAIR_GAP: f32 = 7.0;
+/// Hairline → the first spec row's top edge.
+const HERO_HAIR_ROW_GAP: f32 = 11.0;
+/// The band the right column's height carries above the rows: banner line +
+/// hairline gap + row gap (DF11/OPT 1).
+const HERO_BANNER_BAND: f32 = HERO_BANNER_LINE + HERO_HAIR_GAP + HERO_HAIR_ROW_GAP;
+/// Breathing gutter between the crest block and the right column.
 pub const HERO_COL_GAP: f32 = 28.0;
 /// Vertical pitch of the spec rows.
 pub const HERO_ROW_PITCH: f32 = 22.0;
 /// The crisp gutter between the right-aligned keys and the left-aligned values.
 pub const HERO_VALUE_GAP: f32 = 18.0;
 
-/// The Var 1 columns measured from the real content (fonts included).
+/// One inked run of the Fastfetch top banner: the original-case text plus
+/// whether it inks dim (the `@` separator) or primary (the identity halves).
 #[derive(Debug, Clone, PartialEq)]
-pub struct HeroColumns {
-    /// Crest column: max(crest, tracked identity-line width) — M6: the
-    /// column measures the full `USER@HOSTNAME` run, so the content-fit
-    /// card never clips or overflows the wider Fastfetch line.
-    pub crest_col: f32,
-    /// Key column: the widest bold key.
-    pub key_col: f32,
-    /// Value column: the widest value.
-    pub value_col: f32,
+pub struct BannerSeg {
+    /// The run's text, original case (trimmed upstream).
+    pub text: String,
+    /// `true` for the dim `@` separator; `false` for the identity halves.
+    pub dim: bool,
 }
 
-/// The Fastfetch-style identity line under the crest (M6): `USER@HOSTNAME`
-/// in HUD caps (`JOSHUA@MACBOOK`) when both reads exist; the hostname alone
-/// when the user name is `None` (the task's fallback); the user alone when
-/// the hostname is unreadable; `UNAVAILABLE` when neither is — every branch
-/// an honest read of the snapshot, never a fabricated half.
-pub fn hero_identity(snap: &SystemInfoSnapshot) -> String {
+/// The ink of one banner segment: the `@` separator inks [`theme::INK_DIM`],
+/// the identity halves the primary white (the OPT 1 banner grammar).
+fn seg_ink(dim: bool) -> Color32 {
+    if dim {
+        theme::INK_DIM
+    } else {
+        theme::PRIMARY
+    }
+}
+
+/// The font of one banner segment: Exo Medium for the identity halves,
+/// regular Exo for the `@` (the mock's 500/400 weight pair).
+fn seg_font(dim: bool) -> FontId {
+    if dim {
+        theme::exo(theme::VALUE_SIZE)
+    } else {
+        theme::exo_medium(theme::VALUE_SIZE)
+    }
+}
+
+/// The Fastfetch-style top-banner identity run (DF11/OPT 1): original-case
+/// `user@host` in three inked segments when both reads exist; the bare user
+/// or the bare **hostname** (the task's fallback) when one is missing; the
+/// honest [`super::identity_title`] (`UNAVAILABLE`) when neither is — every
+/// branch an honest read of the snapshot, never a fabricated half.
+pub fn hero_banner(snap: &SystemInfoSnapshot) -> Vec<BannerSeg> {
+    let seg = |text: &str, dim: bool| BannerSeg {
+        text: text.to_owned(),
+        dim,
+    };
     let user = snap
         .username
         .as_deref()
@@ -86,19 +115,42 @@ pub fn hero_identity(snap: &SystemInfoSnapshot) -> String {
         .map(str::trim)
         .filter(|s| !s.is_empty());
     match (user, host) {
-        (Some(user), Some(host)) => {
-            format!("{}@{}", user.to_uppercase(), host.to_uppercase())
-        }
-        (Some(user), None) => user.to_uppercase(),
-        (None, _) => super::identity_title(snap),
+        (Some(user), Some(host)) => vec![seg(user, false), seg("@", true), seg(host, false)],
+        (Some(user), None) => vec![seg(user, false)],
+        (None, Some(host)) => vec![seg(host, false)],
+        (None, None) => vec![seg(&super::identity_title(snap), false)],
     }
 }
 
-/// Measure the three hero columns from the actual rows + identity line with
-/// `ctx`'s fonts — the content-fit width source. `identity` is the full
-/// [`hero_identity`] run (`USER@HOSTNAME` or its honest fallback), so the
-/// crest column always measures the line that actually paints.
-pub fn hero_columns(ctx: &egui::Context, rows: &[(String, String)], identity: &str) -> HeroColumns {
+/// The banner as one plain run (`user@host`) — the semantic-tree label for
+/// the whole top banner.
+pub fn hero_banner_text(banner: &[BannerSeg]) -> String {
+    banner.iter().map(|s| s.text.as_str()).collect()
+}
+
+/// The Var 1 columns measured from the real rows + the banner run (fonts
+/// included) — the content-fit width source. DF11/OPT 1: the crest column is
+/// the crest alone; the banner widens the **right** column when it is wider
+/// than keys + gutter + values.
+#[derive(Debug, Clone, PartialEq)]
+pub struct HeroColumns {
+    /// Crest column: the crest alone (the identity line left the column).
+    pub crest_col: f32,
+    /// Key column: the widest bold key.
+    pub key_col: f32,
+    /// Value column: the widest value.
+    pub value_col: f32,
+    /// Banner column: the measured `user@host` run (per-segment fonts).
+    pub banner_col: f32,
+}
+
+/// Measure the hero columns from the actual rows + the banner segments with
+/// `ctx`'s fonts — the content-fit width source.
+pub fn hero_columns(
+    ctx: &egui::Context,
+    rows: &[(String, String)],
+    banner: &[BannerSeg],
+) -> HeroColumns {
     let key_font = theme::exo_bold(theme::LABEL_SIZE);
     let value_font = theme::exo(theme::LABEL_SIZE);
     let key_col = rows
@@ -109,15 +161,15 @@ pub fn hero_columns(ctx: &egui::Context, rows: &[(String, String)], identity: &s
         .iter()
         .map(|(_, value)| processes::measure(ctx, value_font.clone(), value))
         .fold(0.0, f32::max);
-    let crest_col = HERO_CREST.max(tracked_width(
-        ctx,
-        &theme::exo_bold(theme::LABEL_SIZE),
-        identity,
-    ));
+    let banner_col = banner
+        .iter()
+        .map(|s| processes::measure(ctx, seg_font(s.dim), &s.text))
+        .sum();
     HeroColumns {
-        crest_col,
+        crest_col: HERO_CREST,
         key_col,
         value_col,
+        banner_col,
     }
 }
 
@@ -134,26 +186,23 @@ fn hero_card_rect(card: Rect) -> Rect {
 }
 
 /// The content-fit card width for `available` px: symmetric [`HERO_PAD`]
-/// around the measured columns + gutters, clamped to [`HERO_CARD_MAX_W`] so
-/// narrow viewports shrink the card cleanly while wide ones keep the sleek
-/// plaque's limited width around its actual content.
+/// around the crest column + gutter + the wider of the banner run and the
+/// key↔value pair, clamped to [`HERO_CARD_MAX_W`] so narrow viewports shrink
+/// the card cleanly while wide ones keep the sleek plaque's limited width
+/// around its actual content.
 pub fn hero_card_width(cols: &HeroColumns, available: f32) -> f32 {
-    let ideal = 2.0 * HERO_PAD
-        + cols.crest_col
-        + HERO_COL_GAP
-        + cols.key_col
-        + HERO_VALUE_GAP
-        + cols.value_col;
+    let right_col = cols.key_col + HERO_VALUE_GAP + cols.value_col;
+    let ideal = 2.0 * HERO_PAD + cols.crest_col + HERO_COL_GAP + right_col.max(cols.banner_col);
     ideal.min(available).clamp(0.0, HERO_CARD_MAX_W)
 }
 
 /// The card height for `row_count` spec rows — width-independent (the two
 /// columns sit side by side; narrow viewports truncate, never wrap), so the
-/// modal's content fit never needs the measured width.
+/// modal's content fit never needs the measured width. DF11/OPT 1: the right
+/// column carries the banner band on top of its rows.
 pub fn hero_card_height(row_count: usize) -> f32 {
-    let rows_h = row_count as f32 * HERO_ROW_PITCH;
-    let block_h = HERO_CREST + HERO_HOST_GAP + HERO_HOST_LINE;
-    rows_h.max(block_h) + 2.0 * HERO_PAD
+    let right_h = HERO_BANNER_BAND + row_count as f32 * HERO_ROW_PITCH;
+    right_h.max(HERO_CREST) + 2.0 * HERO_PAD
 }
 
 /// Pure side-by-side geometry of the hero card at `card_w` for the measured
@@ -163,12 +212,17 @@ pub struct HeroLayout {
     /// Card width / height.
     pub card_w: f32,
     pub card_h: f32,
-    /// Crest center (the identity block's top element) + the crest size.
+    /// Crest center (the crest alone, centered in the card) + the crest size.
     pub crest_center: Pos2,
     pub crest_size: f32,
-    /// `CENTER_CENTER` of the wide-tracked identity line (`USER@HOSTNAME`
-    /// or its fallback) below the crest.
-    pub hostname_center: Pos2,
+    /// Left edge of the right column (banner + hairline + rows).
+    pub col_x: f32,
+    /// Center y of the Fastfetch banner line.
+    pub banner_cy: f32,
+    /// y of the 1px hairline under the banner.
+    pub hair_y: f32,
+    /// Right edge of the banner/hairline run (the inner right pad).
+    pub col_right_x: f32,
     /// x the bold keys RIGHT-align to (the crisp gutter edge).
     pub key_right_x: f32,
     /// `LEFT_CENTER` x of the value column (one hard left edge).
@@ -177,76 +231,55 @@ pub struct HeroLayout {
     pub first_row_cy: f32,
 }
 
-/// The layout math of [`paint_hero`] (pure, unit-tested): the identity block
-/// (crest + identity line) and the spec rows each center vertically in the card,
-/// the value column starts one hard left edge right of the 18px gutter, and
-/// the crest block centers inside its measured column — every pad symmetric.
+/// The layout math of [`paint_hero`] (pure, unit-tested): the crest centers
+/// in the card, the right column's banner→hairline→rows block centers in the
+/// card (top-aligned whenever the rows out-tall the crest, the real case),
+/// and the value column starts one hard left edge right of the 18px gutter —
+/// every pad symmetric.
 pub fn hero_layout(card_w: f32, cols: &HeroColumns, row_count: usize) -> HeroLayout {
     let card_h = hero_card_height(row_count);
+    let rows_h = row_count as f32 * HERO_ROW_PITCH;
+    let right_h = HERO_BANNER_BAND + rows_h;
+    let inner_h = card_h - 2.0 * HERO_PAD;
+    // The right column's block top: centered in the inner box (the crest
+    // block is always shorter in the real row counts, so this is the pad).
+    let block_top = HERO_PAD + (inner_h - right_h).max(0.0) / 2.0;
+    let col_x = HERO_PAD + cols.crest_col + HERO_COL_GAP;
     // The value column's hard left edge; on a clamped narrow card it stops
     // at the right pad and the painter truncates the values into what's left.
-    let value_x = (HERO_PAD + cols.crest_col + HERO_COL_GAP + cols.key_col + HERO_VALUE_GAP)
-        .min(card_w - HERO_PAD);
-    let rows_h = row_count as f32 * HERO_ROW_PITCH;
-    let block_h = HERO_CREST + HERO_HOST_GAP + HERO_HOST_LINE;
-    let block_top = (card_h - block_h) / 2.0;
+    let value_x = (col_x + cols.key_col + HERO_VALUE_GAP).min(card_w - HERO_PAD);
     HeroLayout {
         card_w,
         card_h,
-        crest_center: Pos2::new(
-            HERO_PAD + cols.crest_col / 2.0,
-            block_top + HERO_CREST / 2.0,
-        ),
+        crest_center: Pos2::new(HERO_PAD + cols.crest_col / 2.0, card_h / 2.0),
         crest_size: HERO_CREST,
-        hostname_center: Pos2::new(
-            HERO_PAD + cols.crest_col / 2.0,
-            block_top + HERO_CREST + HERO_HOST_GAP + HERO_HOST_LINE / 2.0,
-        ),
+        col_x,
+        banner_cy: block_top + HERO_BANNER_LINE / 2.0,
+        hair_y: block_top + HERO_BANNER_LINE + HERO_HAIR_GAP,
+        col_right_x: card_w - HERO_PAD,
         key_right_x: value_x - HERO_VALUE_GAP,
         value_x,
-        first_row_cy: (card_h - rows_h) / 2.0 + HERO_ROW_PITCH / 2.0,
+        first_row_cy: block_top + HERO_BANNER_BAND + HERO_ROW_PITCH / 2.0,
     }
 }
 
-/// Width of `text` drawn with [`HERO_HOST_TRACK`] px of extra tracking
-/// between every character pair (the wide-tracked identity caps).
-fn tracked_width(ctx: &egui::Context, font: &FontId, text: &str) -> f32 {
-    let count = text.chars().count();
-    if count == 0 {
-        return 0.0;
-    }
-    let advances: f32 = text
-        .chars()
-        .map(|c| processes::measure(ctx, font.clone(), &c.to_string()))
-        .sum();
-    advances + HERO_HOST_TRACK * (count as f32 - 1.0)
-}
-
-/// Paints `text` centered on `center` with [`HERO_HOST_TRACK`] px of wide
-/// tracking between characters.
-fn paint_tracked(painter: &egui::Painter, center: Pos2, text: &str, font: &FontId, color: Color32) {
+/// Paints `text` in one inked run left-anchored at `pos`, returning the
+/// run's measured width (the banner's segment walk).
+fn paint_seg(painter: &egui::Painter, pos: Pos2, text: &str, font: &FontId, ink: Color32) -> f32 {
     let ctx = painter.ctx();
-    let mut x = center.x - tracked_width(ctx, font, text) / 2.0;
-    for c in text.chars() {
-        let glyph = c.to_string();
-        painter.text(
-            Pos2::new(x, center.y),
-            Align2::LEFT_CENTER,
-            &glyph,
-            font.clone(),
-            color,
-        );
-        x += processes::measure(ctx, font.clone(), &glyph) + HERO_HOST_TRACK;
-    }
+    let w = processes::measure(ctx, font.clone(), text);
+    painter.text(pos, Align2::LEFT_CENTER, text, font.clone(), ink);
+    w
 }
 
 /// Paints the hero card filling `card`: the `#2B2B2B` raised fill closed by
 /// the uniform 1.0 px `#4D4D4D` inside border (M6 — pixel-snapped rect, so
-/// all four sides read exactly 1 px; zero brackets, zero dividers), the
-/// left-column crest over its wide-tracked Fastfetch-style `USER@HOSTNAME`
-/// line, and the right column's right-aligned bold keys / left-aligned white
-/// values. Long strings ellipsize into their column; every text reaches the
-/// semantic tree as a `Role::Label` node.
+/// all four sides read exactly 1 px; zero brackets, zero dividers), the left
+/// column's crest **alone centered**, and the right column's Fastfetch
+/// `user@host` top banner (dim `@`) over its 1px hairline with the locked
+/// Var 1 right-aligned bold keys / left-aligned white values beneath. Long
+/// strings ellipsize into their column; every text reaches the semantic tree
+/// as a `Role::Label` node.
 pub fn paint_hero(
     ui: &mut egui::Ui,
     card: Rect,
@@ -255,16 +288,14 @@ pub fn paint_hero(
 ) {
     let painter = ui.painter();
     let ctx = ui.ctx();
-    let identity = hero_identity(snap);
-    let cols = hero_columns(ctx, rows, &identity);
+    let banner = hero_banner(snap);
+    let cols = hero_columns(ctx, rows, &banner);
     let layout = hero_layout(card.width(), &cols, rows.len());
     // Var 1 framing (M6): the raised `#2B2B2B` fill over the `#242424`
     // canvas on the pixel-snapped rect, closed by the uniform 1.0 px
     // `#4D4D4D` inside border — no corner brackets, no crosshairs, no
     // internal dividers. `StrokeKind::Inside` keeps the whole stroke within
-    // the rect's edge, so the perimeter is 100% uniform on all four sides
-    // (the old `StrokeKind::Middle` straddle read 1 px on top and 2 px on
-    // the sides/bottom at fractional DPI).
+    // the rect's edge, so the perimeter is 100% uniform on all four sides.
     let card = hero_card_rect(card);
     painter.rect_filled(card, theme::RADIUS_SHARP, CARD_FILL);
     painter.rect_stroke(
@@ -273,25 +304,54 @@ pub fn paint_hero(
         Stroke::new(HERO_BORDER, theme::GUIDE_PRIMARY),
         StrokeKind::Inside,
     );
-    // Left identity column: the authentic monochrome crest centered over
-    // the wide-tracked Fastfetch-style identity caps, the block vertically
-    // centered.
+    // Left identity column (DF11/OPT 1): the authentic monochrome crest
+    // **alone**, centered in the card.
     OsIcon::from_os_name(snap.os_name.as_deref().unwrap_or_default()).paint(
         painter,
         card.min + layout.crest_center.to_vec2(),
         layout.crest_size,
     );
-    let host_font = theme::exo_bold(theme::LABEL_SIZE);
-    label_node(ctx, &identity);
-    paint_tracked(
-        painter,
-        card.min + layout.hostname_center.to_vec2(),
-        &identity,
-        &host_font,
-        theme::PRIMARY,
+    // Right column top banner: the original-case `user@host` run with the
+    // dim `@`, left-anchored at the column edge, ellipsized into the
+    // column's inner width; the semantic tree carries the whole run once.
+    label_node(ctx, &hero_banner_text(&banner));
+    let mut x = card.min.x + layout.col_x;
+    let right_edge = card.min.x + layout.col_right_x;
+    for seg in &banner {
+        let font = seg_font(seg.dim);
+        let w = processes::measure(ctx, font.clone(), &seg.text);
+        let remain = right_edge - x;
+        if w <= remain {
+            x += paint_seg(
+                painter,
+                Pos2::new(x, card.min.y + layout.banner_cy),
+                &seg.text,
+                &font,
+                seg_ink(seg.dim),
+            );
+        } else if remain > 0.0 {
+            let shown = processes::truncate(ctx, &font, &seg.text, remain);
+            paint_seg(
+                painter,
+                Pos2::new(x, card.min.y + layout.banner_cy),
+                &shown,
+                &font,
+                seg_ink(seg.dim),
+            );
+            break;
+        } else {
+            break;
+        }
+    }
+    // The banner's crisp 1px hairline spanning the right column.
+    painter.hline(
+        (card.min.x + layout.col_x)..=(card.min.x + layout.col_right_x),
+        card.min.y + layout.hair_y - 0.5,
+        Stroke::new(1.0, theme::HAIRLINE),
     );
-    // Right spec column: bold ALL-CAPS keys right-aligned to the crisp
-    // 18px gutter, crisp white values left-aligned on their hard edge.
+    // Right spec column below the hairline: bold ALL-CAPS keys right-aligned
+    // to the crisp 18px gutter, crisp white values left-aligned on their hard
+    // edge (the locked Var 1 grammar).
     let key_font = theme::exo_bold(theme::LABEL_SIZE);
     let value_font = theme::exo(theme::LABEL_SIZE);
     let key_w = (layout.key_right_x - HERO_PAD - cols.crest_col - HERO_COL_GAP).max(0.0);

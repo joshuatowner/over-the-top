@@ -2,7 +2,7 @@
 //! under the T24 500-line file-size gate).
 
 use super::*;
-use crate::anim::EASE_DURATION_MS;
+use crate::anim::{EASE_DURATION_MS, FADE_REPAINT_MS};
 
 #[test]
 fn history_pushes_and_keeps_order() {
@@ -116,6 +116,27 @@ fn speed_walk_spans_the_configured_poll_interval() {
             "no jump when the next poll arrives"
         );
     }
+}
+
+/// DF7: the macOS static-clock state reaches the dial as `(None, Some(max))`
+/// — the speed interpolator is never fed (no live clock was ever read), so
+/// the fraction the painter feeds the arc stays exactly 0.0 (dark arc; the
+/// `avg == max` 100% peg M5 first hid can never come back) and the repaint
+/// scheduler never arms the walk tier for the static stream (only the
+/// push's own fade tier remains).
+#[test]
+fn max_only_samples_keep_the_arc_dark_and_the_walk_dormant() {
+    let mut anims = CpuAnims::new();
+    let mut cpu = ott_core::SystemSnapshot::zeroed().cpu;
+    cpu.avg_freq_ghz = None;
+    cpu.max_freq_ghz = Some(3.2);
+    anims.on_push(0, &cpu, 0);
+    anims.on_push(1, &cpu, 500);
+    // The exact fraction the painter feeds `paint_speed_arc`: 0.0.
+    assert_eq!(anims.speed_fraction(cpu.max_freq_ghz, 1_000), 0.0);
+    // The walk tier stays dormant: ease/walk both off, only the fades of
+    // the pushes remain (the 66ms walk tier never arms for them).
+    assert_eq!(anims.repaint_step_ms(1_000), Some(FADE_REPAINT_MS));
 }
 
 #[test]

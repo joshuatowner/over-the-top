@@ -8,6 +8,9 @@
 //! white-inverted, disabled while any field is invalid). The GPU strip has
 //! no toggle — its visibility follows the runtime provider probe; only the
 //! GPU poll cadence is editable here.
+//!
+//! DF10: the interface selector is a real dropdown — the caret box toggles
+//! the [`super::popup`] menu (the window-mode selector keeps click-to-cycle).
 
 use eframe::egui::accesskit;
 use eframe::egui::{self, Align2, Color32, Pos2, Rect, Sense, Stroke, StrokeKind, Vec2};
@@ -57,14 +60,16 @@ pub fn render_settings(
     section(ui, geo.display_title, geo.col_w, "DISPLAY");
     section(ui, geo.file_title, geo.col_w, "FILE");
     paint_steppers(ui, state, &geo);
+    // DF10: the selector toggles the dropdown (the raw `"default"` reads as
+    // `Auto (default)`); the popup itself rides the very end of the flow.
     paint_select(
         ui,
         &geo.interface,
         "INTERFACE",
-        &state.draft.network_interface,
+        super::popup::interface_label(&state.draft.network_interface),
     );
     if clicked(ui, geo.interface, true) {
-        state.cycle_interface();
+        state.interface_popup_open = !state.interface_popup_open;
     }
     paint_select(
         ui,
@@ -80,6 +85,12 @@ pub fn render_settings(
     paint_path_row(ui, &geo.config_path, state);
     paint_geoip_row(ui, &geo, geo_view, geo_action);
     paint_band(ui, state, &geo);
+    // DF10: the dropdown rides last — its click-away catcher is allocated
+    // after every form control (it wins the hit tie) and its rows after the
+    // catcher (they win theirs).
+    if state.interface_popup_open {
+        super::popup::paint_interface_popup(ui, state, &geo, rect);
+    }
 }
 
 /// PA10: the `GEOIP DATABASE` row — label + the honest status line + the

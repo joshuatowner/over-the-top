@@ -151,12 +151,16 @@ pub struct CpuSnapshot {
     pub overall: f32,
     /// Per-core usage (0.0..=1.0 each), ordered by core ID.
     pub per_core: Vec<f32>,
-    /// Average CPU frequency in GHz, if available. macOS degrades the pair
-    /// to `None` (M5: no unprivileged live CPU clock there — sysinfo's
-    /// Apple path freezes one static scalar; see `sysinfo_provider::macos`).
+    /// Average CPU frequency in GHz, if available. macOS has no
+    /// unprivileged live CPU clock (M5/DF7: sysinfo's Apple path freezes
+    /// one static scalar), so this degrades to `None` there — see
+    /// `sysinfo_provider::macos`.
     pub avg_freq_ghz: Option<f32>,
     /// Maximum (rated) CPU frequency in GHz, if available. The speed arc
-    /// renders `avg_freq_ghz / max_freq_ghz` as a fraction of its 270° sweep.
+    /// renders `avg_freq_ghz / max_freq_ghz` as a fraction of its 270°
+    /// sweep. On macOS DF7 preserves the frozen static scalar here (the
+    /// honest rated max) while the avg degrades — the widget displays it
+    /// as a bare `"{max} GHz"` run beside a dark arc.
     pub max_freq_ghz: Option<f32>,
     /// CPU temperature reading.
     pub temp: TempReading,

@@ -87,6 +87,11 @@ pub struct InspectorModel {
     pub usage_pct: Option<f32>,
     /// `true` paints the red story (≥ [`super::CRITICAL_USAGE_PCT`]).
     pub critical: bool,
+    /// DF5: GPT partition name (sysfs `PARTNAME`); `None` when the
+    /// kernel exposes none (per-field degrade, E09 §5 rule 1).
+    pub partname: Option<String>,
+    /// DF5: UDisks2 volume label (`Block.IdLabel`); `None` when unknown.
+    pub fs_label: Option<String>,
 }
 
 /// Trimmed non-empty field (`None` when missing/blank — the per-field
@@ -116,20 +121,35 @@ pub fn inspector_model(
         size_bytes: part.size_bytes,
         start_sector: part.start_sector,
         mount: field(row.and_then(|u| u.mount.as_deref())).map(str::to_owned),
-        fs: field(row.and_then(|u| u.fs_type.as_deref())).map(str::to_owned),
+        // DF5: the kernel's live mount fs outranks the cached UDisks2
+        // `IdType` enrichment — an unmounted partition shows its real fs.
+        fs: field(row.and_then(|u| u.fs_type.as_deref()))
+            .or_else(|| field(part.fs_type.as_deref()))
+            .map(str::to_owned),
         usage_pct,
         critical: usage_pct.is_some_and(|p| p >= super::CRITICAL_USAGE_PCT),
+        partname: part.partname.clone(),
+        fs_label: part.fs_label.clone(),
     })
 }
 
 /// The top row's bold title: `<PART> · <MOUNT/LABEL>` — the partition token
 /// uppercased, the mount point verbatim (a path stays a path), the tile
-/// label when unmounted.
+/// label when unmounted. DF5: unmounted, the name slot speaks the best
+/// name the host knows — the UDisks2 volume label, else the GPT
+/// `PARTNAME`, else the tile label (the old redundant `P3 · P3`).
 pub fn inspector_title(model: &InspectorModel) -> String {
     let part = model.label.to_uppercase();
     match &model.mount {
         Some(mount) => format!("{part} · {mount}"),
-        None => format!("{part} · {}", model.label.to_uppercase()),
+        None => {
+            let name = model
+                .fs_label
+                .as_deref()
+                .or(model.partname.as_deref())
+                .unwrap_or(&model.label);
+            format!("{part} · {}", name.to_uppercase())
+        }
     }
 }
 

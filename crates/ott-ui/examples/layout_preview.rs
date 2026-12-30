@@ -265,7 +265,8 @@ struct PreviewApp {
     ping_cadence: ott_ui::app::UpdateCadence,
     web_cadence: ott_ui::app::UpdateCadence,
     disk_blobs: widgets::disk_blobs::DiskBlobsState,
-    disk_hovered: Option<String>,
+    // DF1: unique `(label, mount_point)` row-hover key.
+    disk_hovered: Option<(String, String)>,
     gpu_snapshot: Option<ott_core::GpuSnapshot>,
     partitions: Vec<ott_core::PartitionInfo>,
     groups: Vec<ott_core::ProcessGroup>,

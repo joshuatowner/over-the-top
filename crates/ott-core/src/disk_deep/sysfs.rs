@@ -188,7 +188,8 @@ pub(super) fn resolve_parent(name: &str, path: &Path, disks: &[PhysicalDisk]) ->
 }
 
 /// Read one partition directory: name from the directory entry, geometry
-/// from `size`/`start` (garbage → 0).
+/// from `size`/`start` (garbage → 0) and the DF5 GPT `PARTNAME` from the
+/// `uevent` blob (missing/blank → `None`).
 fn read_partition(path: &Path) -> DiskPartition {
     DiskPartition {
         name: path
@@ -197,6 +198,11 @@ fn read_partition(path: &Path) -> DiskPartition {
             .unwrap_or_default(),
         size_bytes: read_size_bytes(path),
         start_sector: read_u64(&path.join("start")).unwrap_or(0),
+        partname: super::uevent::read_partname(path),
+        // DF5: the UDisks2 enrichment fills these post-scan (the
+        // feature-gated `udisks` lane); the pure scan leaves them None.
+        fs_type: None,
+        fs_label: None,
     }
 }
 

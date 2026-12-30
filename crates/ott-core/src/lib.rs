@@ -324,7 +324,17 @@ impl TelemetryProvider for SysinfoProvider {
         // DD5/CG4/T7a: the platform inventory source is a stateless
         // unit struct (sysfs on Linux, the IOKit IOMedia walk on
         // macOS, the query-only storage-IOCTL lane on Windows).
-        disk_deep::SystemDiskInventory.scan_disks()
+        let disks = disk_deep::SystemDiskInventory.scan_disks();
+        // DF5: the optional cached UDisks2 `IdType`/`IdLabel`
+        // enrichment (Linux + `udisks` feature; ≥60 s process-wide
+        // cache — the shell re-samples per frame, so the D-Bus
+        // surface is never touched per frame). Without the feature or
+        // with the bus down, every field honestly stays `None` and the
+        // sysfs `PARTNAME` from the scan is the whole story.
+        #[cfg(all(feature = "udisks", target_os = "linux"))]
+        return disk_deep::enrich_inventory(disks);
+        #[cfg(not(all(feature = "udisks", target_os = "linux")))]
+        disks
     }
 
     fn smart_snapshot(&mut self, disk: &str) -> Option<SmartSnapshot> {

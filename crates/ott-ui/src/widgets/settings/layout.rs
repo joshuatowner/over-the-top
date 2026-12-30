@@ -55,7 +55,7 @@ pub struct FieldRects {
     pub memory: RowRects,
     pub process: RowRects,
     pub gpu_poll: RowRects,
-    /// Interface selector box (click cycles detected interfaces).
+    /// Interface selector box (DF10: click opens the interface dropdown).
     pub interface: Rect,
     /// Ping-target text field.
     pub ping: Rect,
@@ -231,5 +231,57 @@ fn right_column(rx: f32, col_w: f32, first_row_y: f32) -> RightColumn {
         sunburst,
         treemap,
         file_title: Pos2::new(rx, file_y),
+    }
+}
+
+// ── DF10: the interface dropdown popup geometry ───────────────────────────
+// The dropdown rows are pure layout too (the module's single-source-of-truth
+// contract): the painter and the interaction tests derive the same rects.
+
+/// DF10: dropdown row pitch — the sharp HUD's compact row (the ledger's
+/// 30/34 px rows are data rows; a menu row is chrome).
+const POPUP_ROW_H: f32 = 24.0;
+/// DF10: the panel's inner padding around the row stack.
+const POPUP_PAD: f32 = 5.0;
+/// DF10: the gap between the selector box and the popup panel.
+const POPUP_GAP: f32 = 2.0;
+
+/// DF10: the open interface dropdown — the panel rect + one hit rect per
+/// interface row (panel order).
+#[derive(Debug, Clone, PartialEq)]
+pub struct InterfacePopup {
+    /// The popup panel rect (width follows the selector box).
+    pub panel: Rect,
+    /// One hit rect per interface row, in panel order.
+    pub items: Vec<Rect>,
+}
+
+/// DF10: pure geometry of the dropdown: the panel seats directly under the
+/// selector box (left-aligned with it), flipping above when the content rect
+/// cannot carry it below; one [`POPUP_ROW_H`] row per interface.
+pub fn interface_popup(anchor: Rect, count: usize, content: Rect) -> InterfacePopup {
+    let width = anchor.width();
+    let height = POPUP_PAD * 2.0 + count as f32 * POPUP_ROW_H;
+    let below = Pos2::new(anchor.min.x, anchor.max.y + POPUP_GAP);
+    let above = Pos2::new(anchor.min.x, anchor.min.y - POPUP_GAP - height);
+    let min = if below.y + height <= content.max.y {
+        below
+    } else {
+        above
+    };
+    let items = (0..count)
+        .map(|i| {
+            Rect::from_min_size(
+                Pos2::new(
+                    min.x + POPUP_PAD,
+                    min.y + POPUP_PAD + i as f32 * POPUP_ROW_H,
+                ),
+                Vec2::new(width - POPUP_PAD * 2.0, POPUP_ROW_H),
+            )
+        })
+        .collect();
+    InterfacePopup {
+        panel: Rect::from_min_size(min, Vec2::new(width, height)),
+        items,
     }
 }

@@ -247,6 +247,8 @@ fn v1_scale_pipeline_clusters_rivers_borders_and_marks_used_deterministically() 
 fn part(label: &str, capacity: u64, usage_percent: f32) -> crate::disk::PartitionInfo {
     crate::disk::PartitionInfo {
         label: label.to_owned(),
+        // DF1: UI-side hover key only; the analyzer never reads it.
+        mount_point: String::new(),
         fs_type: "ext4".to_owned(),
         capacity,
         usage: (capacity as f64 * f64::from(usage_percent) / 100.0) as u64,

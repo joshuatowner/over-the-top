@@ -6,6 +6,19 @@ use ott_core::voronoi::{Cell, Site};
 
 use super::*;
 
+/// DF1: minimal row fixture for the chart→row hover-key resolution.
+fn part(label: &str, mount: &str) -> PartitionInfo {
+    PartitionInfo {
+        label: label.to_owned(),
+        mount_point: mount.to_owned(),
+        fs_type: "ext4".to_owned(),
+        capacity: 100,
+        usage: 0,
+        usage_percent: 0.0,
+        inodes_pct: None,
+    }
+}
+
 /// Synthetic clustered cell over a viewBox quadrant (shared test fixture).
 fn cell(id: &str, x0: f64, y0: f64, x1: f64, y1: f64) -> ClusteredCell {
     ClusteredCell {
@@ -119,21 +132,23 @@ fn blob_hover_reports_pointing_hand_over_disks_only() {
     };
     let rect = Rect::from_min_size(Pos2::ZERO, Vec2::splat(VIEWBOX));
 
-    // Over disk "a": pointing hand, shared hover state set.
+    // Over disk "a": pointing hand, shared hover state set — DF1 resolves
+    // the chart disk to its first row's unique `(label, mount_point)` key.
+    let rows = [part("a", "/mnt/a")];
     let mut hovered = None;
     assert_eq!(
         cursor_icon_at(rect, Pos2::new(100.0, 200.0), |ui| {
-            paint_chart(ui, &data, &mut hovered);
+            paint_chart(ui, &data, &rows, &mut hovered);
         }),
         egui::CursorIcon::PointingHand
     );
-    assert_eq!(hovered.as_deref(), Some("a"));
+    assert_eq!(hovered, Some(("a".to_owned(), "/mnt/a".to_owned())));
 
     // Over the river: never hoverable — default cursor, no hover.
     let mut hovered = None;
     assert_eq!(
         cursor_icon_at(rect, Pos2::new(300.0, 300.0), |ui| {
-            paint_chart(ui, &data, &mut hovered);
+            paint_chart(ui, &data, &rows, &mut hovered);
         }),
         egui::CursorIcon::Default
     );
@@ -157,18 +172,19 @@ fn blob_click_returns_the_disk_id_only_over_disks() {
     };
     let rect = Rect::from_min_size(Pos2::ZERO, Vec2::splat(VIEWBOX));
 
-    // Over disk "a": the click reports the disk id.
+    // Over disk "a": the click reports the disk id (clicks stay keyed by
+    // the label — DF1 only rekeys the hover state).
     let mut hovered = None;
     let mut clicked = None;
     click_at(rect, Pos2::new(100.0, 200.0), |ui| {
-        clicked = paint_chart(ui, &data, &mut hovered);
+        clicked = paint_chart(ui, &data, &[], &mut hovered);
     });
     assert_eq!(clicked.as_deref(), Some("a"));
 
     // Over the river: never a click target — no trigger.
     let mut clicked = Some("stale".to_owned());
     click_at(rect, Pos2::new(300.0, 300.0), |ui| {
-        clicked = paint_chart(ui, &data, &mut hovered);
+        clicked = paint_chart(ui, &data, &[], &mut hovered);
     });
     assert_eq!(clicked, None);
 }

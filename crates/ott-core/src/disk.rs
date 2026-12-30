@@ -52,6 +52,11 @@ pub struct RawPartition {
 pub struct PartitionInfo {
     /// Device name with the `/dev/` prefix stripped (v1 `filterName`).
     pub label: String,
+    /// DF1: the mount point as the OS reports it (empty when the provider
+    /// cannot read one) — the second half of the unique row-hover key
+    /// `(label, mount_point)`: duplicate device names (bind mounts, macOS
+    /// sibling volumes) no longer highlight together.
+    pub mount_point: String,
     /// Filesystem type (v1 `fsType`).
     pub fs_type: String,
     /// Total capacity in bytes (v1 `capacity`).
@@ -68,9 +73,53 @@ pub struct PartitionInfo {
     pub inodes_pct: Option<f32>,
 }
 
+/// DF1: pseudo / zero-signal filesystem types dropped by [`filter_raw`]
+/// before the v1 pipeline (open-source priors —
+/// `MAP_ZOOM_AND_DISK_PRIORS.md` §2.3): btop's `nodev` set plus `overlay`
+/// (which `/proc/filesystems` does *not* mark `nodev`, so it needs an
+/// explicit deny — the docker/containerd phantom-rows report) and duf's
+/// `special` category. Everything else pseudo (proc, sysfs, cgroup,
+/// pstore, tracefs, …) reports zero capacity and drops via the capacity
+/// rule; real user storage (ext4, xfs, ntfs, fuseblk, apfs) and
+/// `dm-*`/`/dev/mapper/*` encrypted/LVM rows (research §2.3 rule 7: real
+/// user data, tagged VIRTUAL downstream) always pass.
+const DENIED_FS_TYPES: [&str; 8] = [
+    "overlay",     // container merged mounts — the 5× identical 0 B rows
+    "tmpfs",       // RAM-backed noise (btop/duf hide; percent alerts meaningless)
+    "devtmpfs",    // kernel device tmp
+    "squashfs",    // read-only snap/package images
+    "ramfs",       // legacy RAM fs (nodev; zero capacity in practice)
+    "fuse.portal", // xdg-desktop-portal pass-through
+    "autofs",      // automount triggers
+    "devfs",       // legacy device fs
+];
+
+/// DF1: the btop/df/duf pseudo-disk filter — a pure pre-pass over the raw
+/// mount rows, fixture-tested on every OS like the M4 macOS stage: drop
+/// empty-name rows (nothing to display or key), zero-capacity rows (duf's
+/// inaccessible-hide; GNU df's dummy-elision — every stat-less pseudo mount
+/// reports 0), and the [`DENIED_FS_TYPES`] deny list (btop `only_physical`
+/// plus duf `special`; GNU df's tmpfs-show diverges — OTT follows
+/// btop/duf). [`RawPartition`] carries the fields, so the rules are
+/// fixtures, not syscalls.
+pub fn filter_raw(rows: Vec<RawPartition>) -> Vec<RawPartition> {
+    rows.into_iter()
+        .filter(|r| {
+            !r.name.trim().is_empty()
+                && r.capacity > 0
+                && !DENIED_FS_TYPES
+                    .iter()
+                    .any(|denied| r.fs_type.eq_ignore_ascii_case(denied))
+        })
+        .collect()
+}
+
 /// Port of the v1 `diskRows.tsx` / `diskDisplay.tsx` pipeline: drop rows with
 /// neither filesystem type nor usage (v1 `partition.fsType || partition.usage`),
 /// then sort by capacity desc with usage desc as tie-break (v1 `sortDisks`).
+/// DF1: callers pre-filter pseudo rows through [`filter_raw`]; this stage
+/// keeps its v1 contract (and the zero-capacity divide-by-zero safety) for
+/// any row that reaches it.
 pub fn build_partitions(raw: Vec<RawPartition>) -> Vec<PartitionInfo> {
     let mut rows: Vec<PartitionInfo> = raw
         .into_iter()
@@ -99,6 +148,9 @@ pub fn build_partitions(raw: Vec<RawPartition>) -> Vec<PartitionInfo> {
             });
             PartitionInfo {
                 label: r.name.strip_prefix("/dev/").unwrap_or(&r.name).to_owned(),
+                // DF1: carried through for the unique `(label, mount_point)`
+                // row-hover key.
+                mount_point: r.mount_point,
                 fs_type: r.fs_type,
                 capacity: r.capacity,
                 usage,
@@ -121,9 +173,8 @@ mod tests {
     fn raw(name: &str, fs_type: &str, capacity: u64, available: u64) -> RawPartition {
         RawPartition {
             name: name.to_owned(),
-            // The v1 filter/sort pipeline never reads the mount point —
-            // only the M4 macOS dedup stage does (its own fixtures fill
-            // it in).
+            // Fill-in for the M4 macOS dedup stage; the DF1 filter never
+            // reads it (its own fixtures fill it in).
             mount_point: String::new(),
             fs_type: fs_type.to_owned(),
             capacity,
@@ -268,6 +319,96 @@ mod tests {
             },
         )]);
         assert!((full[0].inodes_pct.unwrap() - 100.0).abs() < 1e-4);
+    }
+
+    /// DF1: same as [`raw`] but with a mount point (the hover-key half).
+    fn raw_mounted(name: &str, mount: &str, fs_type: &str, capacity: u64) -> RawPartition {
+        RawPartition {
+            mount_point: mount.to_owned(),
+            ..raw(name, fs_type, capacity, capacity)
+        }
+    }
+
+    /// DF1: zero-capacity rows drop (duf inaccessible-hide; df dummy-
+    /// elision) — every stat-less pseudo mount (proc, sysfs, cgroup,
+    /// pstore, …) reports 0 capacity and dies here even when its fs type
+    /// is not on the deny list.
+    #[test]
+    fn filter_raw_drops_zero_capacity_rows() {
+        let rows = build_partitions(filter_raw(vec![
+            raw_mounted("/dev/sda1", "/", "ext4", 500),
+            raw_mounted("proc", "/proc", "proc", 0),
+            raw_mounted("sysfs", "/sys", "sysfs", 0),
+            raw_mounted("overlay", "/var/lib/docker/x/merged", "overlay", 0),
+        ]));
+        assert_eq!(
+            rows.iter().map(|p| p.label.as_str()).collect::<Vec<_>>(),
+            ["sda1"]
+        );
+    }
+
+    /// DF1: the btop/duf deny list drops every pseudo fs type —
+    /// case-insensitive like the M4 apfs check — while real storage and
+    /// `dm-*` encrypted/LVM rows pass (research §2.3 rule 7).
+    #[test]
+    fn filter_raw_drops_denied_fs_types_and_keeps_real_storage() {
+        let denied = [
+            "overlay",
+            "tmpfs",
+            "devtmpfs",
+            "squashfs",
+            "ramfs",
+            "fuse.portal",
+            "autofs",
+            "devfs",
+            "OVERLAY",
+        ];
+        for fs in denied {
+            let kept = filter_raw(vec![raw_mounted("/dev/x", "/mnt/x", fs, 100)]);
+            assert!(kept.is_empty(), "{fs} must drop");
+        }
+        let kept = build_partitions(filter_raw(vec![
+            raw_mounted("/dev/sda1", "/", "ext4", 500),
+            raw_mounted("/dev/sdb2", "/mnt/data", "fuseblk", 2_000),
+            raw_mounted("/dev/nvme0n1p3", "/mnt/crypt", "ext4", 900),
+            raw_mounted("dm-0", "/mnt/luks", "ext4", 800),
+            raw_mounted("/dev/mapper/vg-root", "/mnt/lvm", "xfs", 700),
+            raw_mounted("Macintosh HD", "/", "apfs", 1_000),
+        ]));
+        assert_eq!(kept.len(), 6, "real user storage never drops");
+    }
+
+    /// DF1: empty-name rows drop — a row with no device/volume name can
+    /// be neither displayed nor keyed.
+    #[test]
+    fn filter_raw_drops_empty_names() {
+        let kept = filter_raw(vec![
+            raw_mounted("", "/mnt/a", "ext4", 500),
+            raw_mounted("   ", "/mnt/b", "ext4", 500),
+            raw_mounted("/dev/sda1", "/mnt/c", "ext4", 500),
+        ]);
+        assert_eq!(
+            kept.iter().map(|r| r.name.as_str()).collect::<Vec<_>>(),
+            ["/dev/sda1"]
+        );
+    }
+
+    /// DF1: the v1 pipeline carries the mount point through, so the row
+    /// list can key hover by the unique `(label, mount_point)` pair — two
+    /// rows sharing a device name (bind mounts) stay distinct.
+    #[test]
+    fn build_partitions_carries_mount_point() {
+        let rows = build_partitions(vec![
+            raw_mounted("/dev/sdb1", "/mnt/a", "ext4", 500),
+            raw_mounted("/dev/sdb1", "/mnt/b", "ext4", 500),
+        ]);
+        assert_eq!(rows.len(), 2);
+        let keys: Vec<(&str, &str)> = rows
+            .iter()
+            .map(|p| (p.label.as_str(), p.mount_point.as_str()))
+            .collect();
+        assert!(keys.contains(&("sdb1", "/mnt/a")));
+        assert!(keys.contains(&("sdb1", "/mnt/b")));
     }
 }
 

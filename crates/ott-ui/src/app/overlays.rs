@@ -60,6 +60,10 @@ pub(super) struct Overlays {
     /// DD5: the open Disk Deep-Dive shell's disk name (`None` when closed;
     /// a blob/row click on the dashboard opens it, `Esc`/✕ closes).
     pub(super) disk_detail: Option<String>,
+    /// DF4: the partition a dm-crypt/LUKS/LVM click pre-selects in the
+    /// deep-dive surface — queued by `open_disk_detail`, consumed by the
+    /// shell's first paint (`None` for normal disks).
+    pub(super) disk_preselect: Option<String>,
     /// DD5: last good deep-dive frame for the open shell (re-sampled per
     /// frame under the never-block contract; `None` before the first
     /// successful sample).
@@ -90,6 +94,7 @@ impl Overlays {
                 None,
             ),
             disk_detail: None,
+            disk_preselect: None,
             disk_frame: None,
             file_usage: None,
             global_net_open: false,
@@ -98,21 +103,34 @@ impl Overlays {
 }
 
 impl OverTheTopApp {
-    /// DD5: resolve a clicked partition label to its parent physical disk
-    /// in the current inventory (never-block `try_lock` — a busy provider
-    /// means the click opens nothing this frame, T6 contract).
-    pub(super) fn resolve_parent_disk(&mut self, label: &str) -> Option<String> {
+    /// DD5/DF4: resolve a clicked partition label to the disk the Deep-Dive
+    /// opens + the partition to pre-select (never-block `try_lock` — a busy
+    /// provider means the click opens nothing this frame, T6 contract).
+    /// DF3: a volume-name miss falls through to the macOS mount-table
+    /// resolver; DF4: a `dm-*`/`mapper/*` encrypted or LVM row falls
+    /// through to its backing physical disk.
+    pub(super) fn resolve_disk_target(&mut self, label: &str) -> Option<(String, Option<String>)> {
         let mut provider = self.provider.try_lock().ok()?;
         let disks = provider.sample_disk_inventory();
-        super::panels::parent_disk_for(label, &disks)
+        if let Some(disk) = super::panels::parent_disk_for(label, &disks) {
+            return Some((disk, None));
+        }
+        if let Some(disk) = ott_core::disk_deep::volume_owner(label, &disks) {
+            return Some((disk, None));
+        }
+        ott_core::disk_deep::dm_backing(label, &disks)
+            .map(|backing| (backing.disk, backing.partition))
     }
 
     /// DD5: open the Disk Deep-Dive shell for a clicked partition label —
     /// resolved onto the parent physical disk; the key-toggled shells
-    /// yield to the click. A label no inventory disk claims opens nothing.
+    /// yield to the click. DF4: a dm-crypt/LUKS/LVM click also queues its
+    /// backing partition for pre-selection (consumed by the shell's first
+    /// paint); a label no path resolves opens nothing.
     pub(super) fn open_disk_detail(&mut self, label: &str) {
-        if let Some(disk) = self.resolve_parent_disk(label) {
+        if let Some((disk, partition)) = self.resolve_disk_target(label) {
             self.overlays.disk_detail = Some(disk);
+            self.overlays.disk_preselect = partition;
             self.overlays.sysinfo_open = false;
             self.overlays.settings_open = false;
         }
@@ -217,6 +235,10 @@ impl OverTheTopApp {
             }
         }
         if !self.overlays.settings_open {
+            return;
+        }
+        // DF10: Esc closes the open interface dropdown first — the shell stays put.
+        if widgets::settings::popup_esc_priority(&mut self.overlays.settings, ui) {
             return;
         }
         if self.overlays.process_detail.is_some() || self.overlays.file_usage.is_some() {
@@ -347,6 +369,15 @@ impl OverTheTopApp {
             panel_size: egui::Vec2::new(1120.0, 720.0),
             id: "disk",
         };
+        // DF4: a dm-crypt/LUKS/LVM click pre-selects its backing
+        // partition — pin it into the surface's persisted UI state before
+        // the first paint (one-shot: `take` clears the queue; a pin the
+        // disk no longer claims degrades to the default selection).
+        if let Some(part) = self.overlays.disk_preselect.take() {
+            let mut state = widgets::disk_detail::load_ui_state(ui.ctx());
+            state.selected_partition = Some(part);
+            widgets::disk_detail::store_ui_state(ui.ctx(), &state);
+        }
         // FU6: the sheet's `ANALYZE USAGE` trigger hands back the clicked
         // mount point (E14 T1); the closure captures it for the dispatch
         // below.

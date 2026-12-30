@@ -1,8 +1,10 @@
 //! Unit tests for the speed arc + curved GHz label ([`super::speed`]): the
 //! 76-tick 270° sweep, the fraction mapping, and the shared-baseline arc
 //! placement of the `"{cur:.2} GHz / {max:.2} GHz"` run (PA8 optical
-//! centering + PA12 one-baseline seat). Split out of `speed.rs` to keep it
-//! under the T24 500-line file-size gate (the `history_tests.rs` pattern).
+//! centering + PA12 one-baseline seat), plus the DF7 label-run decision
+//! (the bare rated-max run for the macOS static-clock state). Split out of
+//! `speed.rs` to keep it under the T24 500-line file-size gate (the
+//! `history_tests.rs` pattern).
 
 use eframe::egui::{self, Painter};
 
@@ -10,9 +12,10 @@ use crate::theme;
 use crate::widgets::cpu::cores::CORE_OUTER_FRACTION;
 use crate::widgets::cpu::history::HISTORY_INNER_FRACTION;
 use crate::widgets::cpu::speed::{
-    rotate_cw, speed_fraction, speed_label_glyphs, speed_label_text, speed_ticks, SpeedGlyph,
-    LABEL_BOTTOM_ANGLE, SPEED_END_ANGLE, SPEED_LABEL_FRACTION, SPEED_LABEL_SIZE_VIEWBOX,
-    SPEED_SEGMENTS, SPEED_START_ANGLE, SPEED_TICKS,
+    paint_speed_label, rotate_cw, speed_fraction, speed_label_glyphs, speed_label_max_text,
+    speed_label_run, speed_label_text, speed_ticks, SpeedGlyph, LABEL_BOTTOM_ANGLE,
+    SPEED_END_ANGLE, SPEED_LABEL_FRACTION, SPEED_LABEL_SIZE_VIEWBOX, SPEED_SEGMENTS,
+    SPEED_START_ANGLE, SPEED_TICKS,
 };
 use crate::widgets::cpu::VIEWBOX_RADIUS;
 
@@ -123,6 +126,90 @@ fn speed_label_text_matches_v1_format() {
     assert_eq!(speed_label_text(2.4, 3.6), "2.40 GHz / 3.60 GHz");
     assert_eq!(speed_label_text(11.256, 16.0), "11.26 GHz / 16.00 GHz");
     assert_eq!(speed_label_text(0.0, 0.0), "0.00 GHz / 0.00 GHz");
+}
+
+/// DF7: the bare rated-max run — the v1 label grammar with the honest
+/// ceiling alone (the macOS static-clock state), never a pair.
+#[test]
+fn speed_label_max_text_is_the_bare_rated_max_run() {
+    assert_eq!(speed_label_max_text(3.2), "3.20 GHz");
+    assert_eq!(speed_label_max_text(16.0), "16.00 GHz");
+    assert_eq!(speed_label_max_text(0.0), "0.00 GHz");
+    assert!(
+        !speed_label_max_text(3.2).contains('/'),
+        "never a fabricated pair"
+    );
+}
+
+/// DF7: the label-run decision — the full pair with a live avg (SPEC §3.2,
+/// unchanged), the bare max alone in the `(None, Some(max))` static-clock
+/// state, and the existing dead label for everything dishonest (no max,
+/// non-finite values, a *broken* avg — never masquerading as "no avg").
+#[test]
+fn speed_label_run_keeps_the_pair_and_restores_the_max_only_state() {
+    // The live pair: unchanged v1 grammar.
+    assert_eq!(
+        speed_label_run(Some(2.0), Some(3.6)).as_deref(),
+        Some("2.00 GHz / 3.60 GHz")
+    );
+    // The DF7 macOS state: no live avg + an honest rated max → max alone.
+    assert_eq!(
+        speed_label_run(None, Some(3.2)).as_deref(),
+        Some("3.20 GHz")
+    );
+    // Nothing honest to show → the dead label.
+    assert_eq!(speed_label_run(None, None), None);
+    assert_eq!(speed_label_run(Some(2.0), None), None);
+    assert_eq!(speed_label_run(None, Some(f32::NAN)), None);
+    // A broken avg is a broken reading, not "no avg" — stays dead.
+    assert_eq!(speed_label_run(Some(f32::NAN), Some(3.6)), None);
+    assert_eq!(speed_label_run(Some(2.0), Some(f32::INFINITY)), None);
+}
+
+/// DF7 end to end: the headless paint of [`paint_speed_label`] follows the
+/// run decision exactly — the static-clock frame inks the bare `3.20 GHz`
+/// run in the 6-o'clock gap (whitespace glyphs paint nothing, so the
+/// galley concat drops the space), the live frame still inks the pair, and
+/// the dishonest frames (broken avg, nothing known) ink nothing at all.
+#[test]
+fn paint_speed_label_follows_the_run_decision() {
+    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(400.0, 400.0));
+    let center = egui::pos2(195.0, 175.0);
+    let r = 133.4;
+    let inked_run = |avg: Option<f32>, max: Option<f32>| -> String {
+        let ctx = egui::Context::default();
+        ctx.set_fonts(theme::font_definitions());
+        let mut snapshot = ott_core::SystemSnapshot::zeroed().cpu;
+        snapshot.avg_freq_ghz = avg;
+        snapshot.max_freq_ghz = max;
+        let mut output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(screen),
+                ..Default::default()
+            },
+            |ui| paint_speed_label(ui.ctx(), ui.painter(), center, r, &snapshot),
+        );
+        // Headless: no backend applies the font-atlas delta — drop it
+        // intentionally (the debug-asserted contract) before `output` drops.
+        output.textures_delta.clear();
+        output
+            .shapes
+            .iter()
+            .filter_map(|cs| match &cs.shape {
+                egui::epaint::Shape::Text(t) => Some(t.galley.text().to_owned()),
+                _ => None,
+            })
+            .collect()
+    };
+
+    // The DF7 static-clock frame: the bare rated max, on the label arc.
+    let static_frame = inked_run(None, Some(3.2));
+    assert_eq!(static_frame, "3.20GHz", "the restored max rides the gap");
+    // The live pair frame: unchanged.
+    assert_eq!(inked_run(Some(2.0), Some(3.6)), "2.00GHz/3.60GHz");
+    // Dishonest frames ink nothing (no panic, no stale ink).
+    assert_eq!(inked_run(Some(f32::NAN), Some(3.6)), "");
+    assert_eq!(inked_run(None, None), "");
 }
 
 #[test]

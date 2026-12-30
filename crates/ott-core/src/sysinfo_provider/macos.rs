@@ -30,11 +30,15 @@
 //! Linux tests pin the rule; `sample_speed` calls it under
 //! `#[cfg(target_os = "macos")]` only (the `disk/macos.rs` pattern): a
 //! reading whose positive values are ALL identical is the frozen scalar
-//! → the `(avg, max)` pair degrades honestly to `(None, None)`, the
-//! widget's existing unknown-frequency state (gray arc, no label).
+//! → DF7 keeps the honest half and degrades the fake half: `avg` stays
+//! `None` (no live clock was ever read — the speed arc must never fake a
+//! live fraction, let alone the `avg == max` 100% peg M5 first hid),
+//! while the scalar itself rides on as `max_freq_ghz`, the rated-max
+//! clock the host really exposes (the same value the SysInfo static
+//! snapshot reports; the widget shows it as a bare `"{max} GHz"` run).
 //! Differing readings pass through as live — structurally impossible via
 //! sysinfo's Apple path, so the detector self-corrects if a future
-//! sysinfo ever ships real per-core clocks. Never fabricates: the pair
+//! sysinfo ever ships real per-core clocks. Never fabricates: the avg
 //! degrades to the existing unknown state rather than claiming a live
 //! speed that was never read.
 
@@ -67,4 +71,32 @@ pub(super) fn is_static_clock(freq_mhz: &[u64]) -> bool {
         first = Some(mhz);
     }
     first.is_some()
+}
+
+/// M5/DF7: the static-clock degrade pair for `sample_speed` —
+/// `Some((None, Some(rated_max_ghz)))` when the reading is a frozen
+/// static clock (the detector's all-identical signal): the avg degrades
+/// to `None` (no live clock was ever read, so the speed arc must never
+/// fake a live fraction), while the frozen scalar rides on as the
+/// honest rated max — the same value the SysInfo static snapshot
+/// reports, MHz → GHz through the normal path's own conversion.
+///
+/// `None` when the reading is not static — it passes through as live
+/// (structurally impossible via sysinfo's Apple path today, so the
+/// detector self-corrects if a future sysinfo ships real per-core
+/// clocks) — or carries no positive value at all (the caller's normal
+/// path already degrades that pair to `(None, None)`; the helper must
+/// not swallow the distinction). `is_static_clock` guarantees at least
+/// one positive reading, so the rated max is always `Some` here.
+pub(super) fn static_max_degrade(freq_mhz: &[u64]) -> Option<(Option<f32>, Option<f32>)> {
+    if !is_static_clock(freq_mhz) {
+        return None;
+    }
+    let rated_max_ghz = freq_mhz
+        .iter()
+        .copied()
+        .filter(|&mhz| mhz > 0)
+        .max()
+        .map(|mhz| (mhz as f64 / 1000.0) as f32);
+    Some((None, rated_max_ghz))
 }

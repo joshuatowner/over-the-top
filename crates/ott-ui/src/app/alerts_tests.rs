@@ -175,6 +175,7 @@ fn build_metric_snapshot_maps_live_telemetry() {
     live.cpu.temp = ott_core::TempReading::Celsius(55.0);
     app.disk_partitions = vec![ott_core::PartitionInfo {
         label: "sdb2".to_owned(),
+        mount_point: "/mnt/data".to_owned(),
         fs_type: "fuseblk".to_owned(),
         capacity: 1000,
         usage: 939,

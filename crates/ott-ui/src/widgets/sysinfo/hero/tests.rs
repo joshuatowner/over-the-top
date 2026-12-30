@@ -1,10 +1,10 @@
 //! W3 hero-card unit tests: the Var 1 content-fit width (measured columns +
 //! symmetric pads, clamped), the side-by-side geometry (crest block left,
-//! right-aligned keys + left-aligned values right, both columns vertically
-//! centered), the wide tracking and the headless paint guard. M6 adds the
-//! Fastfetch `USER@HOSTNAME` identity line (hero_identity ladder + the
-//! crest-column measurement) and the uniform 1.0px inside-border pin (the
-//! pixel-snapped rect + `StrokeKind::Inside` / `#4D4D4D` headless capture).
+//! right-aligned keys + left-aligned values right), and the headless paint
+//! guard. DF11/OPT 1 replaces the under-crest identity line with the
+//! Fastfetch top banner: the crest column is the crest alone, the right
+//! column leads with the inked `user@host` banner over its 1px hairline, and
+//! the banner run widens the card when the row pair is narrower than it.
 
 use eframe::egui::{self, Pos2, Rect, Vec2};
 
@@ -26,20 +26,20 @@ fn mock_rows() -> Vec<(String, String)> {
 }
 
 /// The Var 1 width clamp: the ideal width is exactly the measured columns +
-/// gutters + the symmetric pads; wide viewports keep the content-fit plaque,
-/// narrow ones shrink it cleanly (never wider than the available width).
+/// gutters + the symmetric pads — the right column carries the WIDER of the
+/// banner run and the key↔value pair (DF11/OPT 1); wide viewports keep the
+/// content-fit plaque, narrow ones shrink it cleanly.
 #[test]
 fn hero_card_width_fits_the_content_and_clamps() {
     let ctx = ctx();
     let rows = mock_rows();
-    let cols = hero_columns(&ctx, &rows, "OTT-DEMO");
+    let banner = super::hero_banner(&ott_core::MockTelemetryProvider::new().system_info());
+    let cols = hero_columns(&ctx, &rows, &banner);
     let ideal = hero_card_width(&cols, 1280.0);
     let sum = 2.0 * HERO_PAD
         + cols.crest_col
         + HERO_COL_GAP
-        + cols.key_col
-        + HERO_VALUE_GAP
-        + cols.value_col;
+        + (cols.key_col + HERO_VALUE_GAP + cols.value_col).max(cols.banner_col);
     assert!(
         (ideal - sum).abs() < 1e-3,
         "the plaque fits its content exactly: {ideal} vs {sum}"
@@ -54,17 +54,68 @@ fn hero_card_width_fits_the_content_and_clamps() {
     assert_eq!(hero_card_width(&cols, 0.0), 0.0);
 }
 
-/// The Var 1 side-by-side geometry: the crest block sits left of the key
-/// gutter, the keys right-align to it, the values start one hard edge right
-/// of the crisp 18px gutter, and both columns center vertically (the crest
-/// above the card midline, its hostname below).
+/// DF11/OPT 1: the banner run widens the right column when it out-measures
+/// the key↔value pair, and the crest column stays the crest alone (the
+/// identity line no longer widens it).
+#[test]
+fn the_banner_run_widens_the_card_the_crest_stays_alone() {
+    let wide = HeroColumns {
+        crest_col: HERO_CREST,
+        key_col: 50.0,
+        value_col: 100.0,
+        banner_col: 300.0,
+    };
+    assert_eq!(
+        hero_card_width(&wide, 1280.0),
+        2.0 * HERO_PAD + HERO_CREST + HERO_COL_GAP + 300.0,
+        "the banner run owns the right column when wider"
+    );
+    let narrow = HeroColumns {
+        crest_col: HERO_CREST,
+        key_col: 50.0,
+        value_col: 100.0,
+        banner_col: 100.0,
+    };
+    assert_eq!(
+        hero_card_width(&narrow, 1280.0),
+        2.0 * HERO_PAD + HERO_CREST + HERO_COL_GAP + 50.0 + HERO_VALUE_GAP + 100.0,
+        "the key↔value pair owns it when the banner is shorter"
+    );
+    // Measured: the crest column is the crest alone, whatever the banner.
+    let ctx = ctx();
+    let rows = mock_rows();
+    let banner = super::hero_banner(&ott_core::MockTelemetryProvider::new().system_info());
+    let cols = hero_columns(&ctx, &rows, &banner);
+    assert_eq!(cols.crest_col, HERO_CREST);
+    let expected: f32 = banner
+        .iter()
+        .map(|s| {
+            let font = if s.dim {
+                theme::exo(theme::VALUE_SIZE)
+            } else {
+                theme::exo_medium(theme::VALUE_SIZE)
+            };
+            processes::measure(&ctx, font, &s.text)
+        })
+        .sum();
+    assert!(
+        (cols.banner_col - expected).abs() < 1e-3,
+        "the banner column measures the run: {} vs {expected}",
+        cols.banner_col
+    );
+}
+
+/// The Var 1 side-by-side geometry: the crest centers in the card, the right
+/// column runs banner → hairline → rows top-down, the keys right-align to the
+/// crisp gutter, the values start one hard edge right of it, and the rows fit
+/// between the pads.
 #[test]
 fn hero_layout_is_var1_side_by_side() {
     let ctx = ctx();
     let rows = mock_rows();
-    let cols = hero_columns(&ctx, &rows, "OTT-DEMO");
+    let cols = hero_columns(&ctx, &rows, &[]);
     let layout = hero_layout(hero_card_width(&cols, 1280.0), &cols, 6);
-    // Column order: crest block → right-aligned keys → values.
+    // Column order: crest block → keys → values, all inside the pads.
     assert!(layout.crest_center.x < layout.key_right_x);
     assert!(layout.key_right_x < layout.value_x);
     assert!(layout.value_x < layout.card_w - HERO_PAD);
@@ -73,11 +124,14 @@ fn hero_layout_is_var1_side_by_side() {
     // Symmetric padding: the crest never crosses the left pad, and the value
     // column never crosses the right pad.
     assert!(layout.crest_center.x - layout.crest_size / 2.0 >= HERO_PAD - 1e-6);
-    assert!(layout.hostname_center.x >= HERO_PAD);
-    // Both columns vertically centered: the crest sits above the midline and
-    // the hostname below it; the rows fit between the pads.
-    assert!(layout.crest_center.y < layout.card_h / 2.0);
-    assert!(layout.hostname_center.y > layout.crest_center.y);
+    assert!(layout.col_x >= HERO_PAD);
+    // DF11/OPT 1: the crest centers in the card; the banner → hairline →
+    // first-row order holds top-down, and the six rows out-tall the crest so
+    // the right column's block sits at the top pad.
+    assert!((layout.crest_center.y - layout.card_h / 2.0).abs() < 1e-6);
+    assert!((layout.banner_cy - (HERO_PAD + HERO_BANNER_LINE / 2.0)).abs() < 1e-6);
+    assert!(layout.banner_cy < layout.hair_y);
+    assert!(layout.hair_y < layout.first_row_cy);
     let last_cy = layout.first_row_cy + 5.0 * HERO_ROW_PITCH;
     assert!(last_cy + HERO_ROW_PITCH / 2.0 <= layout.card_h - HERO_PAD + 1e-6);
 }
@@ -90,7 +144,7 @@ fn hero_layout_is_var1_side_by_side() {
 fn hero_layout_survives_narrow_cards() {
     let ctx = ctx();
     let rows = mock_rows();
-    let cols = hero_columns(&ctx, &rows, "OTT-DEMO");
+    let cols = hero_columns(&ctx, &rows, &[]);
     let layout = hero_layout(240.0, &cols, 6);
     assert!(layout.crest_center.x < layout.key_right_x);
     assert!(layout.key_right_x < layout.value_x);
@@ -102,45 +156,21 @@ fn hero_layout_survives_narrow_cards() {
     assert!(narrow.value_x < 600.0 - HERO_PAD);
 }
 
-/// The card height centers the taller column: six rows (132px) out-tall the
-/// identity block (crest + gap + hostname line), while a single row leaves
-/// the block in charge.
+/// The card height carries the banner band on top of the rows (DF11/OPT 1):
+/// six rows out-tall the crest, while a single row leaves the crest in
+/// charge.
 #[test]
 fn card_height_centers_the_taller_column() {
     assert_eq!(
         hero_card_height(6),
-        6.0 * HERO_ROW_PITCH + 2.0 * HERO_PAD,
-        "the spec rows out-tall the identity block at six rows"
+        HERO_BANNER_BAND + 6.0 * HERO_ROW_PITCH + 2.0 * HERO_PAD,
+        "the banner + spec rows out-tall the crest at six rows"
     );
     assert_eq!(
         hero_card_height(1),
-        HERO_CREST + HERO_HOST_GAP + HERO_HOST_LINE + 2.0 * HERO_PAD,
-        "one row: the identity block keeps the card tall"
+        HERO_CREST + 2.0 * HERO_PAD,
+        "one row: the crest alone keeps the card tall"
     );
-}
-
-/// The hostname's wide tracking: every character pair gains
-/// [`HERO_HOST_TRACK`] px over the plain run, so the tracked caps read
-/// airy — the Var 1 identity grammar.
-#[test]
-fn tracked_hostname_widens_every_character_pair() {
-    let ctx = ctx();
-    let font = theme::exo_bold(theme::LABEL_SIZE);
-    let plain = processes::measure(&ctx, font.clone(), "OTT-DEMO");
-    let tracked = tracked_width(&ctx, &font, "OTT-DEMO");
-    assert!(
-        tracked > plain,
-        "the tracking must breathe: {tracked} vs {plain}"
-    );
-    // The tracked run gains at least every one of the 7 character-pair gaps;
-    // full-run kerning (sub-pixel on Exo caps) stays under the 2px slack.
-    let diff = tracked - plain;
-    assert!(
-        (HERO_HOST_TRACK * 7.0..HERO_HOST_TRACK * 7.0 + 2.0).contains(&diff),
-        "tracking + kerning delta out of band: {diff}"
-    );
-    // An empty run tracks to nothing.
-    assert_eq!(tracked_width(&ctx, &font, ""), 0.0);
 }
 
 /// Headless paint guard: the card paints on the real-font context at the
@@ -172,78 +202,45 @@ fn var1_chrome_pins() {
     assert_eq!(HERO_BORDER, 1.0, "the uniform perimeter stays 1.0px");
 }
 
-/// M6: the Fastfetch identity line — `USER@HOSTNAME` in HUD caps when both
-/// reads exist; the hostname alone when the user name is `None` (the task's
-/// fallback); the user alone when the hostname is unreadable; `UNAVAILABLE`
-/// when neither is. Blank/whitespace rungs degrade like missing ones and
-/// values are trimmed — never a fabricated half.
+/// DF11/OPT 1: the Fastfetch banner ladder — original-case `user@host` in
+/// three inked segments (dim `@`) when both reads exist; the bare user, or
+/// the bare **hostname** (the task's fallback), when one is missing; the
+/// honest `UNAVAILABLE` when neither is. Blank/whitespace rungs degrade like
+/// missing ones and values are trimmed — never a fabricated half.
 #[test]
-fn hero_identity_is_fastfetch_user_at_host() {
-    let mut snap = ott_core::MockTelemetryProvider::new().system_info();
-    // The mock: `ott` + `ott-demo` → the Fastfetch pair in HUD caps.
-    assert_eq!(hero_identity(&snap), "OTT@OTT-DEMO");
-
-    snap.username = Some("joshua".into());
-    snap.hostname = Some("macbook".into());
-    assert_eq!(hero_identity(&snap), "JOSHUA@MACBOOK");
-
-    // Username `None` → the hostname fallback (the pre-M6 line).
-    snap.username = None;
-    assert_eq!(hero_identity(&snap), "MACBOOK");
-
-    // Hostname unreadable + user readable → the user alone (honest read).
-    snap.hostname = None;
-    snap.username = Some("joshua".into());
-    assert_eq!(hero_identity(&snap), "JOSHUA");
-
-    // Neither read → the honest UNAVAILABLE (identity_title's fallback).
-    snap.username = None;
-    assert_eq!(hero_identity(&snap), "UNAVAILABLE");
-
-    // Blank rungs degrade like missing ones; surrounding space is trimmed.
-    snap.username = Some("  joshua ".into());
-    snap.hostname = Some(" ".into());
-    assert_eq!(hero_identity(&snap), "JOSHUA");
-    snap.username = Some("".into());
-    assert_eq!(hero_identity(&snap), "UNAVAILABLE");
-}
-
-/// M6: the crest column measures the full identity line — a `USER@HOSTNAME`
-/// wider than the 90px crest widens `crest_col` to the tracked run, so the
-/// content-fit card never clips or overflows the Fastfetch line; the mock's
-/// real pair lands inside the plaque's inner width.
-#[test]
-fn identity_line_widens_the_crest_column_never_clipping() {
-    let ctx = ctx();
-    let rows = mock_rows();
-    let font = theme::exo_bold(theme::LABEL_SIZE);
-    let identity = "JOSHUA@MACBOOK-AIR.LOCAL";
-    let cols = hero_columns(&ctx, &rows, identity);
-    let tracked = tracked_width(&ctx, &font, identity);
-    assert!(
-        tracked > HERO_CREST,
-        "the fixture identity must out-crest the emblem: {tracked}"
-    );
-    assert!(
-        (cols.crest_col - tracked).abs() < 1e-3,
-        "crest_col measures the identity line: {} vs {tracked}",
-        cols.crest_col
-    );
-    // The mock's real identity: measured, and inside the plaque's inner width.
+fn hero_banner_ladder_is_fastfetch_user_at_host() {
+    let run = |user: Option<&str>, host: Option<&str>| {
+        let mut snap = ott_core::MockTelemetryProvider::new().system_info();
+        snap.username = user.map(Into::into);
+        snap.hostname = host.map(Into::into);
+        hero_banner(&snap)
+    };
+    // The mock: `ott` + `ott-demo` → the Fastfetch pair, original case.
     let snap = ott_core::MockTelemetryProvider::new().system_info();
-    let mock_identity = hero_identity(&snap);
-    assert_eq!(mock_identity, "OTT@OTT-DEMO");
-    let mock_cols = hero_columns(&ctx, &rows, &mock_identity);
-    let card_w = hero_card_width(&mock_cols, 1280.0);
-    assert!(
-        HERO_PAD + mock_cols.crest_col <= card_w - HERO_PAD + 1e-3,
-        "the identity column fits the plaque: {} vs {card_w}",
-        mock_cols.crest_col
+    let banner = hero_banner(&snap);
+    assert_eq!(hero_banner_text(&banner), "ott@ott-demo");
+    assert!(!banner[0].dim && banner[1].dim && !banner[2].dim);
+    assert_eq!(banner[1].text, "@");
+
+    // Both reads → user @ host, original case (never uppercased).
+    let both = run(Some("joshua"), Some("macbook"));
+    assert_eq!(hero_banner_text(&both), "joshua@macbook");
+    // Username `None` → the bare hostname (the task's fallback).
+    assert_eq!(hero_banner_text(&run(None, Some("macbook"))), "macbook");
+    // Hostname unreadable + user readable → the user alone.
+    assert_eq!(hero_banner_text(&run(Some("joshua"), None)), "joshua");
+    // Neither read → the honest UNAVAILABLE (identity_title's fallback).
+    assert_eq!(hero_banner_text(&run(None, None)), "UNAVAILABLE");
+    // Blank rungs degrade like missing ones; surrounding space is trimmed.
+    assert_eq!(
+        hero_banner_text(&run(Some("  joshua "), Some(" "))),
+        "joshua"
     );
+    assert_eq!(hero_banner_text(&run(Some(""), Some(""))), "UNAVAILABLE");
 }
 
-/// M6: the pixel-snapped card rect — every edge rounds to a whole point (the
-/// uniform-border contract), and snapping is idempotent.
+/// DF11/OPT 1: the pixel-snapped card rect — every edge rounds to a whole
+/// point (the uniform-border contract), and snapping is idempotent.
 #[test]
 fn hero_card_rect_snaps_every_edge_to_whole_points() {
     let card = Rect::from_min_max(Pos2::new(10.3, 20.7), Pos2::new(509.6, 192.2));
@@ -307,5 +304,100 @@ fn paint_hero_strokes_a_uniform_inside_border() {
         borders[0].fill,
         Color32::TRANSPARENT,
         "the border is a stroke-only rect"
+    );
+}
+
+/// DF11/OPT 1 paint pin: the headless frame carries the inked banner (dim
+/// `@`, primary halves on the banner line), exactly one `#333` hairline
+/// spanning the right column under it, the first spec row below the hairline,
+/// and **no** under-crest uppercase identity line anymore.
+#[test]
+fn paint_hero_paints_the_banner_hairline_and_centered_crest() {
+    let ctx = ctx();
+    let snap = ott_core::MockTelemetryProvider::new().system_info();
+    let rows = super::super::sections::hero_rows(&snap);
+    let banner = hero_banner(&snap);
+    let cols = hero_columns(&ctx, &rows, &banner);
+    let layout = hero_layout(hero_card_width(&cols, 1280.0), &cols, rows.len());
+    let card = Rect::from_min_size(
+        Pos2::new(10.0, 10.0),
+        Vec2::new(layout.card_w, layout.card_h),
+    );
+    let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 900.0));
+    let mut output = ctx.run_ui(
+        egui::RawInput {
+            screen_rect: Some(screen),
+            ..Default::default()
+        },
+        |ui| paint_hero(ui, card, &snap, &rows),
+    );
+    output.textures_delta.clear();
+
+    // The banner hairline: exactly one 1px HAIRLINE segment spanning the
+    // right column at `hair_y - 0.5` (the crisp half-pixel seat).
+    let hairs: Vec<&egui::epaint::ClippedShape> = output
+        .shapes
+        .iter()
+        .filter(|s| {
+            matches!(
+                &s.shape,
+                egui::epaint::Shape::LineSegment { stroke, .. }
+                    if stroke.color == theme::HAIRLINE && stroke.width == 1.0
+            )
+        })
+        .collect();
+    assert_eq!(hairs.len(), 1, "exactly one banner hairline");
+    let egui::epaint::Shape::LineSegment { points, .. } = &hairs[0].shape else {
+        unreachable!()
+    };
+    assert!((points[0].x - (card.min.x + layout.col_x)).abs() < 0.5);
+    assert!((points[1].x - (card.min.x + layout.col_right_x)).abs() < 0.5);
+    assert!((points[0].y - (card.min.y + layout.hair_y - 0.5)).abs() < 0.5);
+
+    // The painted texts: the dim `@` exactly once on the banner line, the
+    // two identity halves primary on the same line, the first row key below
+    // the hairline, and no leftover uppercase identity run. `TextShape.pos`
+    // is the galley's top-left (the align anchor), so the ink center is
+    // `pos.y + galley height / 2`.
+    let texts: Vec<(String, Color32, f32)> = output
+        .shapes
+        .iter()
+        .filter_map(|s| match &s.shape {
+            egui::epaint::Shape::Text(t) => Some((
+                t.galley.text().to_owned(),
+                t.galley.job.sections[0].format.color,
+                t.pos.y + t.galley.rect.height() / 2.0,
+            )),
+            _ => None,
+        })
+        .collect();
+    let at = texts
+        .iter()
+        .filter(|(t, ink, _)| t == "@" && *ink == theme::INK_DIM)
+        .collect::<Vec<_>>();
+    assert_eq!(at.len(), 1, "exactly one dim @");
+    assert!((at[0].2 - (card.min.y + layout.banner_cy)).abs() < 0.5);
+    for half in ["ott", "ott-demo"] {
+        let runs = texts
+            .iter()
+            .filter(|(t, ink, cy)| {
+                t == half
+                    && *ink == theme::PRIMARY
+                    && (cy - (card.min.y + layout.banner_cy)).abs() < 0.5
+            })
+            .count();
+        assert_eq!(runs, 1, "the {half} half inks primary on the banner line");
+    }
+    assert!(
+        !texts.iter().any(|(t, ..)| t == "OTT@OTT-DEMO"),
+        "the under-crest uppercase identity line is retired"
+    );
+    let first_key = texts
+        .iter()
+        .find(|(t, ink, _)| t == "OS" && *ink == theme::PRIMARY)
+        .expect("the first row key");
+    assert!(
+        first_key.2 > card.min.y + layout.hair_y,
+        "the first spec row sits below the hairline"
     );
 }

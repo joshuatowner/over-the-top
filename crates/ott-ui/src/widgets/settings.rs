@@ -24,6 +24,7 @@ use ott_core::{
 };
 
 mod layout;
+mod popup;
 mod render;
 mod rules;
 
@@ -74,6 +75,10 @@ pub struct SettingsState {
     pub draft: Config,
     /// Interface selector choices (detected names + `"default"` first).
     pub interfaces: Vec<String>,
+    /// DF10: the interface dropdown's open state (widget-owned presentation
+    /// — the app's Esc-priority check reads it through
+    /// [`popup_esc_priority`]).
+    pub interface_popup_open: bool,
     /// Startup file diagnostic surfaced by the banner until a save clears it.
     pub file_error: Option<String>,
     /// Dim status line (save / reset feedback).
@@ -104,6 +109,7 @@ impl SettingsState {
         Self {
             draft: Config::default(),
             interfaces,
+            interface_popup_open: false,
             file_error,
             status: None,
             applied: None,
@@ -173,17 +179,11 @@ impl SettingsState {
         self.status = None;
     }
 
-    /// Click on the interface selector: cycle to the next detected name.
-    pub fn cycle_interface(&mut self) {
-        if self.interfaces.is_empty() {
-            self.interfaces.push("default".to_owned());
-        }
-        let idx = self
-            .interfaces
-            .iter()
-            .position(|i| *i == self.draft.network_interface)
-            .unwrap_or(0);
-        self.draft.network_interface = self.interfaces[(idx + 1) % self.interfaces.len()].clone();
+    /// DF10: a dropdown row click — select the interface and close the
+    /// popup (the selector box itself only toggles the popup open/closed).
+    pub fn select_interface(&mut self, name: &str) {
+        self.draft.network_interface = name.to_owned();
+        self.interface_popup_open = false;
         self.status = None;
     }
 
@@ -228,6 +228,19 @@ impl SettingsState {
                 self.status = None;
             }
         }
+    }
+}
+
+/// DF10: the Esc-priority seam — while the interface dropdown is open,
+/// `Esc` closes the popup only; the shell's own `Esc` handling (which
+/// `show_detail_shell` runs before the content) stays untouched for every
+/// other frame. Returns `true` when the popup consumed the key.
+pub fn popup_esc_priority(state: &mut SettingsState, ui: &eframe::egui::Ui) -> bool {
+    if state.interface_popup_open && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+        state.interface_popup_open = false;
+        true
+    } else {
+        false
     }
 }
 
@@ -361,6 +374,9 @@ pub fn render_settings_shell(
 
 #[cfg(test)]
 use eframe::egui::{self, Pos2, Rect, Vec2};
+
+#[cfg(test)]
+mod popup_tests;
 
 #[cfg(test)]
 mod rules_tests;

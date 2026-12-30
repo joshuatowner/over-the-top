@@ -24,10 +24,19 @@
 //!    `/Volumes/.timemachine*` local snapshots);
 //! 2. collapse APFS rows (`fs_type` = "apfs", case-insensitive) that
 //!    share one container — an equal `/dev/disk<N>` name prefix when the
-//!    row carries a device name, else an equal `(capacity, available)`
-//!    pair — keeping ONE row per container and preferring the
-//!    user-facing mount (`/`, then `/System/Volumes/Data`, then the
-//!    first encountered).
+//!    row carries a device name, else an equal container `capacity` —
+//!    keeping ONE row per container and preferring the user-facing
+//!    mount (`/`, then `/System/Volumes/Data`, then the first
+//!    encountered). DF2: the capacity-only key is the intermittent
+//!    duplicate-row fix — sibling volumes are statfs'd microseconds
+//!    apart on a live container, so `available` drifts by a few KB
+//!    between the calls and the old `(capacity, available)` pair key
+//!    intermittently failed to match, splitting one container into
+//!    duplicate `Macintosh HD` rows; the container total is stable;
+//! 3. drop blank/empty-name rows (DF2: a row with no volume name can be
+//!    neither displayed nor keyed — DF1's `filter_raw` already drops
+//!    them upstream in `sample_disks`; this is the module's own
+//!    contract depth).
 //!
 //! Never fabricates: the survivor keeps its own fields verbatim, and a
 //! row with no container signal (zero capacity, no device name) is never
@@ -71,17 +80,26 @@ enum ApfsGroup {
     /// Same `/dev/disk<N>` device-name container (N = the whole-device
     /// number: `disk3s1` + `disk3s5` share N = 3).
     Dev(u64),
-    /// Same container-reported `(capacity, available)` pair.
-    Cap(u64, u64),
+    /// Same container-reported `capacity` (DF2: capacity alone —
+    /// `available` drifts by a few KB between the statfs calls that
+    /// sample the sibling volumes, so it must never be part of the key;
+    /// the container total is stable).
+    Cap(u64),
 }
 
-/// M4: filter + dedup one raw mount list — system-helper mounts drop,
-/// APFS container siblings collapse to ONE row (the user-facing mount
-/// wins), everything else passes through in input order.
+/// M4/DF2: filter + dedup one raw mount list — blank/empty-name rows and
+/// system-helper mounts drop, APFS container siblings collapse to ONE row
+/// (the user-facing mount wins; the group key is the device prefix or the
+/// container `capacity` alone — never the drifting `available`), everything
+/// else passes through in input order.
 pub(crate) fn dedup_apfs_mounts(rows: Vec<RawPartition>) -> Vec<RawPartition> {
     let mut out: Vec<RawPartition> = Vec::with_capacity(rows.len());
     for row in rows
         .into_iter()
+        // DF2: a row with no volume name can be neither displayed nor
+        // keyed — drop it (DF1's `filter_raw` already does this upstream;
+        // this is the module's own contract depth).
+        .filter(|r| !r.name.trim().is_empty())
         .filter(|r| !is_helper_mount(&r.mount_point))
     {
         let Some(group) = apfs_group(&row) else {
@@ -116,7 +134,11 @@ pub(super) fn is_helper_mount(mount: &str) -> bool {
 
 /// The container-collapse group of an APFS row, or `None` when the row
 /// is not APFS or carries no container signal (zero capacity AND no
-/// device name — never merged, never guessed).
+/// device name — never merged, never guessed). DF2: the capacity
+/// fallback keys on `capacity` alone — `available` drifts by a few KB
+/// between the statfs calls that sample the sibling volumes (the
+/// intermittent duplicate `Macintosh HD` rows), the container total
+/// does not.
 fn apfs_group(row: &RawPartition) -> Option<ApfsGroup> {
     if !row.fs_type.eq_ignore_ascii_case(FS_APFS) {
         return None;
@@ -124,7 +146,7 @@ fn apfs_group(row: &RawPartition) -> Option<ApfsGroup> {
     if let Some(device) = container_number(&row.name) {
         return Some(ApfsGroup::Dev(device));
     }
-    (row.capacity > 0).then_some(ApfsGroup::Cap(row.capacity, row.available))
+    (row.capacity > 0).then_some(ApfsGroup::Cap(row.capacity))
 }
 
 /// The whole-device number behind a `disk<N>` device name — optional

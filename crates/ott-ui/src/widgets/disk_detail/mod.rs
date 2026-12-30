@@ -312,6 +312,10 @@ pub(crate) fn label_node(ctx: &egui::Context, text: &str) {
     });
 }
 
+// DF6: the compact band's spelled-out `READ <n> MiB/s · WRITE <n> MiB/s`
+// legend grammar (the explicit unit rides both directions).
+#[cfg(test)]
+mod io_compact_tests;
 #[cfg(test)]
 mod io_tests;
 // DD5: the painted click-chain pins (small tile → inspector → FILE

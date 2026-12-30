@@ -1,11 +1,14 @@
-//! M5 contract tests: the macOS static-clock CPU-speed detector
-//! ([`super::macos::is_static_clock`]) — the pure rule pinned on every OS (the
-//! `disk/macos_tests.rs` pattern). The live degrade only runs inside
-//! `sample_speed` under `#[cfg(target_os = "macos")]`: a frozen static
-//! reading degrades the `(avg, max)` pair to `(None, None)` (the widget's
-//! existing unknown-frequency state) instead of pegging the speed arc.
+//! M5/DF7 contract tests: the macOS static-clock CPU-speed detector
+//! ([`super::macos::is_static_clock`]) + its degrade pair
+//! ([`super::macos::static_max_degrade`]) — the pure rules pinned on every
+//! OS (the `disk/macos_tests.rs` pattern). The live degrade only runs
+//! inside `sample_speed` under `#[cfg(target_os = "macos")]`: a frozen
+//! static reading keeps the honest rated max (`max = Some(scalar)`) while
+//! the avg degrades to `None` (the widget's unknown-frequency state — no
+//! fake live arc, never the `avg == max` 100% peg) instead of discarding
+//! both halves like M5 did.
 
-use super::macos::is_static_clock;
+use super::macos::{is_static_clock, static_max_degrade};
 
 /// Apple Silicon: sysinfo's IORegistry `pmgr`/`voltage-states5-sram`
 /// fallback freezes the static rated P-core max (e.g. 3200 MHz on an M1
@@ -67,4 +70,64 @@ fn empty_or_all_zero_reading_is_not_static() {
 fn detection_is_value_agnostic() {
     assert!(is_static_clock(&[4_400_000; 4])); // unit-variant variant
     assert!(is_static_clock(&[1])); // implausible 1 MHz — still static
+}
+
+/// DF7: the frozen scalar IS the rated max — Apple Silicon's 3200 MHz
+/// `voltage-states5-sram` P-core max (and Intel's constant 2600 MHz TSC
+/// base) degrade to `(None, Some(ghz))`: the avg stays `None` (no fake
+/// live arc), the scalar rides on as the honest rated max in GHz — the
+/// same value the SysInfo static snapshot reports.
+#[test]
+fn frozen_scalar_rides_on_as_the_rated_max() {
+    assert_eq!(
+        static_max_degrade(&[3200; 10]),
+        Some((None, Some(3.2))),
+        "Apple Silicon rated max preserved in GHz"
+    );
+    assert_eq!(
+        static_max_degrade(&[2600; 8]),
+        Some((None, Some(2.6))),
+        "Intel TSC base preserved"
+    );
+    assert_eq!(
+        static_max_degrade(&[3200]),
+        Some((None, Some(3.2))),
+        "a single frozen scalar is still the rated max"
+    );
+}
+
+/// Zero readings are "unreadable core", never the clock: skipped when
+/// picking the scalar, so a mixed reading still preserves the max; an
+/// all-zero (or empty) reading is not static — the caller's normal path
+/// already degrades that pair to `(None, None)`.
+#[test]
+fn zero_readings_never_become_the_rated_max() {
+    assert_eq!(
+        static_max_degrade(&[0, 3200, 0]),
+        Some((None, Some(3.2))),
+        "zeros skipped, scalar preserved"
+    );
+    assert_eq!(static_max_degrade(&[0, 0, 0]), None);
+    assert_eq!(static_max_degrade(&[]), None);
+}
+
+/// A live (differing) reading passes through untouched — the degrade is
+/// the static signal's alone (structurally impossible via sysinfo's
+/// Apple path today; the helper self-corrects with future sysinfo).
+#[test]
+fn live_readings_pass_through_untouched() {
+    assert_eq!(static_max_degrade(&[2400, 3200]), None);
+    assert_eq!(static_max_degrade(&[3200, 2400, 3200]), None);
+    assert_eq!(static_max_degrade(&[2400, 2400, 2401]), None);
+}
+
+/// The degrade is value-agnostic like the detector: a unit-variant
+/// scalar (4 400 000 "MHz") rides on as-is, never second-guessed.
+#[test]
+fn degrade_is_value_agnostic() {
+    assert_eq!(
+        static_max_degrade(&[4_400_000; 4]),
+        Some((None, Some(4400.0)))
+    );
+    assert_eq!(static_max_degrade(&[1]), Some((None, Some(0.001))));
 }

@@ -9,9 +9,10 @@
 //! ([`hero`]) — a content-fit plaque (measured around its real content,
 //! clamped to ~500px and to narrow viewports): a `#2B2B2B` raised fill
 //! closed by a uniform `1px #4D4D4D` inside border (M6: pixel-snapped rect,
-//! zero brackets/dividers), the ~90px OS crest over its wide-tracked
-//! Fastfetch-style `USER@HOSTNAME` line left, and bold right-aligned `KEY` /
-//! left-aligned white `VALUE` rows right — scrolling away naturally as the
+//! zero brackets/dividers), the ~90px OS crest **alone centered** left, and
+//! right the v0136 OPT 1 Fastfetch top banner (original-case `user@host`,
+//! dim `@`, over a 1px hairline) above the locked bold right-aligned `KEY` /
+//! left-aligned white `VALUE` rows — scrolling away naturally as the
 //! grouped spec grid
 //! ([`sections::grouped_sections`] + [`ledger::paint_grid`]) moves up
 //! beneath it. The grid is two columns on wide content (HARDWARE + OS &
@@ -226,9 +227,10 @@ pub fn render_sysinfo(ui: &mut egui::Ui, rect: Rect, snap: &SystemInfoSnapshot) 
     let rhythm = LedgerRhythm::for_rect(rect);
     let sections = grouped_sections(&snap);
     let rows = hero_rows(&snap);
-    // M6: the hero card's identity column measures + paints the full
-    // Fastfetch-style `USER@HOSTNAME` line (hostname-only fallback inside).
-    let identity = hero::hero_identity(&snap);
+    // DF11/OPT 1: the hero's right column leads with the Fastfetch-style
+    // `user@host` top banner (dim `@`, hostname-only fallback inside), so
+    // the content-fit width measures the banner run too.
+    let banner = hero::hero_banner(&snap);
     // Footer hint + Tier C note pinned to the content-rect bottom: always
     // visible, both when the body fits and while it scrolls beneath.
     let ctx = ui.ctx();
@@ -272,7 +274,7 @@ pub fn render_sysinfo(ui: &mut egui::Ui, rect: Rect, snap: &SystemInfoSnapshot) 
             // Var 1: the card is sized around its measured content (crest
             // column + key column + value column + symmetric pads), clamped
             // to the plaque max and to the viewport.
-            let cols = hero::hero_columns(ui.ctx(), &rows, &identity);
+            let cols = hero::hero_columns(ui.ctx(), &rows, &banner);
             let card_w = hero::hero_card_width(&cols, width);
             let layout = hero::hero_layout(card_w, &cols, rows.len());
             let columns = ledger::grid_columns(width);

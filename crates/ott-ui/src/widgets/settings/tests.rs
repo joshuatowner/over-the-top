@@ -180,19 +180,11 @@ fn startup_file_error_surfaces_until_save() {
     std::fs::remove_dir_all(&dir).ok();
 }
 
-/// Selectors cycle: interface wraps through the choices, mode wraps through
-/// the four display modes.
+/// The window-mode selector cycles through the four display modes. DF10
+/// retired the interface selector's cycle — the dropdown picks directly
+/// (pinned by `interface_dropdown_opens_selects_and_closes`).
 #[test]
-fn selectors_cycle_and_wrap() {
-    let mut st = state();
-    st.interfaces = vec!["default".into(), "eth0".into(), "wlan0".into()];
-    assert_eq!(st.draft.network_interface, "default");
-    st.cycle_interface();
-    assert_eq!(st.draft.network_interface, "eth0");
-    st.cycle_interface();
-    st.cycle_interface();
-    assert_eq!(st.draft.network_interface, "default", "wraps");
-
+fn mode_selector_cycles_and_wraps() {
     let modes = [
         DetailWindowMode::Auto,
         DetailWindowMode::InlineModal,

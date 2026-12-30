@@ -5,12 +5,13 @@
 
 use eframe::egui;
 use ott_core::{
-    mock_partition_usage, Bus, DiskClass, DiskInventoryProvider, MockDiskInventory,
+    mock_partition_usage, Bus, DiskClass, DiskInventoryProvider, DiskPartition, MockDiskInventory,
     MockSmartBackend, PartitionUsage, PhysicalDisk, SmartBackend, SmartHealth, SmartSnapshot,
     SmartUnavailableReason,
 };
 
 use super::hero;
+use super::inspector;
 use super::partitions;
 use super::stats;
 use super::{shell_title, source_line, DiskDetailView};
@@ -384,6 +385,70 @@ fn short_name_follows_the_r2_grammar() {
     assert_eq!(partitions::short_name(&sda, &sda.partitions[0]), "sda1");
     let sdb = disk("sdb");
     assert_eq!(partitions::short_name(&sdb, &sdb.partitions[0]), "sdb1");
+}
+
+/// DF5: the inspector's unmounted name slot speaks the best name the
+/// host knows — the UDisks2 volume label, else the GPT `PARTNAME`,
+/// else the tile label — and the enriched `IdType` fills the FILESYSTEM
+/// story; the kernel's live mount point/fs outrank both when mounted.
+#[test]
+fn inspector_names_unmounted_partitions_from_the_enrichment() {
+    let part =
+        |name: &str, fs: Option<&str>, label: Option<&str>, partname: Option<&str>| DiskPartition {
+            name: name.to_owned(),
+            size_bytes: 64 * 1024 * 1024,
+            start_sector: 0,
+            partname: partname.map(str::to_owned),
+            fs_type: fs.map(str::to_owned),
+            fs_label: label.map(str::to_owned),
+        };
+    let d = PhysicalDisk {
+        name: "sdx".to_owned(),
+        vendor: None,
+        model: None,
+        serial: None,
+        bus: Bus::Unknown,
+        disk_class: DiskClass::Unknown,
+        size_bytes: 128 * 1024 * 1024,
+        rotational: None,
+        removable: false,
+        partitions: vec![
+            part(
+                "sdx1",
+                Some("msftres"),
+                None,
+                Some("Microsoft reserved partition"),
+            ),
+            part("sdx2", Some("ntfs"), Some("Games and Data"), None),
+        ],
+    };
+    // Volume label wins the name slot; the enriched fs fills the story.
+    let model = inspector::inspector_model(&d, &[], Some("sdx2")).expect("model");
+    assert_eq!(model.fs.as_deref(), Some("ntfs"));
+    assert_eq!(inspector::inspector_title(&model), "SDX2 · GAMES AND DATA");
+    assert!(inspector::inspector_meta(&model).starts_with("NTFS ·"));
+    // No label: the GPT `PARTNAME` speaks (uppercased, per the title
+    // grammar); the MSR tile name still leads.
+    let model = inspector::inspector_model(&d, &[], Some("sdx1")).expect("model");
+    assert_eq!(
+        inspector::inspector_title(&model),
+        "MSR · MICROSOFT RESERVED PARTITION"
+    );
+    // Nothing enriched: the old redundant grammar stays honest.
+    let (nvme, _, u) = fixtures("nvme0n1");
+    let model = inspector::inspector_model(&nvme, &u, Some("nvme0n1p2")).expect("model");
+    assert_eq!(inspector::inspector_title(&model), "MSR · MSR");
+    // Mounted: the mount point stays verbatim and the kernel's live
+    // mount fs outranks the enrichment.
+    let usage = vec![PartitionUsage {
+        name: "sdx2".to_owned(),
+        mount: Some("/data".to_owned()),
+        fs_type: Some("fuseblk".to_owned()),
+        usage_pct: Some(44.0),
+    }];
+    let model = inspector::inspector_model(&d, &usage, Some("sdx2")).expect("model");
+    assert_eq!(inspector::inspector_title(&model), "SDX2 · /data");
+    assert_eq!(model.fs.as_deref(), Some("fuseblk"));
 }
 
 #[test]

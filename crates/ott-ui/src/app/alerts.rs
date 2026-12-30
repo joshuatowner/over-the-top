@@ -129,7 +129,8 @@ impl OverTheTopApp {
             },
         );
         // Disk: one scoped row per partition (scope = the device label —
-        // `PartitionInfo` carries no mount field).
+        // alert identity is the device; DF1's `mount_point` field rides
+        // the row for the hover/click keys only, never the alert scope).
         for part in &self.disk_partitions {
             out.set_scoped(
                 Metric::DiskUsedPct,

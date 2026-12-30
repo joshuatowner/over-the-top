@@ -10,12 +10,11 @@
 //! [`FileUsageState::apply`]; the E12 §9 mock replays the 128.0 GB contract
 //! tree so the frame never waits on a real walk.
 //!
-//! State grammar (E14 §3): [`ScanState::Scanning`] is strictly indeterminate
-//! — live `DIRS · FILES` counters, the scanned-GB hero fallback and a
-//! sweeping marker, never a SCAN percentage (the denominator does not exist
-//! until the walk ends); the terminal states settle the strip into the
-//! determinate volume readout. Chips fire only for the abnormal states
-//! (`CANCELLED` / `PARTIAL` / `ERROR` — FUP2: `Completed` stays chip-free).
+//! State grammar (E14 §3, DF9): [`ScanState::Scanning`] tells the live
+//! scanned story — counters, the `GB SCANNED` hero and, on a mount-root
+//! scan with the statvfs denominator known, the honest `~<pct>%` bar
+//! (clamped to 99, never a completion claim); terminal states settle the
+//! strip into the determinate volume readout. Chips fire for abnormals.
 //!
 //! Red discipline: `#c40606` never fires in this feature (the r2 palette
 //! note); the treemap blocks ride the white→`#383838` luminance rank ladder
@@ -29,6 +28,7 @@ pub mod viz;
 
 mod fmt;
 mod pitch;
+mod scan_hero;
 pub use fmt::{comma, elapsed_s, gb1, rank_color};
 pub use partition::PartitionInfo;
 
@@ -490,6 +490,10 @@ pub fn render(ui: &mut egui::Ui, rect: Rect, state: &mut FileUsageState, depths:
     ledger::paint_ledger(ui, right, state);
 }
 
+#[cfg(test)]
+mod ledger_tests;
+#[cfg(test)]
+mod scan_hero_tests;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]

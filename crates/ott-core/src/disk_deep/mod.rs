@@ -38,6 +38,20 @@
 //!   ([`win32::Win32DiskInventory`], T7a/DE1 — zero UAC, identity/bus/
 //!   capacity unprivileged; the GPT/MBR partition-layout lane stays
 //!   admin-only per DE1 §3 and degrades to empty partitions).
+//! - **DF3 (macOS click resolution):** [`volume_owner`] resolves the disk
+//!   panel's volume-name rows (`Macintosh HD` — sysinfo never surfaces the
+//!   BSD name) to the inventory disk behind them; `None` off macOS.
+//! - **DF4 (virtual-disk click resolution):** [`dm_backing`] resolves a
+//!   mounted `dm-crypt`/LUKS/LVM row (`dm-*`/`mapper/*` — the DD1
+//!   allow-list drops them from the inventory) transitively through
+//!   `/sys/block/dm-N/slaves/*` to the backing physical disk + partition,
+//!   tagged from `dm/uuid` (`CRYPT-`/`LUKS2-`/`LVM2-`); `None` off Linux.
+//! - **DF5 (unmounted partition metadata):** [`uevent`] extracts the
+//!   kernel's `PARTNAME` from `/sys/block/<disk>/<part>/uevent` during
+//!   the scan, and [`udisks`] optionally enriches every partition with
+//!   UDisks2 `Block.IdType`/`Block.IdLabel` behind the ≥60 s cache —
+//!   the unprivileged fs-type/label story for *unmounted* partitions
+//!   (research §3.3), degrading per-field to `None`.
 
 mod macos;
 mod mock;
@@ -46,11 +60,30 @@ pub(crate) mod sysfs;
 // usage sampler behind the blank-partition report (the live provider's
 // trait default handed the DD4 map an empty join).
 pub(crate) mod mounts;
+// DF4: the device-mapper (dm-crypt/LUKS/LVM) virtual-disk resolver — a
+// mounted `dm-*`/`mapper/*` panel row → its backing physical disk +
+// partition (research §3.2 Option A; unprivileged transitive
+// `/sys/block` walk).
+mod dm;
+// DF5: the kernel uevent `PARTNAME` extractor — the unprivileged GPT
+// partition name behind the sysfs scan (research §3.3).
+mod uevent;
+// DF5: the optional cached UDisks2 `Block.IdType`/`Block.IdLabel`
+// enrichment — the unprivileged fs-type/label story for unmounted
+// partitions (research §3.3; `udisks` feature + Linux only live lane).
+mod udisks;
 // T7a: the Windows query-only storage-IOCTL inventory (DE1).
 mod win32;
 
+pub use macos::volume_owner;
 pub use mock::{mock_partition_usage, MockDiskInventory};
 pub use sysfs::SysfsDiskInventory;
+// DF4: the virtual-disk click resolver (ott-ui's overlay click path).
+pub use dm::{dm_backing, DmBacking, VirtualKind};
+// DF5: the cached UDisks2 partition-metadata enrichment (the provider's
+// inventory seam; Linux + `udisks` feature only).
+#[cfg(all(feature = "udisks", target_os = "linux"))]
+pub(crate) use udisks::enrich_inventory;
 
 // CG4/T7a: the platform's physical-disk inventory source. macOS runs
 // the IOKit `IOMedia` walk, Windows the query-only storage-IOCTL lane;
@@ -104,6 +137,21 @@ pub struct DiskPartition {
     /// LBA start offset in 512-B sectors (`start` attribute) — the
     /// lsblk-conventional partition-map ordering key.
     pub start_sector: u64,
+    /// DF5: GPT partition name from the unprivileged
+    /// `/sys/block/<disk>/<part>/uevent` `PARTNAME` (e.g. `Basic data
+    /// partition`); `None` when the kernel exposes none — the honest
+    /// per-field degrade (E09 §5 rule 1).
+    pub partname: Option<String>,
+    /// DF5: filesystem type from the optional cached UDisks2
+    /// `Block.IdType` enrichment (research §3.3 — the only unprivileged
+    /// fs-type source for *unmounted* partitions); `None` without the
+    /// `udisks` feature, a live bus, or an entry. Mounted partitions
+    /// keep the kernel's live mount-table fs ([`PartitionUsage::fs_type`]),
+    /// which outranks this at render time.
+    pub fs_type: Option<String>,
+    /// DF5: volume label from the optional cached UDisks2
+    /// `Block.IdLabel` enrichment; `None` when unknown/unlabeled.
+    pub fs_label: Option<String>,
 }
 
 /// One physical disk row of the deep-dive inventory (E09 §2 sketch,
@@ -175,6 +223,12 @@ pub trait DiskInventoryProvider: Send {
 // Windows symlink creation needs privileges) — unix-only test run,
 // the portable scan logic itself stays compiled everywhere (PK4).
 #[cfg(test)]
+mod dm_tests;
+// DF4: the `/sys/block`-shaped fixture tree (symlink farms are
+// unix-only — the `sysfs_tests` pattern).
+#[cfg(all(test, unix))]
+mod dm_fixture_tests;
+#[cfg(test)]
 mod macos_tests;
 #[cfg(test)]
 mod mounts_tests;
@@ -182,5 +236,13 @@ mod mounts_tests;
 mod sysfs_tests;
 #[cfg(test)]
 mod tests;
+// DF5: the pure uevent `PARTNAME` parser tests (every OS — no fixture
+// farm needed; the scan integration rides `sysfs_tests`).
+#[cfg(test)]
+mod uevent_tests;
+// DF5: the UDisks2 metadata merge contract (pure on every OS; the
+// `udisks`-gated D-Bus extraction + live smoke ride inside).
+#[cfg(test)]
+mod udisks_tests;
 #[cfg(test)]
 mod win32_tests;

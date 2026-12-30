@@ -101,6 +101,12 @@ fn seed_ata(fx: &FixtureRoot) {
             ("partition", "1\n"),
             ("start", "1050624\n"),
             ("size", "1048576\n"),
+            // DF5: the host-verified uevent shape — the scan extracts
+            // the GPT name from it.
+            (
+                "uevent",
+                "DEVNAME=sda1\nPARTNAME=Microsoft reserved partition\n",
+            ),
         ],
     );
     fx.device(
@@ -224,6 +230,13 @@ fn fixture_ata_disk_identity_and_partition_sorting() {
     assert_eq!(order, [("sda2", 2048), ("sda1", 1050624)]);
     assert_eq!(sda.partitions[0].size_bytes, 524288 * 512);
     assert_eq!(sda.partitions[1].size_bytes, 1048576 * 512);
+    // DF5: sda1's GPT name rides its uevent blob; sda2 (no uevent
+    // file) degrades to `None` — never a fabricated name.
+    assert_eq!(
+        sda.partitions[1].partname.as_deref(),
+        Some("Microsoft reserved partition")
+    );
+    assert_eq!(sda.partitions[0].partname, None);
 }
 
 /// NVMe: bus/class from the name family, model/serial trimmed off the
@@ -432,6 +445,8 @@ fn fixture_garbage_and_missing_attrs_degrade() {
     assert_eq!(disk.partitions.len(), 1);
     assert_eq!(disk.partitions[0].start_sector, 0);
     assert_eq!(disk.partitions[0].size_bytes, 0);
+    // DF5: no uevent file → the GPT name degrades to `None`.
+    assert_eq!(disk.partitions[0].partname, None);
 
     // Unreadable root (no sysfs — container/chroot) → empty, no panic.
     assert!(scan(Path::new("/nonexistent/block")).is_empty());

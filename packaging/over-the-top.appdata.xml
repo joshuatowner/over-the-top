@@ -26,6 +26,11 @@
   <url type="homepage">https://github.com/joshuatowner/over-the-top</url>
   <launchable type="desktop-id">over-the-top.desktop</launchable>
   <releases>
+    <release version="0.13.7" date="2026-12-30">
+      <description>
+        <p>2D network map zoom arc fix &amp; 3-tier dynamic dot density (2°→1°→0.5°), cached public-IP → local DB-IP City home location, Network Hub/Map declutter &amp; ledger→map hover highlight, table column overflow clipping (Network &amp; Process Detail), exact Expand/Close button parity without top-right ESC, overlay/0 B disk filter &amp; unique hover keys, macOS APFS capacity dedup + disk click Deep-Dive fix + static max clock display, Linux dm-crypt/LUKS click-through &amp; unmounted PARTNAME metadata, READ/WRITE MiB/s labels, File Usage % of total bar + combined Size/% column + live scan progress, Settings network interface dropdown popup, and SysInfo OPT 1 Fastfetch top-banner badge.</p>
+      </description>
+    </release>
     <release version="0.13.6" date="2026-12-29">
       <description>
         <p>Disk Deep-Dive Option A1+S2 redesign (health KPIs + SMART sub-view link, 60 s I/O sparkline, interactive 66 px min-floor space map with seamless tab-merged partition inspector &amp; scrollable Drive Hardware), File Usage sunburst explicit-mesh sliver fix + polish (no legend/in-arc labels, single unified top usage strip, no COMPLETED pill, no breadcrumb bridge line, compact 30 px rows, clickable NAME/SIZE sorting, spelled-out files/dirs), unframed modal Expand icon matching Close, Battery overall wattage readout without FULL badge, and borderless SysInfo hero card.</p>

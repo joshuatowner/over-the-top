@@ -26,6 +26,11 @@
   <url type="homepage">https://github.com/joshuatowner/over-the-top</url>
   <launchable type="desktop-id">over-the-top.desktop</launchable>
   <releases>
+    <release version="0.13.8" date="2026-12-31">
+      <description>
+        <p>HomeLocator GeoIP-ready restart (resolving real city instead of NYC default), end-to-end Endpoint Ledger hover→map/globe highlight, smooth ≥16-segment 3D globe short hops, final Network Hub declutter (removed CHURN/GEO/OWNERSHIP footnotes, PARTIAL-OWNERSHIP/GEO LOADED tags, and footer bar), Disk Deep-Dive selected-tab border alignment, stripped mapper/ prefix + live FILE USAGE on mounted encrypted drives, vertically centered ∼ tildes, File Usage Sunburst OTHER aggregate wedge for sub-4px slices, per-directory top direct large files + other-files tail across Ledger/Sunburst/Treemap, and high-res 512×512 OS icon masks.</p>
+      </description>
+    </release>
     <release version="0.13.7" date="2026-12-30">
       <description>
         <p>2D network map zoom arc fix &amp; 3-tier dynamic dot density (2°→1°→0.5°), cached public-IP → local DB-IP City home location, Network Hub/Map declutter &amp; ledger→map hover highlight, table column overflow clipping (Network &amp; Process Detail), exact Expand/Close button parity without top-right ESC, overlay/0 B disk filter &amp; unique hover keys, macOS APFS capacity dedup + disk click Deep-Dive fix + static max clock display, Linux dm-crypt/LUKS click-through &amp; unmounted PARTNAME metadata, READ/WRITE MiB/s labels, File Usage % of total bar + combined Size/% column + live scan progress, Settings network interface dropdown popup, and SysInfo OPT 1 Fastfetch top-banner badge.</p>

@@ -13,9 +13,10 @@ use crate::{
         file_usage::{
             chrome,
             ledger::{self, ROW_PAD_X},
-            FileUsageState,
+            FileUsageState, SortCol,
         },
         processes,
+        testutil::{click_at, cursor_icon_at},
     },
 };
 
@@ -35,6 +36,9 @@ fn node(size_bytes: u64, boundary: bool) -> FileNode {
         } else {
             NodeFlags::empty()
         },
+        direct_files: Vec::new(),
+        other_files_bytes: 0,
+        other_files_count: 0,
     }
 }
 
@@ -149,6 +153,8 @@ struct LedgerProbe {
     fills: Vec<egui::Rect>,
     /// The GUIDE_SECONDARY bar tracks.
     tracks: Vec<egui::Rect>,
+    /// The INK_DIM loose-file dot markers (FI3a).
+    dots: Vec<egui::epaint::CircleShape>,
     /// The unified run's right edge (the panel content edge).
     run_right: f32,
     /// The bold size's right anchor (the reserved percent slot).
@@ -184,11 +190,18 @@ impl LedgerProbe {
     }
 }
 
-/// Run the headless ledger paint (the DF7 `run_ui` discipline) and
-/// harvest the shapes + anchors.
+/// The headless ledger paint over the §9 mock root (the DF7 `run_ui`
+/// discipline).
 fn paint_mock_ledger() -> LedgerProbe {
+    paint_ledger_state(&mut FileUsageState::mock_completed())
+}
+
+/// Run the headless ledger paint over `state` (the DF7 `run_ui` discipline)
+/// and harvest the shapes + the painter's own frame-derived anchors,
+/// re-derived for the assertions (FI3a: over the merged rows, so a drilled
+/// file-ledger view anchors identically).
+fn paint_ledger_state(state: &mut FileUsageState) -> LedgerProbe {
     let rect = Rect::from_min_size(Pos2::ZERO, egui::vec2(420.0, 320.0));
-    let mut state = FileUsageState::mock_completed();
     let ctx = egui::Context::default();
     ctx.set_fonts(theme::font_definitions());
     let mut output = ctx.run_ui(
@@ -202,26 +215,22 @@ fn paint_mock_ledger() -> LedgerProbe {
                 egui::Id::unique("ledger_probe"),
                 egui::UiBuilder::new().max_rect(rect),
             );
-            ledger::paint_ledger(&mut child, rect, &mut state);
+            ledger::paint_ledger(&mut child, rect, state);
         },
     );
     // Headless: no backend applies the font-atlas delta — drop it
     // intentionally (the debug-asserted contract) before `output` drops.
     output.textures_delta.clear();
 
+    let rows = ledger::ledger_rows(state);
     let run_right = rect.max.x - ROW_PAD_X;
     let pct_w = processes::measure(&ctx, theme::exo(theme::MICRO_SIZE), "100.0%");
     let size_right = run_right - pct_w - ledger::RUN_GAP;
-    let size_w = state
-        .sorted_children()
+    let size_w = rows
         .iter()
-        .filter_map(|&i| state.node(i))
-        .map(|n| {
-            processes::measure(
-                &ctx,
-                theme::exo_bold(theme::LABEL_SIZE),
-                &ledger::row_size_text(n, false),
-            )
+        .map(|r| {
+            let font = theme::exo_bold(theme::LABEL_SIZE);
+            processes::measure(&ctx, font, &ledger::row_size_text(&r.node, false))
         })
         .fold(0.0, f32::max);
     // The row rects anchor at the scroll viewport origin (a 1px inset
@@ -229,14 +238,24 @@ fn paint_mock_ledger() -> LedgerProbe {
     let bar_x = (rect.min.x + 1.0 + ledger::NAME_LANE)
         .min(size_right - size_w - ledger::BAR_W - ledger::RUN_CLEAR);
     let rows_top = rect.min.y + chrome::CAP_H + 1.0;
-    let pitch = ledger::ledger_pitch(rect.max.y - ledger::VIEW_BOT_INSET - rows_top, 8);
+    let pitch = ledger::ledger_pitch(rect.max.y - ledger::VIEW_BOT_INSET - rows_top, rows.len());
     let inked = inked_texts(&output.shapes);
     let fills = rects_with(&output.shapes, theme::INK_SUB);
     let tracks = rects_with(&output.shapes, theme::GUIDE_SECONDARY);
+    // The FI3a loose-file dot markers (the only INK_DIM circles painted).
+    let dots: Vec<egui::epaint::CircleShape> = output
+        .shapes
+        .iter()
+        .filter_map(|cs| match &cs.shape {
+            egui::Shape::Circle(c) if c.fill == theme::INK_DIM => Some(*c),
+            _ => None,
+        })
+        .collect();
     LedgerProbe {
         inked,
         fills,
         tracks,
+        dots,
         run_right,
         size_right,
         bar_x,
@@ -351,4 +370,130 @@ fn ledger_paint_leaves_the_boundary_stub_a_single_dash() {
         "the stub inks its name + a single dash"
     );
     assert_eq!(texts.len(), 2, "no percent beside the dash");
+}
+
+/// FI3a: the merged row list — the bounded ledger sorts into the children
+/// list, the `<N> other files` tail appends last (even mid-pack by size),
+/// the Name column sorts A→Z, an empty ledger renders the plain children.
+#[test]
+fn ledger_rows_merge_the_direct_file_ledger() {
+    let names = |s: &FileUsageState| -> Vec<String> {
+        let rows = ledger::ledger_rows(s);
+        rows.iter().map(|r| r.node.name.clone()).collect()
+    };
+    // The root's ledger is empty — the plain children list, all drillable.
+    let root = FileUsageState::mock_completed();
+    let rows = ledger::ledger_rows(&root);
+    assert_eq!(rows.len(), 8, "the root's 8 child dirs, no file rows");
+    assert!(
+        rows.iter().all(|r| r.idx.is_some()),
+        "root rows all drillable"
+    );
+    // Downloads: 5 ledger files size-descending + the tail, none drillable.
+    let mut dl = FileUsageState::mock_completed();
+    dl.drill_into(9);
+    assert_eq!(
+        names(&dl),
+        vec![
+            "ubuntu.iso",
+            "fedora-workstation-live.iso",
+            "archlinux-live.iso",
+            "davinci-resolve.deb",
+            "godot-4.3-stable.zip",
+            "1,199 other files",
+        ]
+    );
+    let dl_rows = ledger::ledger_rows(&dl);
+    assert!(
+        dl_rows.iter().all(|r| r.idx.is_none()),
+        "file rows never drill"
+    );
+    assert_eq!(dl_rows[5].node.size_bytes, 100_000_000, "the 0.1 GB tail");
+    // Videos: the 3.3 GB tail appends last even mid-pack by size.
+    let mut vid = FileUsageState::mock_completed();
+    vid.drill_into(5);
+    let vrows = ledger::ledger_rows(&vid);
+    assert_eq!(vrows.len(), 9, "8 ledger files + the tail");
+    assert_eq!(vrows[8].node.name, "134 other files");
+    assert_eq!(vrows[8].node.size_bytes, 3_300_000_000);
+    // The Name column sorts the files A→Z with the tail still last.
+    dl.toggle_sort(SortCol::Name);
+    assert_eq!(
+        names(&dl),
+        vec![
+            "archlinux-live.iso",
+            "davinci-resolve.deb",
+            "fedora-workstation-live.iso",
+            "godot-4.3-stable.zip",
+            "ubuntu.iso",
+            "1,199 other files",
+        ]
+    );
+}
+
+/// FI3a: the headless paint over Downloads — file rows + tail render the
+/// three-column grid (bar = share of the directory) with one dim dot per
+/// non-drillable row; the root's empty ledger paints no dots.
+#[test]
+fn ledger_paint_renders_direct_files_and_the_tail() {
+    let mut dl = FileUsageState::mock_completed();
+    dl.drill_into(9);
+    let probe = paint_ledger_state(&mut dl);
+    let texts =
+        |r: usize| -> Vec<&str> { probe.row_texts(r).iter().map(|t| t.text.as_str()).collect() };
+    assert_eq!(
+        texts(0),
+        ["ubuntu.iso", "4.7 GB", "49.0%"],
+        "the file row's run"
+    );
+    assert_eq!(
+        texts(5),
+        ["1,199 other files", "0.1 GB", "1.0%"],
+        "the tail's run"
+    );
+    assert_eq!(probe.dots.len(), 6, "one dim dot per file/tail row");
+    let fill_w = probe.fill_of(0).width();
+    let want = ledger::BAR_W * 47.0 / 96.0;
+    assert!((fill_w - want).abs() < 0.5, "file bar reads its share");
+    // The root's empty ledger paints no dots — the children list is unchanged.
+    let root = paint_mock_ledger();
+    assert!(root.dots.is_empty(), "no dots without a loose-file ledger");
+}
+
+/// The ledger paint closure over `state` for the click/cursor harnesses.
+fn ledger_paint<'s>(state: &'s mut FileUsageState, rect: Rect) -> impl FnMut(&mut egui::Ui) + 's {
+    move |ui: &mut egui::Ui| {
+        let mut child = egui::Ui::new(
+            ui.ctx().clone(),
+            egui::Id::unique("ledger_file_probe"),
+            egui::UiBuilder::new().max_rect(rect),
+        );
+        ledger::paint_ledger(&mut child, rect, state);
+    }
+}
+
+/// FI3a: a file row's click is a no-op (the drill stack stays put) and the
+/// pointer keeps the default cursor — the root's dir row at the same point
+/// still claims the pointing hand (the contrast proves the ledger painted).
+#[test]
+fn ledger_file_rows_never_drill() {
+    let rect = Rect::from_min_size(Pos2::ZERO, egui::vec2(420.0, 320.0));
+    let pitch = ledger::ledger_pitch(rect.max.y - ledger::VIEW_BOT_INSET - chrome::CAP_H - 1.0, 6);
+    let pos = egui::pos2(100.0, chrome::CAP_H + 1.0 + pitch / 2.0);
+    let mut state = FileUsageState::mock_completed();
+    state.drill_into(9); // Downloads: every row is a file/tail row
+    click_at(rect, pos, ledger_paint(&mut state, rect));
+    assert_eq!(state.drill(), &[9][..], "clicking a file row never drills");
+    assert_eq!(
+        cursor_icon_at(rect, pos, ledger_paint(&mut state, rect)),
+        egui::CursorIcon::Default,
+        "file rows claim no pointing hand"
+    );
+    // The contrast: the root's dir row at the same point claims the hand.
+    let mut root = FileUsageState::mock_completed();
+    assert_eq!(
+        cursor_icon_at(rect, pos, ledger_paint(&mut root, rect)),
+        egui::CursorIcon::PointingHand,
+        "dir rows still claim the hand"
+    );
 }

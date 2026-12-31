@@ -12,7 +12,7 @@ use std::sync::mpsc::SyncSender;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-use super::{Progress, ScanEvent, ScanOptions, ScanSummary, TopFile};
+use super::{DirectFile, Progress, ScanEvent, ScanOptions, ScanSummary, TopFile, DIRECT_FILES_K};
 
 /// Progress throttle: ≤8 ticks/s (E12 §5.3) → ≥125 ms apart.
 pub(super) const PROGRESS_MIN_GAP: Duration = Duration::from_millis(125);
@@ -49,6 +49,9 @@ pub(super) struct DirJob {
     pub capped_children: u32,
     /// A hardlink duplicate was zeroed here (→ `NodeFlags::LINKED`).
     pub linked: bool,
+    /// Bounded top-`DIRECT_FILES_K` loose files (FI2), size-descending
+    /// with a name tie-break; the read pass merges its accumulator in.
+    pub direct_files: Vec<DirectFile>,
 }
 
 impl DirJob {
@@ -67,6 +70,7 @@ impl DirJob {
             own_skipped: 0,
             capped_children: 0,
             linked: false,
+            direct_files: Vec::new(),
         }
     }
 }
@@ -91,6 +95,41 @@ pub(super) struct ReadAcc {
     pub linked: bool,
     /// MOUNT_BOUNDARY stubs emitted (→ parent `dir_count` at merge).
     pub boundaries: u64,
+    /// Loose files of this read pass (FI2), bounded top-`DIRECT_FILES_K`
+    /// and size-descending; merged into the job at the end of the pass.
+    pub direct_files: Vec<DirectFile>,
+}
+
+/// Push one loose file into a bounded ledger, keeping it size-descending
+/// with a name tie-break and at most `DIRECT_FILES_K` entries (FI2 —
+/// bounded memory per arena node; the sort only runs past the cap, and
+/// `K = 8` keeps it nanoseconds per file).
+pub(super) fn push_direct_file(list: &mut Vec<DirectFile>, name: String, size: u64) {
+    list.push(DirectFile {
+        name,
+        size_bytes: size,
+    });
+    if list.len() > DIRECT_FILES_K {
+        list.sort_by(|a, b| {
+            b.size_bytes
+                .cmp(&a.size_bytes)
+                .then_with(|| a.name.cmp(&b.name))
+        });
+        list.truncate(DIRECT_FILES_K);
+    }
+}
+
+/// Fold a read pass's accumulator into a job's ledger (FI2). Each job is
+/// read exactly once, so this is a move in practice; the merge keeps the
+/// helper honest for any future re-read path.
+pub(super) fn merge_direct_files(
+    mut kept: Vec<DirectFile>,
+    more: Vec<DirectFile>,
+) -> Vec<DirectFile> {
+    for file in more {
+        push_direct_file(&mut kept, file.name, file.size_bytes);
+    }
+    kept
 }
 
 /// Bounded min-heap of the K largest files (E12 §5.7): O(log K) per

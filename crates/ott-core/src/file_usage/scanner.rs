@@ -25,7 +25,10 @@
 //! Entries are name-sorted per directory so child arena indices — and
 //! hardlink "first path" ownership under dedup — are deterministic even
 //! though completion order is not (FU1 §3: aggregation is commutative,
-//! arrival order is unobservable).
+//! arrival order is unobservable). The read pass also folds each dir's
+//! bounded top-`DIRECT_FILES_K` loose-file ledger (FI2) into the job
+//! under the same merge lock — size-descending with a name tie-break, so
+//! the ledger is deterministic too.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -34,7 +37,9 @@ use std::sync::mpsc::SyncSender;
 use std::time::Instant;
 
 use super::probe::{boundary_hit, collect_sorted, unix_dev, unix_dev_of};
-use super::state::{DirJob, ReadAcc, ReadCtx, ScanShared, TopHeap};
+use super::state::{
+    merge_direct_files, push_direct_file, DirJob, ReadAcc, ReadCtx, ScanShared, TopHeap,
+};
 use super::{DirFinished, FileNode, NodeFlags, ScanEvent, ScanOptions, ScanWalker, ARENA_ROOT};
 
 /// The default zero-dep pool walker ([`ScanWalker`]).
@@ -172,6 +177,10 @@ impl ScanShared<'_> {
             job.capped_children = job.capped_children.saturating_add(acc.capped_children);
             job.linked |= acc.linked;
             job.children_dirs = job.children_dirs.saturating_add(acc.boundaries);
+            // FI2: fold the pass's bounded loose-file ledger in (the job
+            // is read exactly once, so this is effectively a move).
+            job.direct_files =
+                merge_direct_files(std::mem::take(&mut job.direct_files), acc.direct_files);
             job.pending == 0
         };
         if finalize_now {
@@ -254,6 +263,10 @@ impl ScanShared<'_> {
                 .lock()
                 .expect("top")
                 .push(size, path, self.opts.top_k);
+            // FI2: the per-directory bounded loose-file ledger (same
+            // zero-size exclusion as the global heap; zero-byte files
+            // still count in `own_files` → the `other files` tail).
+            push_direct_file(&mut acc.direct_files, name.to_owned(), size);
         }
         acc.self_bytes = acc.self_bytes.saturating_add(size);
         acc.own_files += 1;
@@ -282,6 +295,9 @@ impl ScanShared<'_> {
             dir_count: 1,
             skipped: 0,
             flags: NodeFlags::MOUNT_BOUNDARY,
+            direct_files: Vec::new(),
+            other_files_bytes: 0,
+            other_files_count: 0,
         };
         let _ = self
             .tx
@@ -305,6 +321,11 @@ impl ScanShared<'_> {
             if job.capped_children > 0 {
                 flags.insert(NodeFlags::PARTIAL);
             }
+            // FI2 tail derivation: the ledger tiles `self_bytes` with the
+            // other-files remainder; the tail count is the own file count
+            // beyond the ledger cap (zero-size files included there).
+            let ledger_bytes: u64 = job.direct_files.iter().map(|f| f.size_bytes).sum();
+            let other_files_count = job.own_files.saturating_sub(job.direct_files.len() as u64);
             let node = FileNode {
                 parent: job.parent_idx,
                 name: job
@@ -318,6 +339,9 @@ impl ScanShared<'_> {
                 dir_count: 1 + job.children_dirs,
                 skipped: job.own_skipped.saturating_add(job.children_skipped),
                 flags,
+                direct_files: job.direct_files,
+                other_files_bytes: job.self_bytes.saturating_sub(ledger_bytes),
+                other_files_count,
             };
             self.dirs_done.fetch_add(1, Ordering::Relaxed);
             self.tick_progress();

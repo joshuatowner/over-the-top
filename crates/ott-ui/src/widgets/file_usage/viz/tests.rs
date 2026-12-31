@@ -3,8 +3,9 @@
 //! tessellation), the FU3 depth wiring, the FUP1→Q8 sliver rollup + mesh
 //! containment, the treemap flatten/re-rank + area conservation, the
 //! tooltip grammar and the painted interaction parity (click-to-drill +
-//! cursor) through the two-pass click harness. The Q8 `"OTHER"` rollup has
-//! its own sibling file ([`super::sunburst_other_tests`]).
+//! cursor) through the two-pass click harness. The Q8 `"OTHER"` rollup and
+//! the FI3c treemap direct-files merge have their own sibling files
+//! ([`super::sunburst_other_tests`], [`super::treemap_tests`]).
 
 use eframe::egui::{self, Color32, Pos2, Rect, Vec2};
 
@@ -185,9 +186,12 @@ fn treemap_cell_click_drills_in_parity() {
     assert_eq!(cursor, egui::CursorIcon::PointingHand);
 }
 
-/// FU4: depth 2 nests the subdivision branch — the §9 mock's only
-/// kid-with-kids (Projects) carries its kids inside a body below the
-/// header strip, contained and index-aligned; depth 1 stays flat.
+/// FU4 + FI3c: depth 2 nests every container that clears the micro-sliver
+/// guard — Projects with its 3 dir kids, and the loose-story dirs (Videos
+/// 8 files + tail, .cache/misc/Pictures tails, Downloads 5 files + tail)
+/// with their merged loose tiles; every kid stays contained under the
+/// header strip. Music's 77×34 tile fails the 34px body guard — it stays
+/// flat. Depth 1 stays flat.
 #[test]
 fn treemap_depth_two_nests_the_subdivision_branch() {
     let state = FileUsageState::mock_completed();
@@ -212,18 +216,21 @@ fn treemap_depth_two_nests_the_subdivision_branch() {
         .zip(&groups)
         .filter(|(t, _)| !t.kids.is_empty())
         .collect();
-    assert_eq!(nested.len(), 1, "only Projects owns sized kids");
-    assert_eq!(nested[0].1.children.len(), 3);
+    // FI3c: Projects + the five guard-clearing loose-story containers
+    // (size-descending; Music stays flat).
+    assert_eq!(nested.len(), 6, "Projects + the loose-story containers");
+    assert_eq!(nested[0].1.children.len(), 3, "Projects: dir kids only");
     assert_eq!(nested[0].1.value, flat[0].bytes as f64);
-    for k in &nested[0].0.kids {
-        assert!(
-            nested[0].0.rect.contains(k.rect),
-            "kid escapes its container"
-        );
-        assert!(
-            k.rect.y >= nested[0].0.rect.y + viz::treemap::HEADER_H as f64 - 1e-9,
-            "kid sits above the header strip"
-        );
+    assert_eq!(nested[1].1.children.len(), 9, "Videos: 8 files + tail");
+    assert_eq!(nested[4].1.children.len(), 6, "Downloads: 5 files + tail");
+    for (tile, _) in &nested {
+        for k in &tile.kids {
+            assert!(tile.rect.contains(k.rect), "kid escapes its container");
+            assert!(
+                k.rect.y >= tile.rect.y + viz::treemap::HEADER_H as f64 - 1e-9,
+                "kid sits above the header strip"
+            );
+        }
     }
     let flat_tiles = ott_core::nested_treemap(
         &groups,
@@ -270,41 +277,52 @@ fn empty_state_paints_the_no_data_note() {
 }
 
 /// FU3: the depth wiring — `allocate` emits rings hub-outward capped by
-/// the sized tree depth (the §9 mock bottoms out at ring 1); every band
-/// rides its sqrt-depth boundary and deeper arcs stay inside their
-/// parent's ring-0 arc.
+/// the tree depth (the §9 mock bottoms out at ring 2: the Projects
+/// kids' count-0 tails); every band rides its sqrt-depth boundary and
+/// deeper arcs stay inside their parent ring's arc. FI3b: ring 1 also
+/// carries the leaf dirs' loose-file ledger + tail wedges (never
+/// unrolled — files are leaves).
 #[test]
 fn sunburst_depth_wiring_tiles_the_tree() {
     let state = FileUsageState::mock_completed();
-    // Depth 5 on the mock tree: the rings stop where the sized tree ends.
+    // Depth 5 on the mock tree: the rings stop where the loose tree ends.
     let g5 = viz::sunburst::geom(body(), 5);
     assert_eq!(g5.radii.len(), 6, "five rings carry six boundaries");
     let paints = viz::sunburst::allocate(&state, &g5, 5);
     let ring0: Vec<_> = paints.iter().filter(|p| p.ring == 0).collect();
     let ring1: Vec<_> = paints.iter().filter(|p| p.ring == 1).collect();
     assert_eq!(ring0.len(), 7, "the mock's sized children tile ring 0");
-    assert_eq!(ring1.len(), 3, "Projects' sized kids tile ring 1");
+    // Ring 1 = Projects' 3 dir kids + the leaf dirs' loose stories:
+    // Videos 8 files + tail, .cache/misc/Pictures/Music tails, Downloads
+    // 4 kept files + ONE rollup (the sub-1.5° godot + tail fold).
+    assert_eq!(ring1.len(), 21, "dir kids + loose-file/tail wedges");
+    // Ring 2 = the Projects kids' count-0 tails (their whole self_bytes
+    // ride the tail — the FI2 scripted-counts rule).
+    let ring2: Vec<_> = paints.iter().filter(|p| p.ring == 2).collect();
+    assert_eq!(ring2.len(), 3, "models/datasets/over-the-top tails");
     assert!(
-        paints.iter().all(|p| p.ring <= 1),
-        "the sized tree ends at ring 1"
+        paints.iter().all(|p| p.ring <= 2),
+        "the sized tree + loose files end at ring 2"
     );
     // The bands ride the sqrt-depth boundaries.
     for p in &paints {
         assert_eq!(p.inner, g5.radii[p.ring] as f64);
         assert_eq!(p.outer, g5.radii[p.ring + 1] as f64);
     }
-    // Every ring-1 arc sits inside its ring-0 parent's arc (Projects
-    // leads); the θ telescope sums to within float rounding, so the
-    // containment check rides a tiny epsilon.
-    let projects = ring0[0];
-    for p in &ring1 {
+    // Every arc sits inside its PARENT ring's arc; the θ telescope sums
+    // to within float rounding, so a tiny epsilon.
+    for p in &paints {
+        if p.ring == 0 {
+            continue;
+        }
         assert!(
-            p.start >= projects.start - 1e-9 && p.end <= projects.end + 1e-9,
-            "ring-1 arc [{}, {}) escaped the parent arc [{}, {})",
+            paints.iter().any(|q| {
+                q.ring + 1 == p.ring && p.start >= q.start - 1e-9 && p.end <= q.end + 1e-9
+            }),
+            "ring-{} arc [{}, {}) escaped its parent arc",
+            p.ring,
             p.start,
-            p.end,
-            projects.start,
-            projects.end
+            p.end
         );
     }
     // Depth 1 collapses to the bare ring 0.
@@ -332,6 +350,9 @@ fn allocate_folds_subpixel_slivers_into_the_other_rollup() {
         dir_count: 1,
         skipped: 0,
         flags: ott_core::NodeFlags::empty(),
+        direct_files: Vec::new(),
+        other_files_bytes: 0,
+        other_files_count: 0,
     };
     let nodes = vec![
         node(u32::MAX, "root", 0.0),   // 0: the drill root
@@ -390,6 +411,7 @@ fn ring_mesh_skips_slivers_and_stays_inside_the_disc() {
         start: 0.5,
         end: 0.5 + 0.0001,
         aggregate: None,
+        loose: None,
     };
     let mut with_sliver = paints.clone();
     with_sliver.push(sliver);

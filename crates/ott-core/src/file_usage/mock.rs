@@ -22,6 +22,13 @@
 //! tests pin that. The `/mnt/nas` node name is the verbatim absolute
 //! path §9/r2 display (a documented contract exception to the
 //! component-only naming rule; real scans always yield components).
+//!
+//! **FI2 ledgers:** `Downloads` and `Videos` carry realistic bounded
+//! top-`DIRECT_FILES_K` loose-file ledgers (their `ubuntu.iso` entries
+//! match the top-files ledger pair); every other row's ledger is empty
+//! and its loose bytes ride the `other_files_*` tail. Rows §9 gives no
+//! file count for (models/datasets/…) keep `other_files_count == 0` —
+//! the same scripted-counts-not-derived rule as the row counts above.
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -29,7 +36,8 @@ use std::sync::mpsc::SyncSender;
 use std::time::Duration;
 
 use super::{
-    DirFinished, FileNode, NodeFlags, ScanEvent, ScanOptions, ScanSummary, ScanWalker, TopFile,
+    DirFinished, DirectFile, FileNode, NodeFlags, ScanEvent, ScanOptions, ScanSummary, ScanWalker,
+    TopFile,
 };
 
 /// Decimal GB (1e9 bytes) — the §9 contract's unit arithmetic.
@@ -38,6 +46,15 @@ pub const MOCK_GB: u64 = 1_000_000_000;
 /// Decimal GB in tenths (0.1 GB steps keep the §9 literals exact).
 const fn dgb(tenths: u64) -> u64 {
     tenths * 100_000_000
+}
+
+/// One scripted FI2 ledger entry: component name + decimal-GB tenths
+/// (the row sizes' unit arithmetic).
+fn df(name: &str, tenths: u64) -> DirectFile {
+    DirectFile {
+        name: name.to_owned(),
+        size_bytes: dgb(tenths),
+    }
 }
 
 /// The full deterministic contract replay: arena (pre-order, root at
@@ -65,6 +82,10 @@ struct Row {
     dir_count: u64,
     skipped: u32,
     flags: NodeFlags,
+    /// FI2 bounded loose-file ledger, size-descending with a name
+    /// tie-break; empty = no scripted ledger (loose bytes ride the
+    /// `other_files_*` tail, derived at build time).
+    direct_files: Vec<DirectFile>,
 }
 
 /// The §9 tree as a flat row table (pre-order). Split across three
@@ -89,6 +110,7 @@ fn rows_root_and_projects() -> Vec<Row> {
             dir_count: 61_433,     // §9 header contract (self-inclusive)
             skipped: 1,            // cascaded from `.cache/secret`
             flags: NodeFlags::empty(),
+            direct_files: Vec::new(),
         },
         Row {
             name: "Projects",
@@ -99,6 +121,7 @@ fn rows_root_and_projects() -> Vec<Row> {
             dir_count: 311,
             skipped: 0,
             flags: NodeFlags::empty(),
+            direct_files: Vec::new(),
         },
         Row {
             name: "models",
@@ -109,6 +132,7 @@ fn rows_root_and_projects() -> Vec<Row> {
             dir_count: 1,  // children — sizes only (r2 ring-2 grammar)
             skipped: 0,
             flags: NodeFlags::empty(),
+            direct_files: Vec::new(),
         },
         Row {
             name: "datasets",
@@ -119,6 +143,7 @@ fn rows_root_and_projects() -> Vec<Row> {
             dir_count: 1,
             skipped: 0,
             flags: NodeFlags::empty(),
+            direct_files: Vec::new(),
         },
         Row {
             name: "over-the-top",
@@ -129,6 +154,7 @@ fn rows_root_and_projects() -> Vec<Row> {
             dir_count: 1,
             skipped: 0,
             flags: NodeFlags::empty(),
+            direct_files: Vec::new(),
         },
     ]
 }
@@ -146,6 +172,19 @@ fn rows_mid() -> Vec<Row> {
             dir_count: 1,
             skipped: 0,
             flags: NodeFlags::empty(),
+            // FI2: 8 loose files = the full ledger cap; Σ 27.7 GB, so the
+            // 3.3 GB / 134-file remainder rides the tail. The `ubuntu.iso`
+            // entry matches the top-files ledger pair (dedup off).
+            direct_files: vec![
+                df("keynote-4k.mov", 62),
+                df("footage-broll.mkv", 58),
+                df("interview-master.mov", 49),
+                df("ubuntu.iso", 47),
+                df("outtakes.mp4", 23),
+                df("screenrec-2026-11.mp4", 18),
+                df("timelapse-harbor.mkv", 11),
+                df("wedding-cut.mp4", 9),
+            ],
         },
         Row {
             name: ".cache",
@@ -156,6 +195,7 @@ fn rows_mid() -> Vec<Row> {
             dir_count: 2, // self + secret
             skipped: 1,   // the r2 `1 SKIPPED` chip
             flags: NodeFlags::empty(),
+            direct_files: Vec::new(),
         },
         Row {
             name: "secret",
@@ -166,6 +206,7 @@ fn rows_mid() -> Vec<Row> {
             dir_count: 1,
             skipped: 1, // the seed error
             flags: NodeFlags::empty(),
+            direct_files: Vec::new(),
         },
     ]
 }
@@ -183,6 +224,7 @@ fn rows_tail() -> Vec<Row> {
             dir_count: 1,
             skipped: 0,
             flags: NodeFlags::empty(),
+            direct_files: Vec::new(),
         },
         Row {
             name: "Downloads",
@@ -193,6 +235,16 @@ fn rows_tail() -> Vec<Row> {
             dir_count: 1,
             skipped: 0,
             flags: NodeFlags::empty(),
+            // FI2: 5 loose files (under the cap); Σ 9.5 GB, so the 0.1 GB
+            // / 1,199-file remainder rides the tail. The `ubuntu.iso`
+            // entry matches the top-files ledger pair (dedup off).
+            direct_files: vec![
+                df("ubuntu.iso", 47),
+                df("fedora-workstation-live.iso", 22),
+                df("archlinux-live.iso", 13),
+                df("davinci-resolve.deb", 9),
+                df("godot-4.3-stable.zip", 4),
+            ],
         },
         Row {
             name: "Pictures",
@@ -203,6 +255,7 @@ fn rows_tail() -> Vec<Row> {
             dir_count: 1,
             skipped: 0,
             flags: NodeFlags::empty(),
+            direct_files: Vec::new(),
         },
         Row {
             name: "Music",
@@ -213,6 +266,7 @@ fn rows_tail() -> Vec<Row> {
             dir_count: 1,
             skipped: 0,
             flags: NodeFlags::empty(),
+            direct_files: Vec::new(),
         },
         Row {
             name: "/mnt/nas",
@@ -223,6 +277,7 @@ fn rows_tail() -> Vec<Row> {
             dir_count: 1,
             skipped: 0,
             flags: NodeFlags::MOUNT_BOUNDARY,
+            direct_files: Vec::new(),
         },
     ]
 }
@@ -232,15 +287,30 @@ pub fn mock_file_usage_tree() -> MockFileUsageTree {
     let rows = rows();
     let nodes: Vec<FileNode> = rows
         .iter()
-        .map(|row| FileNode {
-            parent: row.parent.map_or(u32::MAX, |p| p as u32),
-            name: row.name.to_owned(),
-            size_bytes: row.size_bytes,
-            self_bytes: row.self_bytes,
-            file_count: row.file_count,
-            dir_count: row.dir_count,
-            skipped: row.skipped,
-            flags: row.flags,
+        .map(|row| {
+            // FI2 tail derivation: the ledger tiles `self_bytes`, the
+            // remainder is the other-files tail. Rows with no loose bytes
+            // (or no §9 file count) keep the tail count at 0 — the
+            // scripted-counts rule from the module doc.
+            let ledger_bytes: u64 = row.direct_files.iter().map(|f| f.size_bytes).sum();
+            let other_files_count = if row.self_bytes == 0 {
+                0
+            } else {
+                row.file_count.saturating_sub(row.direct_files.len() as u64)
+            };
+            FileNode {
+                parent: row.parent.map_or(u32::MAX, |p| p as u32),
+                name: row.name.to_owned(),
+                size_bytes: row.size_bytes,
+                self_bytes: row.self_bytes,
+                file_count: row.file_count,
+                dir_count: row.dir_count,
+                skipped: row.skipped,
+                flags: row.flags,
+                direct_files: row.direct_files.clone(),
+                other_files_bytes: row.self_bytes.saturating_sub(ledger_bytes),
+                other_files_count,
+            }
         })
         .collect();
     let top_files = vec![

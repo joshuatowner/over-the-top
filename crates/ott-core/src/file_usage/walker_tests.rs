@@ -50,6 +50,12 @@ impl ScanWalker for GateWalker {
                 dir_count: 1,
                 skipped: 0,
                 flags: NodeFlags::empty(),
+                direct_files: vec![super::DirectFile {
+                    name: "gate.txt".to_owned(),
+                    size_bytes: 42,
+                }],
+                other_files_bytes: 0,
+                other_files_count: 0,
             },
         }));
         while !cancel.load(Ordering::SeqCst) {

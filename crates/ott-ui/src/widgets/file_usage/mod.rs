@@ -33,7 +33,7 @@ pub use fmt::{comma, elapsed_s, gb1, rank_color};
 pub use partition::PartitionInfo;
 
 use eframe::egui::{self, Rect};
-use ott_core::{FileNode, NodeFlags, Progress, ScanEvent, ScanSummary, TopFile};
+use ott_core::{FileNode, Progress, ScanEvent, ScanSummary, TopFile};
 
 /// The two visualization modes of the `[SUNBURST │ TREEMAP]` toggle (cell
 /// order = declaration order, R05 grammar).
@@ -445,13 +445,7 @@ pub(crate) fn label_node(ctx: &egui::Context, text: &str) {
 fn empty_node() -> FileNode {
     FileNode {
         parent: u32::MAX,
-        name: String::new(),
-        size_bytes: 0,
-        self_bytes: 0,
-        file_count: 0,
-        dir_count: 0,
-        skipped: 0,
-        flags: NodeFlags::empty(),
+        ..Default::default()
     }
 }
 

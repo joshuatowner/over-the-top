@@ -1,12 +1,13 @@
 //! Authentic monochrome OS emblems (OI1 pack): nine pre-rasterized
-//! 128×128 white-alpha PNG marks — the real simple-icons / devicons vector
+//! 512×512 white-alpha PNG marks — the real simple-icons / devicons vector
 //! logos (exact URLs, SPDX licenses and trademark notes in
 //! `refactor/research/v3_polish/os_icons_v2/SOURCES.md`) — embedded with
 //! `include_bytes!` and uploaded lazily per context as linear-filtered
 //! `egui::TextureHandle`s. The white-alpha mask tints cleanly to
 //! [`theme::PRIMARY`] at draw time: zero polygon geometry, zero feather
-//! seams, and the anti-aliasing is baked once by librsvg at 2.9× headroom
-//! over the 44px HUD crest (HiDPI 2× safe).
+//! seams, and the anti-aliasing is baked once by librsvg at 512×512 —
+//! 5.7× headroom over the 90px hero crest, 11.6× over the 44px identity
+//! crest (razor-crisp on 2×/3×/4K displays, zero new crate dependencies).
 //!
 //! The old PA6 hand-coded fan/polygon silhouettes are retired: the real
 //! marks are razor-sharp and instantly recognizable at every size (OI1
@@ -71,7 +72,7 @@ impl OsIcon {
         }
     }
 
-    /// The embedded 128×128 white-alpha PNG mask of this emblem (the OI1
+    /// The embedded 512×512 white-alpha PNG mask of this emblem (the OI1
     /// assets; the normalized SVG sources sit beside the PNGs in
     /// `crates/ott-ui/assets/os_icons/`, licenses in SOURCES.md).
     fn png(self) -> &'static [u8] {
@@ -96,7 +97,7 @@ impl OsIcon {
 
     /// This emblem's texture: the embedded PNG decodes once per context and
     /// the handle is cached in the context data store (linear filtering —
-    /// the 128×128 mask downscales cleanly to any HUD size). Repeat calls
+    /// the 512×512 mask downscales cleanly to any HUD size). Repeat calls
     /// are a data-store hit: no re-decode, no re-upload.
     fn texture(self, ctx: &egui::Context) -> egui::TextureHandle {
         let id = self.texture_id();
@@ -199,11 +200,11 @@ mod tests {
         }
     }
 
-    /// OI2 contract: every emblem uploads once per context as a 128×128
-    /// texture cached in the context data store; repeat paints hand back the
-    /// identical handles (no re-decode, no re-upload).
+    /// OI2/FI1 contract: every emblem uploads once per context as a
+    /// 512×512 texture cached in the context data store; repeat paints hand
+    /// back the identical handles (no re-decode, no re-upload).
     #[test]
-    fn textures_load_once_per_context_at_128px() {
+    fn textures_load_once_per_context_at_512px() {
         let ctx = egui::Context::default();
         let ui = egui::Ui::new(
             ctx.clone(),
@@ -220,7 +221,7 @@ mod tests {
                     let handle = ctx
                         .data(|d| d.get_temp::<egui::TextureHandle>(icon.texture_id()))
                         .expect("emblem texture cached in the context data store");
-                    assert_eq!(handle.resolution(), [128, 128], "{icon:?} mask size");
+                    assert_eq!(handle.resolution(), [512, 512], "{icon:?} mask size");
                     handle.id()
                 })
                 .collect()

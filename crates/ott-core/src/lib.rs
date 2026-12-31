@@ -71,10 +71,10 @@ pub use disk_smart::{
 pub use disk_smart::udisks::UdisksSmartBackend;
 pub use file_usage::{
     mock_file_usage_tree, nested_treemap, recommended_workers, squarified_treemap,
-    sunburst_ring_radii, sunburst_rings, sunburst_spans, DirFinished, FileNode, MockFileUsage,
-    MockFileUsageTree, NestedGroup, NestedOpts, NestedTile, NodeFlags, PoolWalker, Progress, Rect,
-    ScanEvent, ScanJob, ScanOptions, ScanSummary, ScanWalker, SunburstArc, SunburstRing, TopFile,
-    ARENA_ROOT, CHANNEL_CAP, MOCK_GB,
+    sunburst_ring_radii, sunburst_rings, sunburst_spans, DirFinished, DirectFile, FileNode,
+    MockFileUsage, MockFileUsageTree, NestedGroup, NestedOpts, NestedTile, NodeFlags, PoolWalker,
+    Progress, Rect, ScanEvent, ScanJob, ScanOptions, ScanSummary, ScanWalker, SunburstArc,
+    SunburstRing, TopFile, ARENA_ROOT, CHANNEL_CAP, DIRECT_FILES_K, MOCK_GB,
 };
 pub use geoip::{
     default_fetch, discover_mmdb, geoip_data_dir, install_payload, is_local_ip, DbFetch, DbPayload,

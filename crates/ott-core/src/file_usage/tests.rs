@@ -9,7 +9,7 @@ use std::sync::mpsc::sync_channel;
 use super::probe::boundary_hit;
 use super::{
     mock_file_usage_tree, recommended_workers, DirFinished, FileNode, MockFileUsage, NodeFlags,
-    ScanEvent, ScanOptions, ScanWalker, ARENA_ROOT, CHANNEL_CAP, MOCK_GB,
+    ScanEvent, ScanOptions, ScanWalker, ARENA_ROOT, CHANNEL_CAP, DIRECT_FILES_K, MOCK_GB,
 };
 
 /// Decimal-GB helper mirroring the mock's contract unit.
@@ -142,6 +142,61 @@ fn mock_summary_is_the_r2_header_contract() {
     assert!(tree.top_files[0].size_bytes >= tree.top_files[1].size_bytes);
     assert_eq!(tree.top_files[0].size_bytes, gb(47));
     assert_eq!(tree.top_files[1].size_bytes, gb(47));
+}
+
+/// FI2: every mock node's bounded ledger stays within the cap, is
+/// size-descending with a name tie-break, and tiles `self_bytes`
+/// together with the other-files tail (the `<N> other files` contract).
+#[test]
+fn mock_direct_files_are_bounded_and_tile_self_bytes() {
+    let tree = mock_file_usage_tree();
+    for node in &tree.nodes {
+        assert!(
+            node.direct_files.len() <= DIRECT_FILES_K,
+            "{} ledger exceeds the cap",
+            node.name
+        );
+        for pair in node.direct_files.windows(2) {
+            let ordered = pair[0].size_bytes > pair[1].size_bytes
+                || (pair[0].size_bytes == pair[1].size_bytes && pair[0].name < pair[1].name);
+            assert!(ordered, "{} ledger not size-descending", node.name);
+        }
+        let ledger: u64 = node.direct_files.iter().map(|f| f.size_bytes).sum();
+        assert_eq!(
+            ledger.saturating_add(node.other_files_bytes),
+            node.self_bytes,
+            "{} ledger + tail must tile self_bytes",
+            node.name
+        );
+    }
+    // Rows with no loose bytes keep empty ledgers and zero tails.
+    for name in ["~", "Projects", "/mnt/nas"] {
+        let node = tree.nodes.iter().find(|n| n.name == name).unwrap();
+        assert!(node.direct_files.is_empty(), "{name} should have no ledger");
+        assert_eq!(node.other_files_bytes, 0);
+        assert_eq!(node.other_files_count, 0);
+    }
+}
+
+/// FI2: the scripted Downloads/Videos ledgers are realistic — both carry
+/// the `ubuntu.iso` twins (matching the global top-files ledger pair,
+/// dedup off), Videos exercises the full cap while Downloads stays under
+/// it, and each tail carries the exact remainder.
+#[test]
+fn mock_downloads_and_videos_carry_realistic_ledgers() {
+    let tree = mock_file_usage_tree();
+    let downloads = tree.nodes.iter().find(|n| n.name == "Downloads").unwrap();
+    assert_eq!(downloads.direct_files.len(), 5, "under the cap");
+    assert_eq!(downloads.direct_files[0].name, "ubuntu.iso");
+    assert_eq!(downloads.direct_files[0].size_bytes, gb(47));
+    assert_eq!(downloads.other_files_count, 1_199, "1,204 − 5 ledgered");
+    assert_eq!(downloads.other_files_bytes, gb(1), "9.6 − 9.5 GB");
+    let videos = tree.nodes.iter().find(|n| n.name == "Videos").unwrap();
+    assert_eq!(videos.direct_files.len(), DIRECT_FILES_K, "full cap");
+    assert_eq!(videos.direct_files[3].name, "ubuntu.iso");
+    assert_eq!(videos.direct_files[3].size_bytes, gb(47), "the twin's size");
+    assert_eq!(videos.other_files_count, 134, "142 − 8 ledgered");
+    assert_eq!(videos.other_files_bytes, gb(33), "31.0 − 27.7 GB");
 }
 
 /// Drive a walker over the real bounded channel and collect events.

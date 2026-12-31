@@ -265,6 +265,78 @@ fn top_k_heap_keeps_the_largest_files() {
     assert!(summary.top_files.is_empty());
 }
 
+/// FI2: the per-directory loose-file ledger is the bounded top-K by
+/// size (name tie-break), the tail stays area- and count-honest (the
+/// zero-byte file counts in the tail, never in the ledger), and the
+/// whole ledger is worker-order deterministic.
+#[test]
+fn direct_file_ledger_is_bounded_top_k_with_an_honest_tail() {
+    let fx = FixtureRoot::new("direct");
+    // 11 distinct-size loose files + one zero-byte file at the root,
+    // plus one file inside a subdir (root own ≠ subtree count).
+    let sizes = [
+        9000, 8000, 7000, 6000, 5000, 4000, 3000, 2000, 1000, 900, 800,
+    ];
+    for (i, size) in sizes.iter().enumerate() {
+        fx.file(&format!("f{i:02}.txt"), *size);
+    }
+    fx.file("zero.txt", 0);
+    fx.dir("sub");
+    fx.file("sub/inner.bin", 4000);
+    let (dirs, _) = scan(fx.root(), &ScanOptions::default());
+    let root = root_node(&dirs);
+    // Ledger: the top 8 by size, size-descending.
+    assert_eq!(root.direct_files.len(), super::DIRECT_FILES_K);
+    let ledger_sizes: Vec<u64> = root.direct_files.iter().map(|f| f.size_bytes).collect();
+    assert_eq!(
+        ledger_sizes,
+        vec![9000, 8000, 7000, 6000, 5000, 4000, 3000, 2000]
+    );
+    assert_eq!(root.direct_files[0].name, "f00.txt");
+    // Tail: the 3 smaller files + the zero-byte one; area- and
+    // count-honest (12 own files − 8 ledgered = 4).
+    assert_eq!(root.other_files_bytes, 2700);
+    assert_eq!(root.other_files_count, 4);
+    let ledger: u64 = root.direct_files.iter().map(|f| f.size_bytes).sum();
+    assert_eq!(ledger + root.other_files_bytes, root.self_bytes);
+    assert_eq!(root.self_bytes, 46_700);
+    // Subdir: a single loose file fills the whole ledger, tail stays zero.
+    let sub = node_named(&dirs, "sub");
+    assert_eq!(sub.direct_files.len(), 1);
+    assert_eq!(sub.direct_files[0].name, "inner.bin");
+    assert_eq!(sub.other_files_bytes, 0);
+    assert_eq!(sub.other_files_count, 0);
+    // Worker-order determinism: serial == parallel ledgers.
+    let serial_opts = ScanOptions {
+        workers: 1,
+        ..Default::default()
+    };
+    let (serial_dirs, _) = scan(fx.root(), &serial_opts);
+    let ledger_dump = |ds: &[super::DirFinished]| {
+        let mut v: Vec<String> = ds
+            .iter()
+            .map(|d| {
+                let files: Vec<String> = d
+                    .node
+                    .direct_files
+                    .iter()
+                    .map(|f| format!("{}={}", f.name, f.size_bytes))
+                    .collect();
+                format!(
+                    "{} [{}] +{}B/{}other",
+                    d.node.name,
+                    files.join(","),
+                    d.node.other_files_bytes,
+                    d.node.other_files_count
+                )
+            })
+            .collect();
+        v.sort();
+        v
+    };
+    assert_eq!(ledger_dump(&serial_dirs), ledger_dump(&dirs));
+}
+
 #[test]
 fn unreadable_root_is_the_only_fatal_terminal() {
     let fx = FixtureRoot::new("badroot");

@@ -319,6 +319,9 @@ fn emit_deep(rows: &[DeepRow], parent: u32, nodes: &mut Vec<ott_core::FileNode>)
             dir_count: 1,
             skipped: 0,
             flags: ott_core::NodeFlags::empty(),
+            direct_files: Vec::new(),
+            other_files_bytes: 0,
+            other_files_count: 0,
         });
         emit_deep(&r.kids, idx, nodes);
     }

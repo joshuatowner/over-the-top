@@ -10,6 +10,13 @@
 //! treemap chips and boundary stubs), the ledger row stays a clean aligned
 //! grid (v0134 mocks requirement 7). Overflow scrolls — the old silent row
 //! drop is gone.
+//!
+//! FI3a: the current directory's bounded loose-file ledger
+//! (`FileNode::direct_files`) sorts into the same list as the child dirs
+//! (the active Name/Size column), each cleanly marked non-drillable — dim
+//! dot marker, default cursor, click no-op — and the single
+//! `<N> other files` tail appends last. An empty-ledger folder renders
+//! exactly the old children list.
 
 use eframe::egui::{self, Align2, Color32, Pos2, Rect, Sense, Stroke, StrokeKind, Vec2};
 
@@ -41,6 +48,18 @@ pub const VIEW_BOT_INSET: f32 = 3.0;
 pub const NOT_SCANNED: &str = "NOT SCANNED";
 /// The rows scroll viewport's egui id.
 pub const ROWS_SCROLL_ID: &str = "fu_ledger_rows";
+/// FI3a: the loose-file dot marker's radius (px) — the dim `circle_filled`
+/// dot marking a non-drillable row (a direct file or the tail).
+pub const FILE_DOT_R: f32 = 2.0;
+/// FI3a: the file-row name indent (px) past the dot marker — the name
+/// lane shifts right so the marker never collides with the text.
+pub const FILE_NAME_SHIFT: f32 = 12.0;
+
+/// FI3a line-budget split: the merged row list (the row record + builder —
+/// child dirs + the current directory's loose-file ledger + the
+/// other-files tail), re-exported so the widget's surface stays put.
+mod rows;
+pub(super) use rows::{ledger_rows, LedgerRow};
 
 /// The whole ledger column: framed panel, caption strip and the scrolling
 /// children list.
@@ -52,7 +71,9 @@ pub fn paint_ledger(ui: &mut egui::Ui, rect: Rect, state: &mut FileUsageState) {
         StrokeKind::Middle,
     );
     paint_sort_headers(ui, rect, state);
-    let kids = state.sorted_children();
+    // FI3a: the merged rows — child dirs + the current directory's
+    // loose-file ledger (sorted together), the other-files tail last.
+    let rows: Vec<LedgerRow> = ledger_rows(state);
     let rows_top = rect.min.y + super::chrome::CAP_H + 1.0;
     let viewport = Rect::from_min_max(
         Pos2::new(rect.min.x + 1.0, rows_top),
@@ -63,7 +84,7 @@ pub fn paint_ledger(ui: &mut egui::Ui, rect: Rect, state: &mut FileUsageState) {
     );
     // QW8b/N7: the pitch absorbs the column's slack (capped) so a short
     // list fills the pane; an overflowing list scrolls at the floor pitch.
-    let pitch = ledger_pitch(viewport.height(), kids.len());
+    let pitch = ledger_pitch(viewport.height(), rows.len());
     let parent_gb = state
         .node(state.current())
         .map(|n| n.size_bytes)
@@ -77,10 +98,15 @@ pub fn paint_ledger(ui: &mut egui::Ui, rect: Rect, state: &mut FileUsageState) {
     let run_right = rect.max.x - ROW_PAD_X;
     let pct_w = processes::measure(ui.ctx(), theme::exo(theme::MICRO_SIZE), "100.0%");
     let size_font = theme::exo_bold(theme::LABEL_SIZE);
-    let size_w = kids
+    let size_w = rows
         .iter()
-        .filter_map(|&i| state.node(i))
-        .map(|n| processes::measure(ui.ctx(), size_font.clone(), &row_size_text(n, scanning)))
+        .map(|r| {
+            processes::measure(
+                ui.ctx(),
+                size_font.clone(),
+                &row_size_text(&r.node, scanning),
+            )
+        })
         .fold(0.0, f32::max);
     let cols = RowCols {
         run_right,
@@ -108,16 +134,11 @@ pub fn paint_ledger(ui: &mut egui::Ui, rect: Rect, state: &mut FileUsageState) {
             ui.allocate_rect(
                 Rect::from_min_size(
                     origin,
-                    Vec2::new(viewport.width(), kids.len() as f32 * pitch),
+                    Vec2::new(viewport.width(), rows.len() as f32 * pitch),
                 ),
                 Sense::hover(),
             );
-            for (rank, &idx) in kids.iter().enumerate() {
-                // Cloned so the row painter never holds an arena borrow
-                // across the mutable drill mutation below.
-                let Some(node) = state.node(idx).cloned() else {
-                    continue;
-                };
+            for (rank, row_kind) in rows.iter().enumerate() {
                 let row = Rect::from_min_size(
                     Pos2::new(origin.x, origin.y + rank as f32 * pitch),
                     Vec2::new(viewport.width(), pitch),
@@ -125,8 +146,8 @@ pub fn paint_ledger(ui: &mut egui::Ui, rect: Rect, state: &mut FileUsageState) {
                 paint_row(
                     ui,
                     row,
-                    idx,
-                    &node,
+                    row_kind.idx,
+                    &row_kind.node,
                     &RowValues {
                         parent_gb,
                         scanning,
@@ -258,24 +279,35 @@ struct RowCols {
 /// One ledger row: the truncated name, the share-of-parent proportional
 /// bar on the fixed lane and DF8's unified right-hand run (bold GB size +
 /// dim percent) — all vertically centred on the row, over a hairline
-/// separator. The row is the drill click target; hover lifts it a step
-/// (the pointing hand claims the pointer).
+/// separator. A dir row (`Some(idx)`) is the drill click target: hover
+/// lifts it a step and the pointing hand claims the pointer. A FI3a
+/// loose-file row (`None`) stays quiet — dim dot marker, indented name,
+/// default cursor, no lift, click no-op.
 #[allow(clippy::too_many_arguments)]
 fn paint_row(
     ui: &mut egui::Ui,
     row: Rect,
-    idx: u32,
+    idx: Option<u32>,
     node: &ott_core::FileNode,
     vals: &RowValues,
     state: &mut FileUsageState,
 ) {
-    let resp = ui
-        .allocate_rect(row, Sense::click())
-        .on_hover_cursor(egui::CursorIcon::PointingHand);
+    let drillable = idx.is_some();
+    let mut resp = ui.allocate_rect(
+        row,
+        if drillable {
+            Sense::click()
+        } else {
+            Sense::hover()
+        },
+    );
     let ctx = ui.ctx();
     let painter = ui.painter();
-    if resp.hovered() {
-        painter.rect_filled(row, theme::RADIUS_SHARP, theme::GUIDE_TERTIARY);
+    if drillable {
+        resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+        if resp.hovered() {
+            painter.rect_filled(row, theme::RADIUS_SHARP, theme::GUIDE_TERTIARY);
+        }
     }
     let cy = row.center().y;
     // Columns on the mock's anchors: name lane left, fixed bar lane, then
@@ -284,12 +316,24 @@ fn paint_row(
     // collide.
     let bar_x =
         (row.min.x + NAME_LANE).min(vals.cols.size_right - vals.cols.size_w - BAR_W - RUN_CLEAR);
+    // FI3a: a loose-file row carries the dim dot marker and indents its
+    // name past it — the non-drillable grammar (a dir row paints no dot).
+    let name_x = if drillable {
+        row.min.x + ROW_PAD_X
+    } else {
+        painter.circle_filled(
+            Pos2::new(row.min.x + ROW_PAD_X + FILE_DOT_R, cy),
+            FILE_DOT_R,
+            theme::INK_DIM,
+        );
+        row.min.x + ROW_PAD_X + FILE_NAME_SHIFT
+    };
     let name_font = theme::exo(theme::LABEL_SIZE);
-    let name_w = (bar_x - row.min.x - ROW_PAD_X - 8.0).max(24.0);
+    let name_w = (bar_x - name_x - 8.0).max(24.0);
     let name = processes::truncate(ctx, &name_font, &node.name, name_w);
     label_node(ctx, &node.name);
     painter.text(
-        Pos2::new(row.min.x + ROW_PAD_X, cy),
+        Pos2::new(name_x, cy),
         Align2::LEFT_CENTER,
         &name,
         name_font,
@@ -318,8 +362,11 @@ fn paint_row(
         row.max.y,
         Stroke::new(1.0, theme::HAIRLINE),
     );
-    if resp.clicked() {
-        state.drill_into(idx);
+    // FI3a: only dir rows drill — a file row's click is a no-op.
+    if let Some(idx) = idx {
+        if resp.clicked() {
+            state.drill_into(idx);
+        }
     }
 }
 

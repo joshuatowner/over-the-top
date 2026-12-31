@@ -10,15 +10,18 @@
 //! configured depth (strictly monochrome — the FU3 hue exception stays
 //! sunburst-only). Fills otherwise come from the
 //! [`super::rank_color`] ladder with contrast-safe labels, the `1 SKIPPED`
-//! chip on skipped cells and the PA5 FU-3 legend for dropped names. Hover
-//! outlines the cell + tooltip; clicks drill via
-//! [`FileUsageState::drill_into_deep`]. `#c40606` never fires here.
+//! chip on skipped cells and the PA5 FU-3 legend for dropped names. FI3c:
+//! every tile list also tiles the owner's loose-file ledger + `<N> other
+//! files` tail as non-drillable leaf tiles (the tail rides
+//! [`palette::OTHER_FILL`]). Hover outlines + tooltip; dir clicks drill
+//! via [`FileUsageState::drill_into_deep`]. `#c40606` never fires here.
 
 use eframe::egui::{self, Align2, Color32, Pos2, Rect, Sense, Stroke, StrokeKind, Vec2};
 
 use ott_core::{nested_treemap, NestedTile, MAX_TREEMAP_DEPTH, MIN_TREEMAP_DEPTH};
 
-use super::treemap_tree::{build_tree, nested_opts, to_groups, TreeNode};
+use super::palette;
+use super::treemap_tree::{build_tree, nested_opts, to_groups, Loose, TreeNode};
 
 use crate::{
     theme,
@@ -141,15 +144,16 @@ fn to_egui(r: ott_core::Rect) -> Rect {
 /// `depth >= 2`), labels, chips + per-cell hover/click interaction.
 pub fn paint(ui: &mut egui::Ui, rect: Rect, state: &mut FileUsageState, depth: usize) {
     let data = viz::data(state);
-    if data.kids.is_empty() {
+    let depth = depth.clamp(MIN_TREEMAP_DEPTH, MAX_TREEMAP_DEPTH);
+    let (flat, _) = draw_cells(&data);
+    let tree = build_tree(state, &flat, depth);
+    // FI3c: a dir with no sized kids but loose files tiles, never NO DATA.
+    if tree.is_empty() {
         viz::paint_no_data(ui, rect);
         return;
     }
-    let depth = depth.clamp(MIN_TREEMAP_DEPTH, MAX_TREEMAP_DEPTH);
-    let (flat, ranks) = draw_cells(&data);
-    let n = flat.len();
+    let n = tree.len();
     let field = field_rect(rect);
-    let tree = build_tree(state, &flat, depth);
     let tiles = nested_treemap(&to_groups(&tree), to_core(field), nested_opts(), GAP, depth);
     let mut unlabeled: Vec<Unlabeled> = Vec::new();
     {
@@ -160,7 +164,12 @@ pub fn paint(ui: &mut egui::Ui, rect: Rect, state: &mut FileUsageState, depth: u
             unlabeled: &mut unlabeled,
         };
         for (i, (tile, node)) in tiles.iter().zip(&tree).enumerate() {
-            let fill = rank_color(ranks[i], n);
+            // FI3c: the tail rides the rollup gray; everything else rides
+            // the ladder (no loose tiles = the old cell order exactly).
+            let fill = match node.loose {
+                Some(Loose::Tail) => palette::OTHER_FILL,
+                _ => rank_color(i, n),
+            };
             paint_tile(
                 ui,
                 TileNode { tile, node },
@@ -190,9 +199,16 @@ fn paint_tile(ui: &mut egui::Ui, tn: TileNode, r: Rect, fill: Color32, ctx: &mut
 /// The flat cell: fill, contrast-safe labels, the `1 SKIPPED` chip and the
 /// hover/click interaction (the FU5 body).
 fn paint_flat_cell(ui: &mut egui::Ui, tn: TileNode, r: Rect, fill: Color32, ctx: &mut Ctx) {
-    let resp = ui
-        .allocate_rect(r, Sense::click())
-        .on_hover_cursor(egui::CursorIcon::PointingHand);
+    // FI3c: a loose tile is non-drillable — hover sense, no pointing hand.
+    let sense = if tn.node.loose.is_some() {
+        Sense::hover()
+    } else {
+        Sense::click()
+    };
+    let mut resp = ui.allocate_rect(r, sense);
+    if tn.node.loose.is_none() {
+        resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+    }
     ui.painter().rect_filled(r, theme::RADIUS_SHARP, fill);
     if resp.hovered() {
         ui.painter().rect_stroke(
@@ -252,9 +268,16 @@ fn paint_container(ui: &mut egui::Ui, tn: TileNode, r: Rect, ctx: &mut Ctx) {
 /// A nested leaf: dimmed family fill, the micro `name` + `GB` pair where
 /// they fit, and the hover/click interaction.
 fn paint_leaf_child(ui: &mut egui::Ui, tn: TileNode, r: Rect, fill: Color32, ctx: &mut Ctx) {
-    let resp = ui
-        .allocate_rect(r, Sense::click())
-        .on_hover_cursor(egui::CursorIcon::PointingHand);
+    // FI3c: the nested loose tile — the flat cell's quiet grammar.
+    let sense = if tn.node.loose.is_some() {
+        Sense::hover()
+    } else {
+        Sense::click()
+    };
+    let mut resp = ui.allocate_rect(r, sense);
+    if tn.node.loose.is_none() {
+        resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+    }
     ui.painter().rect_filled(r, theme::RADIUS_SHARP, fill);
     if resp.hovered() {
         ui.painter().rect_stroke(
@@ -275,13 +298,22 @@ fn paint_leaf_child(ui: &mut egui::Ui, tn: TileNode, r: Rect, fill: Color32, ctx
 }
 
 /// The shared hover outline + tooltip and the click drill for one cell.
+/// FI3c: a loose tile takes the same tooltip path with the sunburst's
+/// shared file/tail readout, but its click is a structural no-op.
 fn hover_drill(ui: &mut egui::Ui, node: &TreeNode, resp: egui::Response, ctx: &mut Ctx) {
     if resp.hovered() {
         if let Some(p) = ctx.pointer {
-            viz::paint_tooltip(ui, ctx.bounds, p, &viz::tooltip_lines(ctx.state, node.idx));
+            let lines = match node.loose {
+                Some(Loose::File(slot)) => {
+                    viz::sunburst::file_tooltip_lines(ctx.state, node.idx, slot)
+                }
+                Some(Loose::Tail) => viz::sunburst::tail_tooltip_lines(ctx.state, node.idx),
+                None => viz::tooltip_lines(ctx.state, node.idx),
+            };
+            viz::paint_tooltip(ui, ctx.bounds, p, &lines);
         }
     }
-    if resp.clicked() {
+    if resp.clicked() && node.loose.is_none() {
         ctx.state.drill_into_deep(node.idx);
     }
 }

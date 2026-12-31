@@ -16,7 +16,9 @@
 //!   are streamed as [`ScanEvent::DirFinished`] over the channel; the UI
 //!   accumulates them (at most one arena pass per repaint, 30 Hz).
 //!   Files are never nodes — only the bounded top-K heap
-//!   ([`ScanSummary::top_files`], E12 §5.7) materializes files.
+//!   ([`ScanSummary::top_files`], E12 §5.7) and each dir's bounded
+//!   largest-loose-file ledger ([`FileNode::direct_files`], FI2)
+//!   materialize files.
 //! - **Mount boundary:** a child dir whose `st_dev` differs from the
 //!   parent's is flagged [`NodeFlags::MOUNT_BOUNDARY`] and not descended
 //!   (E12 §5.2). Dedup is opt-in via a hand-rolled `(dev, ino)` HashSet
@@ -59,6 +61,13 @@ pub const ARENA_ROOT: u32 = u32::MAX;
 /// (the scanner parks on `send` when full), `Progress` is lossy
 /// (`try_send`, dropped when full).
 pub const CHANNEL_CAP: usize = 4096;
+
+/// Per-directory loose-file ledger cap (FI2): the largest `K` direct
+/// files each [`FileNode`] tracks by name + size; every other loose file
+/// rolls into the `other_files_*` tail. Bounded memory by construction:
+/// `≤ K` entries per arena node, zero-size files never enter the ledger
+/// (same rule as the global top-K heap).
+pub const DIRECT_FILES_K: usize = 8;
 
 /// Per-directory flags (E12 §5.1/§5.2/§5.9). Hand-rolled bitflags —
 /// no `bitflags` crate (zero-new-crake bias).
@@ -103,7 +112,11 @@ impl NodeFlags {
 /// (`dir_count` counts this node itself); `self_bytes` is the only
 /// direct measure (files directly inside). `size_bytes` is inclusive of
 /// descendants; `size_bytes == self_bytes + Σ child size_bytes`.
-#[derive(Debug, Clone, PartialEq, Eq)]
+///
+/// `Default` is the all-zero record (used by UI test fixtures and the
+/// out-of-order-arena placeholder); the scanner always fills every field
+/// explicitly.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct FileNode {
     /// Parent arena index; [`ARENA_ROOT`] for the root.
     pub parent: u32,
@@ -123,6 +136,33 @@ pub struct FileNode {
     pub skipped: u32,
     /// [`NodeFlags::MOUNT_BOUNDARY`] / `LINKED` / `PARTIAL`.
     pub flags: NodeFlags,
+    /// Bounded top-[`DIRECT_FILES_K`] largest files directly inside this
+    /// directory (FI2), size-descending with a name tie-break — the
+    /// loose-file story that tiles alongside the subdirectories. Zero-size
+    /// files never enter the ledger (same rule as the global top-K heap).
+    pub direct_files: Vec<DirectFile>,
+    /// Bytes of the direct files that did not make the ledger
+    /// (`self_bytes` minus the ledger sum): the `<N> other files` tail's
+    /// area (FI2/FI3). Invariant: `Σ direct_files + other_files_bytes ==
+    /// self_bytes`.
+    pub other_files_bytes: u64,
+    /// Direct files beyond the ledger cap (own file count minus
+    /// `direct_files.len()`) — the tail's `<N>` (FI2/FI3). Zero-size files
+    /// count here even though they never enter the ledger.
+    pub other_files_count: u64,
+}
+
+/// One entry of a directory's bounded largest-loose-file ledger (FI2):
+/// the per-dir counterpart of [`TopFile`]. Component name only (paths are
+/// reconstructed on demand, the [`FileNode::name`] rule); the size is the
+/// same lstat measure the scanner accounts (`md.len()`, symlinks
+/// included as leaves).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DirectFile {
+    /// Component name of the file.
+    pub name: String,
+    /// Apparent size in bytes.
+    pub size_bytes: u64,
 }
 
 /// Lossless per-directory completion event (E12 §5.2/§5.3).

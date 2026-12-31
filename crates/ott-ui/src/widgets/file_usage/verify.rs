@@ -51,6 +51,9 @@ fn node(parent: u32, name: &str, size_gb: f64, files: u64) -> FileNode {
         dir_count: 1,
         skipped: 0,
         flags: NodeFlags::empty(),
+        direct_files: Vec::new(),
+        other_files_bytes: 0,
+        other_files_count: 0,
     }
 }
 

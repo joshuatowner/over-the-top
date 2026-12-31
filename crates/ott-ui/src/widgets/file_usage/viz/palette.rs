@@ -33,6 +33,11 @@ pub const BRANCH_HUES: [Color32; 12] = [
 /// the deepest step).
 pub const RING_DECAY: [f32; 5] = [1.00, 0.80, 0.64, 0.50, 0.38];
 
+/// Q8 `"OTHER"` aggregate fill: the muted neutral gray of the wedge that
+/// rolls up every thin sibling of one parent ring — hue-less by design (it
+/// is a rollup, not a branch) and still inside the monochrome HUD family.
+pub const OTHER_FILL: Color32 = Color32::from_rgb(0x45, 0x45, 0x45);
+
 /// Relative-luminance floor above which the in-arc ink inverts to dark.
 pub const INK_LUM_FLOOR: f32 = 0.42;
 

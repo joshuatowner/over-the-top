@@ -7,6 +7,7 @@
 
 use super::*;
 use ott_core::{DownloadStatus, GeoStatus};
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 /// Direct-mode app over the deterministic mock provider (the
 /// `direct_mode_pushes_one_sample_per_frame` construction).
@@ -29,7 +30,7 @@ fn geoip_ready_edge_reloads_once_per_run() {
     assert!(app.global_net.rows().is_empty());
     assert!(matches!(app.global_net.geo(), GeoStatus::Missing));
 
-    // First Ready: the reload lands — rows + GEO LOADED chip state.
+    // First Ready: the reload lands — rows + the loaded geo state.
     app.geoip_apply(DownloadStatus::Ready);
     assert!(app.geoip.reloaded, "the edge fires");
     assert_eq!(app.global_net.rows().len(), 18);
@@ -80,9 +81,13 @@ fn geoip_ready_edge_retries_while_provider_is_busy() {
 /// lands even while the lock is held; the reload + resample ride the
 /// poller's next calm tick, never the UI thread). The direct-mode
 /// synchronous path above is what the tests pin for `--demo`/headless.
+/// Q1: the locator is injected with a no-network probe first — the Ready
+/// edge restarts an unresolved home probe, and this test pins the geo
+/// edge, not the home lane (the restart contract has its own pin below).
 #[test]
 fn geoip_ready_edge_routes_through_the_poller_in_live_mode() {
     let (mut app, _cpu_log, _net_log) = super::tests::live_app();
+    app.home_ip = ott_core::geoip::HomeLocator::with_probe(std::sync::Arc::new(|| None));
     // Clone the Arc so the guard never borrows `app` across the call.
     let handle = app.provider.clone();
     let guard = handle.lock().expect("provider lock");
@@ -96,6 +101,69 @@ fn geoip_ready_edge_routes_through_the_poller_in_live_mode() {
         "the resample rides the poller thread, not this frame"
     );
     drop(guard);
+}
+
+/// Q1: the Ready edge restarts a home probe that settled `Unresolved` —
+/// the fresh-machine story (the one-shot probe ran against the empty drop
+/// dir, the user then installs the DB): the restarted probe finds the DB
+/// on disk and the next frame's `poll_home_ip` lands the resolved home in
+/// the shared surface state, with no app restart. The probe fails once,
+/// then resolves; the live-mode app (detached poller) takes the edge.
+#[test]
+fn geoip_ready_edge_restarts_an_unresolved_home_probe() {
+    let (mut app, _cpu_log, _net_log) = super::tests::live_app();
+    let runs = Arc::new(AtomicUsize::new(0));
+    let counter = Arc::clone(&runs);
+    app.home_ip = ott_core::geoip::HomeLocator::with_probe(Arc::new(move || {
+        if counter.fetch_add(1, Ordering::SeqCst) == 0 {
+            None // the startup probe: no DB yet → Unresolved
+        } else {
+            Some((52.52f32, 13.405f32)) // the Ready-edge restart: DB landed
+        }
+    }));
+    app.home_ip.start();
+    app.home_ip.join();
+    assert_eq!(
+        app.home_ip.state(),
+        ott_core::geoip::HomeIpState::Unresolved
+    );
+    app.take_frame_snapshot();
+    let default = app.global_net.home_geo();
+    // The Ready edge: the geo reload routes through the poller AND the
+    // unresolved home probe restarts against the now-on-disk DB.
+    app.geoip_apply(DownloadStatus::Ready);
+    app.home_ip.join();
+    app.take_frame_snapshot();
+    assert_eq!(
+        app.global_net.home_geo(),
+        (52.52, 13.405),
+        "the restarted probe's answer lands in the shared state"
+    );
+    assert_ne!(default, (52.52, 13.405), "the default rode until then");
+}
+
+/// Q1: the Ready edge never restarts a home probe that already resolved —
+/// the one-shot contract holds (the ipify GET runs at most once per run
+/// outside the install edge; a second install edge is a no-op anyway).
+#[test]
+fn geoip_ready_edge_does_not_restart_a_resolved_home_probe() {
+    let (mut app, _cpu_log, _net_log) = super::tests::live_app();
+    let runs = Arc::new(AtomicUsize::new(0));
+    let counter = Arc::clone(&runs);
+    app.home_ip = ott_core::geoip::HomeLocator::with_probe(Arc::new(move || {
+        counter.fetch_add(1, Ordering::SeqCst);
+        Some((40.7f32, -74.0f32))
+    }));
+    app.home_ip.start();
+    app.home_ip.join();
+    app.geoip_apply(DownloadStatus::Ready);
+    app.take_frame_snapshot();
+    assert_eq!(
+        runs.load(Ordering::SeqCst),
+        1,
+        "the resolved probe is not restarted by the edge"
+    );
+    assert_eq!(app.global_net.home_geo(), (40.7, -74.0));
 }
 
 /// The view mapping: the surfaces read the drop-dir truth + the polled

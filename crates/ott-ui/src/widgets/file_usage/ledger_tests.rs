@@ -59,14 +59,14 @@ fn bar_fill_frac_reads_the_share_of_the_parent() {
 }
 
 /// DF8: the bold size string — the decimal GB + `GB` unit (the
-/// feature-wide grammar), the scanning walk's `~` prefix (E14 §3) and the
+/// feature-wide grammar), the scanning walk's `∼` prefix (E14 §3) and the
 /// boundary stub's bare `—` (no size was ever read).
 #[test]
 fn row_size_text_spells_the_unit_and_the_scan_prefix() {
     let gb = ott_core::MOCK_GB;
     let done = node(523 * gb, false);
     assert_eq!(ledger::row_size_text(&done, false), "523.0 GB");
-    assert_eq!(ledger::row_size_text(&done, true), "~523.0 GB");
+    assert_eq!(ledger::row_size_text(&done, true), "∼523.0 GB");
     assert_eq!(ledger::row_size_text(&node(0, false), false), "0.0 GB");
     let stub = node(523 * gb, true);
     assert_eq!(ledger::row_size_text(&stub, false), "—");

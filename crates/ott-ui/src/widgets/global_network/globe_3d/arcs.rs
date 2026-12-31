@@ -11,6 +11,11 @@
 //!   ([`lift`]). `sin(0) == sin(PI) == 0` pins both endpoints **strictly on
 //!   the sphere surface** (`r == 1.0` — the run starts and ends exactly on
 //!   its markers, never in space), while the mid-sweep arches to `1 + h`.
+//! - **Smooth, never tenting (Q3):** every arc carries at least
+//!   [`ARC_MIN_STEPS`] segments however short its span — the old 3°-only
+//!   step count sampled a 3° sweep at 3 points, folding it into a
+//!   straight-edged triangle; the floor keeps short hops crisp smooth
+//!   curves under the smoothly omega-scaled lift.
 //! - **Camera-frame visibility:** a sample draws on the front hemisphere
 //!   (`z > 0`) **or** while arching visibly above the silhouette limb
 //!   (`x² + y² > 1`); it is occluded ONLY behind the opaque globe disc
@@ -31,6 +36,12 @@ use super::Ortho;
 /// Sample step along each great circle (degrees of arc — the graticule's
 /// sampling grammar).
 pub const ARC_SAMPLE_DEG: f32 = 3.0;
+/// Q3: the smooth minimum subdivision — every arc carries at least this many
+/// segments regardless of its (possibly tiny) angular span, so a short hop
+/// never degenerates into the straight-edged triangle the coarse 3° step
+/// count produced. The per-degree grammar still governs long arcs (they take
+/// the larger of the two).
+pub const ARC_MIN_STEPS: usize = 16;
 /// U2: the lift floor — every arc rises at least this fraction of the globe
 /// radius off the surface, so even a short hop reads as an arch.
 pub const LIFT_MIN: f64 = 0.06;
@@ -62,9 +73,11 @@ pub fn lift(omega: f64) -> f64 {
 /// U2: the elevated great-circle samples in world space (globe radius 1.0),
 /// `t = 0 → 1` along the minor arc: each point is the slerp radially lifted
 /// by `1 + h·sin(PI·t)` — the sine envelope pins both endpoints exactly on
-/// the unit sphere and arches the mid-sweep to `1 + h`. Coincident or
-/// antipodal endpoints have no unique great circle and sample nothing (the
-/// marker still paints).
+/// the unit sphere and arches the mid-sweep to `1 + h`. Q3: the step count
+/// carries a smooth minimum ([`ARC_MIN_STEPS`]) on top of the per-degree
+/// grammar, so even a short hop samples as a crisp smooth curve instead of a
+/// straight-edged triangle. Coincident or antipodal endpoints have no unique
+/// great circle and sample nothing (the marker still paints).
 pub fn elevated_arc(from: (f32, f32), to: (f32, f32)) -> Vec<[f64; 3]> {
     let a = unit(from.0, from.1);
     let b = unit(to.0, to.1);
@@ -73,7 +86,8 @@ pub fn elevated_arc(from: (f32, f32), to: (f32, f32)) -> Vec<[f64; 3]> {
     if omega <= COINCIDENT_EPS || omega > std::f64::consts::PI - ANTIPODAL_EPS {
         return Vec::new();
     }
-    let steps = (omega.to_degrees() / ARC_SAMPLE_DEG as f64).ceil() as usize;
+    let by_deg = (omega.to_degrees() / ARC_SAMPLE_DEG as f64).ceil() as usize;
+    let steps = by_deg.max(ARC_MIN_STEPS);
     let sin_w = omega.sin();
     let h = lift(omega);
     let mut pts = Vec::with_capacity(steps + 1);

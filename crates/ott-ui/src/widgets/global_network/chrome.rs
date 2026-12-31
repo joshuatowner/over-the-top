@@ -1,10 +1,10 @@
-//! GN3 chrome bands: the header-band extras (meta line + `GEO LOADED` /
-//! `PARTIAL-OWNERSHIP` annunciators), the filter toolbar (sharp process
-//! pills + 60 s churn note), the reserved lens frame (GN4 paints the map
-//! inside) and the decluttered footer. NC7 retired the proto/state/cc
-//! filter band, the pinned `SCOPE` band and the `socket-table` surface
-//! note — the footer keeps the one quiet CC BY 4.0 credit the bundled
-//! DB-IP Lite license requires.
+//! GN3 chrome bands: the header-band extras (meta line + the `GEO-OFFLINE`
+//! annunciator — Q4 retired the `GEO LOADED` / `PARTIAL-OWNERSHIP` chips),
+//! the filter toolbar (sharp process pills + 60 s churn note), the reserved
+//! lens frame (GN4 paints the map inside) and the decluttered footer. NC7
+//! retired the proto/state/cc filter band, the pinned `SCOPE` band and the
+//! `socket-table` surface note — the footer keeps the one quiet CC BY 4.0
+//! credit the bundled DB-IP Lite license requires (Q4: no bar above it).
 //!
 //! Sharp rectilinear grammar throughout (P0.1): 0px corners, 1px `#5C5C5C`
 //! frames, white-inverted active cells; `#c40606` never fires here (no
@@ -50,9 +50,9 @@ pub const LEFT_COL_FRAC: f32 = 0.615;
 pub const FILTER_CAP: &str = "FILTER";
 /// The footer's single quiet credit (NC7 declutter): the CC BY 4.0
 /// attribution the bundled DB-IP Lite license requires wherever its data
-/// is shown — one tiny line; the retired honest band's scope line and
-/// surface note are gone (the honesty story rides the header chips + the
-/// ledger footnotes).
+/// is shown — one tiny line (Q4: no separator bar above it — the framed
+/// boxes already close the surface); the retired honest band's scope line
+/// and surface note are gone.
 pub const GEO_CREDIT: &str = "GeoIP: DB-IP Lite (db-ip.com) · CC BY 4.0";
 /// Lens frame caption + projection meta (GN4 paints the body inside).
 pub const LENS_CAP: &str = "LENS · 2D EQUIRECTANGULAR";
@@ -126,9 +126,10 @@ pub fn pill_layout(ctx: &egui::Context, band: Rect, state: &GlobalNetworkState) 
 }
 
 /// Header-band extras: the meta line right of the shell title and the
-/// `PARTIAL-OWNERSHIP` / `GEO LOADED` chips right-anchored in the actions
-/// slot (the shell owns title/✕/`Esc`; the widgets own their own chrome).
-/// QW4a: the meta run ellipsis-fits into the room left of the chip row
+/// `GEO-OFFLINE` annunciator right-anchored in the actions slot (the shell
+/// owns title/✕/`Esc`; the widgets own their own chrome; Q4 retired the
+/// `PARTIAL-OWNERSHIP` / `GEO LOADED` chips). QW4a: the meta run
+/// ellipsis-fits into the room left of the chip row
 /// ([`super::tokens::header_fit`]) so the two never overlap when the band
 /// narrows.
 pub fn paint_header_band(ui: &mut egui::Ui, content: Rect, state: &GlobalNetworkState) {
@@ -145,9 +146,10 @@ pub fn paint_header_band(ui: &mut egui::Ui, content: Rect, state: &GlobalNetwork
             theme::INK_SUB,
         );
     }
-    // Chips laid left-to-right from the shared bound (r2 grammar:
-    // PARTIAL-OWNERSHIP, then GEO rightmost) — `chips_left` is the same
-    // bound the meta run fits against, so painter and fit agree exactly.
+    // Chips laid left-to-right from the shared bound — `chips_left` is the
+    // same bound the meta run fits against, so painter and fit agree
+    // exactly (Q4: the only chip left is `GEO-OFFLINE`; the loaded state
+    // paints no chip).
     let mut x = fit.chips_left;
     for (label, tone) in super::tokens::header_chips(state) {
         let rect = chip_rect(ctx, Pos2::new(x, slots.cy - 9.0), label, false);
@@ -307,22 +309,16 @@ pub fn paint_lens_frame(ui: &mut egui::Ui, rect: Rect, state: &GlobalNetworkStat
     );
 }
 
-/// The decluttered footer (NC7): one tiny quiet line — the CC BY 4.0
+/// The decluttered footer (NC7 + Q4): one tiny quiet line — the CC BY 4.0
 /// credit the bundled DB-IP Lite license requires — right-anchored in the
-/// surface's bottom band over the shared hairline. The old band's `SCOPE`
-/// lead, scope line and `socket-table` surface note are retired (the
-/// honesty story rides the header chips + the ledger footnotes).
+/// surface's bottom band, with no separator bar above it (the framed boxes
+/// already close the surface). The old band's `SCOPE` lead, scope line and
+/// `socket-table` surface note are retired.
 pub fn paint_footer(ui: &mut egui::Ui, rect: Rect) {
     let ctx = ui.ctx();
-    let painter = ui.painter();
-    painter.hline(
-        (rect.min.x)..=(rect.max.x),
-        rect.min.y,
-        Stroke::new(1.0, theme::SECONDARY),
-    );
     let cy = rect.min.y + rect.height() / 2.0;
     label_node(ctx, GEO_CREDIT);
-    painter.text(
+    ui.painter().text(
         Pos2::new(rect.max.x, cy),
         Align2::RIGHT_CENTER,
         GEO_CREDIT,

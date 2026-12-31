@@ -50,7 +50,9 @@ pub use download::{
     default_fetch, install_payload, DbFetch, DbPayload, DbSource, DownloadStatus, GeoIpDownloader,
     DB_FILE_NAME, DB_IP_ATTRIBUTION,
 };
-pub use home_ip::{public_ip_fetch, HomeIpState, HomeLocator, PublicIpFetch, PUBLIC_IP_URL};
+pub use home_ip::{
+    public_ip_fetch, HomeIpState, HomeLocator, PublicIpFetch, PublicIpProbe, PUBLIC_IP_URL,
+};
 pub use local::is_local_ip;
 pub use mmdb::{discover_mmdb, geoip_data_dir, MmdbGeoDb};
 

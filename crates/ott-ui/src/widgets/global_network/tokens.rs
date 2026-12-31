@@ -115,18 +115,14 @@ pub fn resolve_geo_labels(rows: &[SocketRow], resolver: &mut GeoResolver) -> Vec
 // ── QW4a: header-band non-overlap grammar ───────────────────────────────────
 
 /// The header-band annunciator chips in right-anchored paint order (r2
-/// grammar): Partial-ownership while the sample is partial, then the geo
-/// chip rightmost.
+/// grammar). Q4 declutter: the `PARTIAL-OWNERSHIP` and `GEO LOADED` chips
+/// are retired — the honest offline annunciator is the surface's only chip
+/// (the loaded story rides the lens meta + the quiet footer credit).
 pub fn header_chips(state: &GlobalNetworkState) -> Vec<(&'static str, ChipTone)> {
-    let mut chips = Vec::new();
-    if state.coverage() != ott_core::OwnerCoverage::Full {
-        chips.push(("PARTIAL-OWNERSHIP", ChipTone::Quiet));
+    match state.geo() {
+        ott_core::GeoStatus::Loaded { .. } => Vec::new(),
+        _ => vec![("GEO-OFFLINE", ChipTone::Quiet)],
     }
-    chips.push(match state.geo() {
-        ott_core::GeoStatus::Loaded { .. } => ("GEO LOADED", ChipTone::Live),
-        _ => ("GEO-OFFLINE", ChipTone::Quiet),
-    });
-    chips
 }
 
 /// The resolved header-band non-overlap contract: the meta run anchors
@@ -184,8 +180,8 @@ impl GlobalNetworkState {
         pills
     }
 
-    /// Remote rows whose geo label degraded to [`UNRESOLVED`] (the GEO
-    /// footnote's unresolved count).
+    /// Remote rows whose geo label degraded to [`UNRESOLVED`] (the honest
+    /// count — Q4 retired the GEO footnote that used to report it).
     pub fn geo_unresolved(&self) -> usize {
         self.rows
             .iter()

@@ -5,15 +5,18 @@
 //! fading gently outward by ring depth ([`super::palette`] — the single
 //! approved colour exception). FUP1: the sunburst owns the full frame
 //! height (the bottom legend is retired — arc names/sizes live cleanly in
-//! the hover tooltip and the right-hand ledger), sub-pixel slivers never
-//! allocate or mesh, and the ring fills ride one explicit untextured
-//! [`egui::Mesh`] instead of `Shape::convex_polygon`, so epaint's AA
-//! feather miter expansion can never explode a thin sliver into an
-//! off-screen streak. The hovered arc gets a sharp white outline +
+//! the hover tooltip and the right-hand ledger), and the ring fills ride
+//! one explicit untextured [`egui::Mesh`] instead of `Shape::convex_polygon`,
+//! so epaint's AA feather miter expansion can never explode a thin sliver
+//! into an off-screen streak. Q8: every thin sibling (sub-4px own-edge arc
+//! or sub-1.5° span) collapses into ONE muted-gray `"OTHER"` rollup wedge
+//! closing its parent's span — zero sub-pixel comb slivers ever mesh, and
+//! the rollup itself is read-only (hover shows its combined readout, a
+//! click never drills). The hovered arc gets a sharp white outline +
 //! tooltip; clicks drill via [`FileUsageState::drill_into_deep`].
 //! `#c40606` never fires here.
 
-use std::f64::consts::TAU;
+use std::f64::consts::{PI, TAU};
 
 use eframe::egui::{self, Align2, Color32, Pos2, Rect, Sense, Shape, Stroke, Vec2};
 
@@ -21,7 +24,7 @@ use ott_core::{sunburst_ring_radii, sunburst_spans, MAX_SUNBURST_DEPTH, MIN_SUNB
 
 use crate::{
     theme,
-    widgets::file_usage::{gb1, label_node, viz, FileUsageState, ScanState},
+    widgets::file_usage::{comma, gb1, label_node, viz, FileUsageState, ScanState},
 };
 
 /// Hole radius as a fraction of the outer radius (the r2 hub proportion).
@@ -40,20 +43,56 @@ pub const MAX_SEGS: usize = 512;
 pub const QUAD_OVERLAP: f64 = 0.02;
 /// Dashed hint-circle offset outside the outer radius.
 pub const HINT_GAP: f32 = 6.0;
-/// FUP1 sub-pixel sliver gate (px of outer-edge arc length): an arc
-/// thinner than this never allocates, recurses or meshes — epaint cannot
+/// FUP1 sub-pixel sliver gate (px of outer-edge arc length): epaint cannot
 /// hold a sub-pixel sliver without AA artifacts (the giant vertical
-/// streak bug).
+/// streak bug). Q8: the allocator's [`OTHER_MIN_PX`] rollup gate subsumes
+/// this — kept slices clear it by construction and aggregates are exempt,
+/// so only hand-built slivers still reach the [`ring_mesh`] drop.
 pub const MIN_ARC_PX: f64 = 1.2;
 /// FUP1 separator gate (px of outer-edge arc length): a radial boundary
 /// rule is drawn only when the arc is at least this wide — hairline arcs
 /// would smear their separator into a spoke.
 pub const SEP_MIN_PX: f64 = 4.0;
+/// Q8 rollup gate (px of the slice's OWN outer-edge arc length): a sibling
+/// thinner than this never draws its own wedge — it collapses into its
+/// ring's `"OTHER"` aggregate (the comb-elimination half).
+pub const OTHER_MIN_PX: f64 = 4.0;
+/// Q8 rollup gate (rad): a sibling narrower than 1.5° collapses into
+/// `"OTHER"` too — the radius-independent half that kills the moiré comb
+/// near 12 o'clock at every ring radius.
+pub const OTHER_MIN_RAD: f64 = PI / 120.0;
+/// The synthetic arena index the `"OTHER"` aggregate wedge carries —
+/// never a real node; the read-only drill gate rides [`Paint::aggregate`].
+pub const OTHER_IDX: u32 = u32::MAX;
 
 /// Whether an arc `[start, end)` is a sub-pixel sliver at radius `outer`
 /// (FUP1): its outer-edge arc length falls below [`MIN_ARC_PX`].
 fn is_sliver(start: f64, end: f64, outer: f64) -> bool {
     (end - start) * outer < MIN_ARC_PX
+}
+
+/// Q8: whether one sibling slice is too thin to draw on its own — its
+/// outer-edge arc length falls below [`OTHER_MIN_PX`] at its own ring's
+/// outer radius, or its angular span falls below [`OTHER_MIN_RAD`]. Such
+/// siblings collapse into the ring's `"OTHER"` aggregate wedge instead.
+fn is_tiny(start: f64, end: f64, own_outer: f64) -> bool {
+    let span = end - start;
+    span * own_outer < OTHER_MIN_PX || span < OTHER_MIN_RAD
+}
+
+/// The Q8 `"OTHER"` aggregate: ONE muted-gray wedge standing in for every
+/// thin sibling of one parent ring — area-honest (the exact summed angle
+/// and bytes of the grouped siblings), read-only, and never unrolled into
+/// sub-rings (the right-hand ledger keeps every item browsable).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Aggregate {
+    /// Number of grouped siblings.
+    pub members: u32,
+    /// Summed `size_bytes` of the grouped siblings.
+    pub bytes: u64,
+    /// The summed size of EVERY sized sibling in the ring — the
+    /// angle-faithful denominator of the tooltip's share (`θ ∝ v`).
+    pub total: u64,
 }
 
 /// The polar frame of one sunburst plot (square-fitted circle).
@@ -112,6 +151,9 @@ pub struct Paint {
     pub start: f64,
     /// Arc end.
     pub end: f64,
+    /// Q8: `Some` exactly when this arc is the ring's `"OTHER"` aggregate
+    /// wedge (synthetic [`OTHER_IDX`] fill, read-only, no sub-rings).
+    pub aggregate: Option<Aggregate>,
 }
 
 impl Paint {
@@ -173,9 +215,9 @@ pub fn sector_outline(g: &Geom, q: &Paint) -> Vec<Pos2> {
 /// Ring allocation over the arena tree: ring 0 = the sized children of
 /// the current node in one full turn; every deeper ring subdivides its
 /// parent's arc by the θ ∝ v telescope, so a childless node (or one at
-/// the depth limit) caps its span. FUP1: sub-pixel slivers neither
-/// allocate nor recurse — their whole subtree would telescope into the
-/// same invisible speck.
+/// the depth limit) caps its span. Q8: every thin sibling (sub-4px
+/// own-edge arc or sub-1.5° span) collapses into ONE `"OTHER"` aggregate
+/// wedge closing its parent's span — no sub-ring ever unrolls it.
 pub fn allocate(state: &FileUsageState, g: &Geom, depth: usize) -> Vec<Paint> {
     let mut out = Vec::new();
     let root = Job {
@@ -201,25 +243,42 @@ struct Job {
 }
 
 /// One recursive ring pass: allocate `job.idx`'s sized kids into its
-/// wedge at `job.ring`, then descend into each kid.
+/// wedge at `job.ring` — every thin sibling rolls into ONE `"OTHER"`
+/// aggregate closing the span ([`is_tiny`]) — then descend into each
+/// kept kid (the rollup never unrolls).
 fn walk(state: &FileUsageState, g: &Geom, depth: usize, job: &Job, out: &mut Vec<Paint>) {
     if job.ring >= depth {
         return;
     }
     let kids = viz::sized_kids(state, job.idx);
-    let vals: Vec<f64> = kids
+    let bytes: Vec<u64> = kids
         .iter()
-        .map(|&i| state.node(i).map(|n| n.size_bytes).unwrap_or(0) as f64)
+        .map(|&i| state.node(i).map(|n| n.size_bytes).unwrap_or(0))
         .collect();
+    let vals: Vec<f64> = bytes.iter().map(|&v| v as f64).collect();
     let spans = sunburst_spans(&vals, MIN_ARC);
+    // Q8 partition: thin siblings (sub-4px own-edge arc or sub-1.5° span)
+    // never draw their own wedge — they roll into ONE `"OTHER"` aggregate
+    // closing the parent's span; the kept siblings keep their telescope
+    // order and recurse as before.
+    let own_outer = g.radii[job.ring + 1] as f64;
+    let mut kept: Vec<(usize, u32, f64, f64)> = Vec::new();
+    let mut tiny_members = 0u32;
+    let mut tiny_bytes = 0u64;
+    let mut tiny_span = 0f64;
     for (rank, (&k, a)) in kids.iter().zip(&spans).enumerate() {
         let s = job.start + a.start / TAU * job.span;
         let e = job.start + a.end / TAU * job.span;
-        // FUP1: the sliver gate holds at every ring — a telescoped arc
-        // under [`MIN_ARC_PX`] of outer-edge length is never allocated.
-        if is_sliver(s, e, g.outer as f64) {
-            continue;
+        if is_tiny(s, e, own_outer) {
+            tiny_members += 1;
+            tiny_bytes += bytes[rank];
+            tiny_span += e - s;
+        } else {
+            kept.push((rank, k, s, e));
         }
+    }
+    let total: u64 = bytes.iter().sum();
+    for &(rank, k, s, e) in &kept {
         let b = if job.ring == 0 { rank } else { job.branch };
         out.push(Paint {
             idx: k,
@@ -229,6 +288,7 @@ fn walk(state: &FileUsageState, g: &Geom, depth: usize, job: &Job, out: &mut Vec
             outer: g.radii[job.ring + 1] as f64,
             start: s,
             end: e,
+            aggregate: None,
         });
         let kid = Job {
             idx: k,
@@ -239,6 +299,26 @@ fn walk(state: &FileUsageState, g: &Geom, depth: usize, job: &Job, out: &mut Vec
         };
         walk(state, g, depth, &kid, out);
     }
+    // The rollup closes the parent's span: the EXACT summed angle of the
+    // grouped siblings at the tail of what stayed, area-honest in bytes
+    // too, with no sub-rings (Q8).
+    if tiny_members > 0 {
+        let start = kept.last().map_or(job.start, |&(_, _, _, e)| e);
+        out.push(Paint {
+            idx: OTHER_IDX,
+            fill: super::palette::OTHER_FILL,
+            ring: job.ring,
+            inner: g.radii[job.ring] as f64,
+            outer: g.radii[job.ring + 1] as f64,
+            start,
+            end: start + tiny_span,
+            aggregate: Some(Aggregate {
+                members: tiny_members,
+                bytes: tiny_bytes,
+                total,
+            }),
+        });
+    }
 }
 
 /// The ring fills as ONE explicit untextured [`egui::Mesh`]: every quad
@@ -246,13 +326,16 @@ fn walk(state: &FileUsageState, g: &Geom, depth: usize, job: &Job, out: &mut Vec
 /// `WHITE_UV` vertices (FUP1). Bypassing `Shape::convex_polygon` means
 /// epaint's AA-feather miter expansion never runs on these fills, so a
 /// thin sliver can only ever rasterize as a thin sliver — never an
-/// off-screen spike. Sub-pixel arcs are dropped by the same
-/// [`MIN_ARC_PX`] gate the allocator uses (belt and braces).
+/// off-screen spike. Sub-pixel NON-aggregate arcs are dropped by the
+/// [`MIN_ARC_PX`] gate as belt and braces (the Q8 allocator's
+/// [`OTHER_MIN_PX`] gate makes kept slices clear it by construction); an
+/// `"OTHER"` aggregate whose honest summed angle can itself fall below
+/// the gate always meshes — grouped area never silently vanishes.
 pub fn ring_mesh(g: &Geom, paints: &[Paint]) -> egui::Mesh {
     let outer = g.outer as f64;
     let mut mesh = egui::Mesh::default();
     for q in paints {
-        if is_sliver(q.start, q.end, outer) {
+        if q.aggregate.is_none() && is_sliver(q.start, q.end, outer) {
             continue;
         }
         for [i0, o0, o1, i1] in sector_quads(g, q) {
@@ -302,14 +385,38 @@ pub fn paint(ui: &mut egui::Ui, rect: Rect, state: &mut FileUsageState, depth: u
     paint_hub(ui, &g, state);
     if resp.hovered() {
         if let (Some(h), Some(p)) = (hover, pointer) {
-            viz::paint_tooltip(ui, rect, p, &viz::tooltip_lines(state, h.idx));
+            viz::paint_tooltip(ui, rect, p, &hover_lines(state, &h));
         }
     }
     if resp.clicked() {
-        if let Some(h) = hover {
+        // Q8: the `"OTHER"` rollup is a read-only summary — never a drill.
+        if let Some(h) = hover.filter(|h| h.aggregate.is_none()) {
             state.drill_into_deep(h.idx);
         }
     }
+}
+
+/// The tooltip lines for one hovered arc: the `"OTHER"` rollup grammar
+/// when the arc is the aggregate, else the ledger-grammar cell readout
+/// (Q8 — paint's single hover branch, pinned pure).
+pub(super) fn hover_lines(state: &FileUsageState, h: &Paint) -> Vec<String> {
+    match h.aggregate {
+        Some(agg) => other_tooltip_lines(&agg),
+        None => viz::tooltip_lines(state, h.idx),
+    }
+}
+
+/// The `"OTHER"` aggregate tooltip (Q8): `OTHER · <N> items` over the
+/// combined size and its angle-faithful share of the ring's sized
+/// coverage (`<X.X> GB · <P.P>%`) — the crisp readout for the rollup.
+pub fn other_tooltip_lines(agg: &Aggregate) -> Vec<String> {
+    // `max(1)`: the zero-coverage denominator guard (unreachable — the
+    // rollup only exists when sized siblings exist).
+    let pct = 100.0 * agg.bytes as f64 / agg.total.max(1) as f64;
+    vec![
+        format!("OTHER · {} items", comma(u64::from(agg.members))),
+        format!("{} GB · {:.1}%", gb1(agg.bytes), pct),
+    ]
 }
 
 /// The faint dashed hint circle just outside the outer radius: the
@@ -359,10 +466,10 @@ fn paint_hub(ui: &mut egui::Ui, g: &Geom, state: &FileUsageState) {
         None => (state.root_label().to_owned(), 0, 0),
     };
     // PA5 FU-1 honesty: while the walk is in flight the arena snapshot is
-    // not the final word — the hub marks its totals `~` (indeterminate) so
+    // not the final word — the hub marks its totals `∼` (indeterminate) so
     // the frame never shows two conflicting truths against the live band.
     let scanning = matches!(state.state(), ScanState::Scanning);
-    let tilde = if scanning { "~" } else { "" };
+    let tilde = if scanning { "∼" } else { "" };
     let gb = format!("{tilde}{} GB", gb1(bytes));
     let dir_meta = format!("{tilde}{} DIRS", crate::widgets::file_usage::comma(dirs));
     let ctx = ui.ctx();

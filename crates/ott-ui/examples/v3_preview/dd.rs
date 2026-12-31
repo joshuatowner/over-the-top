@@ -97,8 +97,9 @@ fn paint_disk_detail_sheet(
         &spec,
         &mut |ui, rect| {
             // FU6: the sheet's `ANALYZE USAGE` trigger return is inert
-            // in the standalone preview (no app layer behind it).
-            let _ = ott_ui::widgets::disk_detail::render(ui, rect, &view);
+            // in the standalone preview (no app layer behind it). Q6: the
+            // dm mount overlay is app-layer state the preview never has.
+            let _ = ott_ui::widgets::disk_detail::render(ui, rect, &view, None);
         },
     );
 }

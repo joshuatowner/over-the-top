@@ -20,6 +20,8 @@ pub mod treemap;
 pub(crate) mod treemap_tree;
 
 #[cfg(test)]
+mod sunburst_other_tests;
+#[cfg(test)]
 mod tests;
 
 use eframe::egui::{self, Align2, Pos2, Rect, Stroke, StrokeKind};

@@ -15,7 +15,7 @@
 //!   `LISTENING` (the type system already forbids it; the paint follows).
 //! - **Ownership honesty:** unresolved rows render the platform-shaped
 //!   `owner_token` degrade (`— (uid 0)` …) in dim ink — never a fabricated
-//!   process name; the census carries the `PARTIAL-OWNERSHIP` caveat.
+//!   process name (Q4: the census's `PARTIAL-OWNERSHIP` chip is retired).
 //! - **Search (NP3 §1.5):** the query matches port / process / address,
 //!   case-insensitive; an empty result is the honest `NO LISTENER` zero.
 //! - **Framed, scrollable ledger body (QW8b/M3 + U1):** the grouped rows
@@ -214,7 +214,8 @@ fn paint_census_strip(ui: &mut egui::Ui, rect: Rect, view: &PortsView) {
     );
 }
 
-/// The ownership caveat chip (dim, never red); `None` on full coverage.
+/// The ownership chip (dim, never red); `None` on an empty census or the
+/// Q4-retired partial sample (the row-level `owner_token` tells it).
 fn coverage_chip(
     coverage: ott_core::OwnerCoverage,
     resolved: usize,
@@ -225,10 +226,7 @@ fn coverage_chip(
     }
     Some(match coverage {
         ott_core::OwnerCoverage::Full => (format!("OWNERSHIP {resolved}/{total}"), ChipTone::Live),
-        ott_core::OwnerCoverage::Partial => (
-            format!("PARTIAL-OWNERSHIP {resolved}/{total}"),
-            ChipTone::Quiet,
-        ),
+        ott_core::OwnerCoverage::Partial => return None,
         ott_core::OwnerCoverage::None => {
             (format!("NO-OWNERSHIP {resolved}/{total}"), ChipTone::Quiet)
         }

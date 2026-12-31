@@ -1,9 +1,10 @@
 //! U1 scroll-viewport contract tests: the endpoint ledger's pure row
 //! budget ([`ledger_viewport`](super::ledger::ledger_viewport) — pinned
-//! header above, pinned footnotes below, every row scroll-reachable) and
-//! the two headless paint probes proving overflowing lists render inside a
-//! real scroll viewport: no truncated rows, no `TALLER VIEWPORT` drop-guard
-//! note, and every row's clip riding the viewport band.
+//! header above, rows running to the panel bottom, every row
+//! scroll-reachable) and the two headless paint probes proving overflowing
+//! lists render inside a real scroll viewport: no truncated rows, no
+//! `TALLER VIEWPORT` drop-guard note, and every row's clip riding the
+//! viewport band.
 
 use eframe::egui::{self, Rect};
 
@@ -73,36 +74,33 @@ fn painted(rect: Rect, mut paint: impl FnMut(&mut egui::Ui)) -> Vec<(String, Rec
 
 // ── The pure ledger viewport seam ───────────────────────────────────────────
 
-/// U1: overflow scrolls under pinned footnotes — the 66-row stack overflows
-/// the r2 band (every row is a wheel away), the viewport spans the pinned
-/// header to the pinned footnote anchor, and the footnote block stays
-/// inside the panel.
+/// U1 + Q4: overflow scrolls to the panel bottom — the 66-row stack
+/// overflows the r2 band (every row is a wheel away) and the viewport spans
+/// the pinned header to the bottom inset (the Q4-retired footnote block no
+/// longer reserves a band).
 #[test]
-fn ledger_viewport_overflow_scrolls_under_pinned_footnotes() {
+fn ledger_viewport_overflow_runs_to_the_panel_bottom() {
     let rect = ledger_rect();
     let vp = ledger::ledger_viewport(rect, 66);
     let rows_top = rect.min.y + ledger::CAP_H + ledger::COLS_H + 2.0;
-    let pinned = rect.max.y - (ledger::FOOT_LEAD + 3.0 * ledger::FOOT_PITCH);
     assert_eq!(
         vp.viewport.min.y, rows_top,
         "the column header stays pinned"
     );
     assert_eq!(
-        vp.viewport.max.y, pinned,
-        "overflow pins the footnote anchor"
+        vp.viewport.max.y,
+        rect.max.y - 2.0,
+        "overflow runs to the panel bottom inset"
     );
     assert_eq!(vp.content_height, 66.0 * ROW_PITCH);
     assert!(
         vp.content_height > vp.viewport.height(),
         "66 rows must overflow the r2 band — scrolling carries them"
     );
-    assert_eq!(vp.footnotes_top, vp.viewport.max.y);
-    let foot_bottom = vp.footnotes_top + ledger::FOOT_LEAD + 2.0 * ledger::FOOT_PITCH + 5.0;
-    assert!(foot_bottom <= rect.max.y, "footnotes spill the panel");
 }
 
 /// U1: the sparse case keeps the PA5 trailing grammar — the viewport hugs
-/// the stack (nothing to scroll) and the footnotes trail it.
+/// the stack (nothing to scroll).
 #[test]
 fn ledger_viewport_sparse_trails_the_stack() {
     let rect = ledger_rect();
@@ -110,17 +108,15 @@ fn ledger_viewport_sparse_trails_the_stack() {
     let rows_top = rect.min.y + ledger::CAP_H + ledger::COLS_H + 2.0;
     assert_eq!(vp.viewport.min.y, rows_top);
     assert_eq!(vp.viewport.height(), vp.content_height);
-    assert_eq!(vp.footnotes_top, rows_top + 10.0 * ROW_PITCH);
 }
 
 /// Degenerate rects clamp instead of inverting — the viewport collapses to
-/// the empty stack head and the footnotes trail it (the QW4b no-slot-fits
-/// branch), never flipping above their own top edge.
+/// the empty stack head (the QW4b no-slot-fits branch), never flipping
+/// above its own top edge.
 #[test]
 fn ledger_viewport_degenerate_clamps() {
     let rect = Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(700.0, 30.0));
     let vp = ledger::ledger_viewport(rect, 66);
-    let rows_top = rect.min.y + ledger::CAP_H + ledger::COLS_H + 2.0;
     assert!(
         vp.viewport.max.y >= vp.viewport.min.y,
         "the viewport never inverts"
@@ -130,18 +126,14 @@ fn ledger_viewport_degenerate_clamps() {
         0.0,
         "no band fits — the viewport collapses"
     );
-    assert_eq!(
-        vp.footnotes_top, rows_top,
-        "footnotes trail the empty stack head"
-    );
 }
 
 // ── The headless paint probes ───────────────────────────────────────────────
 
 /// U1: the 66-row ledger paints every row inside the scroll viewport — the
 /// `+N MORE ROWS · TALLER VIEWPORT` note is gone, no row is truncated, the
-/// pinned chrome (caption / column header / footnotes) survives, and every
-/// row's clip rides the viewport band between header and footnotes.
+/// pinned chrome (caption / column header) survives, every row's clip
+/// rides the viewport band, and the Q4-retired footnotes stay gone.
 #[test]
 fn ledger_paints_every_row_inside_the_scroll_viewport() {
     let mut state = busy_state();
@@ -169,7 +161,14 @@ fn ledger_paints_every_row_inside_the_scroll_viewport() {
     // The pinned chrome survives the scroll split.
     assert!(all.contains(&ledger::LEDGER_CAP));
     assert!(all.contains(&"REMOTE ADDR : PORT"));
-    assert!(all.iter().any(|t| t.starts_with("OWNERSHIP")));
+    // Q4: the ledger ends cleanly — the OWNERSHIP / GEO / CHURN footnote
+    // block is retired with the header chips.
+    for retired in ["OWNERSHIP", "GEO", "CHURN"] {
+        assert!(
+            !all.iter().any(|t| t.starts_with(retired)),
+            "the retired {retired:?} footnote must stay gone: {all:?}"
+        );
+    }
 }
 
 /// The 63-row busy-host PORTS fixture: 60 unique-port TCP listeners (every

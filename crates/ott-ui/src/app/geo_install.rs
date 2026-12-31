@@ -10,7 +10,7 @@
 //! the provider's `reload_geo` + re-samples the socket table immediately —
 //! the 2D map, 3D globe and `CC` ledger column light up without a restart.
 
-use ott_core::DownloadStatus;
+use ott_core::{geoip::HomeIpState, DownloadStatus};
 
 use super::OverTheTopApp;
 use crate::widgets::geo_install::GeoDbView;
@@ -49,7 +49,10 @@ impl OverTheTopApp {
     /// reloaded) hot-reloads the provider's geo resolver and re-samples the
     /// socket table immediately; a busy provider lock keeps the edge armed
     /// (retries next frame); a new Downloading run rearms the one-shot
-    /// (the UPDATE path).
+    /// (the UPDATE path). Q1: the edge also restarts the home probe when it
+    /// settled `Unresolved` — `Ready` means the DB file is already on disk,
+    /// so the fresh-machine story (probe ran against the empty drop dir,
+    /// the user then installs the DB) resolves home without an app restart.
     pub(super) fn geoip_apply(&mut self, status: DownloadStatus) {
         if matches!(status, DownloadStatus::Downloading { .. }) {
             self.geoip.reloaded = false;
@@ -58,6 +61,15 @@ impl OverTheTopApp {
         self.geoip.status = status;
         if due && self.reload_geo_now() {
             self.geoip.reloaded = true;
+            // Q1: live mode only (the NC5 contract: headless/`--demo` never
+            // start the locator), and only while unresolved — the Resolved
+            // gate plus `start`'s double-start guard keep this a one-shot
+            // retry per install edge (a failed re-probe never storms).
+            if self.poller.is_some()
+                && !matches!(self.home_ip.state(), HomeIpState::Resolved { .. })
+            {
+                self.home_ip.start();
+            }
         }
     }
 

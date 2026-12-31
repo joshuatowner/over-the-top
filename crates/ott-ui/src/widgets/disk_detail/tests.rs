@@ -423,20 +423,20 @@ fn inspector_names_unmounted_partitions_from_the_enrichment() {
         ],
     };
     // Volume label wins the name slot; the enriched fs fills the story.
-    let model = inspector::inspector_model(&d, &[], Some("sdx2")).expect("model");
+    let model = inspector::inspector_model(&d, &[], Some("sdx2"), None).expect("model");
     assert_eq!(model.fs.as_deref(), Some("ntfs"));
     assert_eq!(inspector::inspector_title(&model), "SDX2 · GAMES AND DATA");
     assert!(inspector::inspector_meta(&model).starts_with("NTFS ·"));
     // No label: the GPT `PARTNAME` speaks (uppercased, per the title
     // grammar); the MSR tile name still leads.
-    let model = inspector::inspector_model(&d, &[], Some("sdx1")).expect("model");
+    let model = inspector::inspector_model(&d, &[], Some("sdx1"), None).expect("model");
     assert_eq!(
         inspector::inspector_title(&model),
         "MSR · MICROSOFT RESERVED PARTITION"
     );
     // Nothing enriched: the old redundant grammar stays honest.
     let (nvme, _, u) = fixtures("nvme0n1");
-    let model = inspector::inspector_model(&nvme, &u, Some("nvme0n1p2")).expect("model");
+    let model = inspector::inspector_model(&nvme, &u, Some("nvme0n1p2"), None).expect("model");
     assert_eq!(inspector::inspector_title(&model), "MSR · MSR");
     // Mounted: the mount point stays verbatim and the kernel's live
     // mount fs outranks the enrichment.
@@ -446,7 +446,7 @@ fn inspector_names_unmounted_partitions_from_the_enrichment() {
         fs_type: Some("fuseblk".to_owned()),
         usage_pct: Some(44.0),
     }];
-    let model = inspector::inspector_model(&d, &usage, Some("sdx2")).expect("model");
+    let model = inspector::inspector_model(&d, &usage, Some("sdx2"), None).expect("model");
     assert_eq!(inspector::inspector_title(&model), "SDX2 · /data");
     assert_eq!(model.fs.as_deref(), Some("fuseblk"));
 }

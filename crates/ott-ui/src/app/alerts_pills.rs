@@ -5,12 +5,15 @@
 
 use crate::widgets::net_status::{BadgeOutcome, BadgeState};
 use ott_core::alerts::{Metric, MetricValue};
+use ott_core::display_label;
 
 /// AL4: the pill subject (E19 §12): the scope key uppercased (`sdb2` →
 /// `SDB2`), else the metric's compact short name (`CPU_TEMP`, `PING`).
+/// Q6: a disk scope's `mapper/` join prefix strips in the display — the
+/// alert's scope key (rule identity) stays the internal label.
 pub(super) fn pill_subject(scope: Option<&str>, metric: Metric) -> String {
     if let Some(scope) = scope {
-        return scope.to_uppercase();
+        return display_label(scope).to_uppercase();
     }
     match metric {
         Metric::CpuUsagePct => "CPU_USAGE",

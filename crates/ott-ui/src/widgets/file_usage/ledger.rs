@@ -68,7 +68,7 @@ pub fn paint_ledger(ui: &mut egui::Ui, rect: Rect, state: &mut FileUsageState) {
         .node(state.current())
         .map(|n| n.size_bytes)
         .unwrap_or(0);
-    // PA5 FU-1: in-flight row totals are the arena snapshot — GB figures `~`.
+    // PA5 FU-1: in-flight row totals are the arena snapshot — GB figures `∼`.
     let scanning = matches!(state.state(), ScanState::Scanning);
     // DF8: the unified value run — the dim percent right-anchored at the
     // panel edge, the bold size on a frame-stable slot left of it (the
@@ -237,7 +237,7 @@ struct RowValues {
     /// The current directory's size — the bar's 100% reference and the
     /// percent's denominator (DF8: both read share-of-parent).
     parent_gb: u64,
-    /// Whether the walk is still in flight (the `~` GB prefix, E14 §3).
+    /// Whether the walk is still in flight (the `∼` GB prefix, E14 §3).
     scanning: bool,
     /// The right-anchored value column positions.
     cols: RowCols,
@@ -324,7 +324,7 @@ fn paint_row(
 }
 
 /// The row's right value block: DF8's unified run — the bold decimal-GB +
-/// `GB` size (a scanning walk keeps its `~` prefix) flush against the dim
+/// `GB` size (a scanning walk keeps its `∼` prefix) flush against the dim
 /// share-of-parent percent, ONE right-anchored column. The boundary stub
 /// carries a single honest `—` (no size, no share); a zero-total parent
 /// degrades the percent to `—` (never a fake share).
@@ -369,7 +369,7 @@ pub(super) fn bar_fill_frac(node: &ott_core::FileNode, parent_bytes: u64) -> f32
 }
 
 /// DF8: the row's bold size string — the decimal GB + `GB` unit (the
-/// feature-wide unit grammar), the scanning walk's `~` prefix (E14 §3),
+/// feature-wide unit grammar), the scanning walk's `∼` prefix (E14 §3),
 /// and the boundary stub's bare `—` (no size was ever read).
 pub(super) fn row_size_text(node: &ott_core::FileNode, scanning: bool) -> String {
     if node.flags.contains(ott_core::NodeFlags::MOUNT_BOUNDARY) {
@@ -377,7 +377,7 @@ pub(super) fn row_size_text(node: &ott_core::FileNode, scanning: bool) -> String
     }
     let gb = gb1(node.size_bytes);
     if scanning {
-        format!("~{} GB", gb)
+        format!("∼{} GB", gb)
     } else {
         format!("{} GB", gb)
     }

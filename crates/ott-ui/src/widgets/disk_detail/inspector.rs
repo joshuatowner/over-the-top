@@ -1,9 +1,8 @@
 //! DD3 Selected Partition Inspector — the full-width `#282828` card that
-//! sits directly beneath the tab-merged Space Map (`comp_a1_tab_merge.png`,
-//! Option A1 seamless tab merge). Zero duplicate partition list: the map's
-//! selected tile merges flush into this card — the selected tile's `#282828`
-//! fill extends to the card's top rule, whose hairline is masked under the
-//! tile so tile + card read as one continuous surface (zero stem, zero bump).
+//! sits directly beneath the tab-merged Space Map (Option A1 seamless tab
+//! merge): the map's selected tile merges flush into this card — its fill
+//! extends to the card's `#4D4D4D` top rule, masked under the tile so tile
+//! + card read as one continuous surface (zero stem, zero bump).
 //!
 //! Grammar (rectilinear, strict monochrome):
 //! - **Top row:** status square (`#c40606` ONLY at ≥ 90 % usage, else white
@@ -15,12 +14,11 @@
 //!   `<used> used of <total>`, the 9 px usage bar, `USED` / `FREE` captions
 //!   and the honest warning slot — `HIGH USAGE · ABOVE 90% THRESHOLD` in
 //!   `#c40606` at ≥ 90 %, dim `UNMOUNTED` / `—` when degraded.
-//! - **Right column (52 %):** clean KV rows — `DEVICE`, `MOUNT POINT`,
-//!   `FILESYSTEM`, `SIZE`, `START SECTOR`.
+//! - **Right column (52 %):** KV rows — DEVICE, MOUNT POINT, FILESYSTEM, SIZE, START SECTOR.
 //!
-//! Used/free bytes are derived from the joined usage percent (never
-//! fabricated); every missing field degrades per-field to a dim `—` (E09 §5
-//! rule 1). Red discipline holds: `theme::ERROR` only at ≥ 90 % usage.
+//! Used/free bytes derive from the joined usage percent (never fabricated);
+//! every missing field degrades per-field to a dim `—` (E09 §5 rule 1).
+//! Red discipline: `theme::ERROR` only at ≥ 90 % usage.
 
 use eframe::egui::{self, Align2, Color32, Pos2, Rect, Sense, Stroke, StrokeKind, Vec2};
 use ott_core::{PartitionUsage, PhysicalDisk};
@@ -46,8 +44,7 @@ const CONTENT_TOP: f32 = 40.0;
 const LEFT_FRAC: f32 = 0.48;
 /// Gutter each side of the column divider.
 const COL_GAP: f32 = 14.0;
-/// Left-column baselines from the card top (label / big-% band, used line,
-/// bar, captions, warning slot).
+/// Left-column baselines from the card top.
 const CAP_LABEL_CY: f32 = CONTENT_TOP + 4.0;
 const USED_LINE_CY: f32 = CONTENT_TOP + 30.0;
 const BAR_CY: f32 = CONTENT_TOP + 44.0;
@@ -87,26 +84,27 @@ pub struct InspectorModel {
     pub usage_pct: Option<f32>,
     /// `true` paints the red story (≥ [`super::CRITICAL_USAGE_PCT`]).
     pub critical: bool,
-    /// DF5: GPT partition name (sysfs `PARTNAME`); `None` when the
-    /// kernel exposes none (per-field degrade, E09 §5 rule 1).
+    /// DF5: GPT partition name (sysfs `PARTNAME`); `None` when unknown.
     pub partname: Option<String>,
     /// DF5: UDisks2 volume label (`Block.IdLabel`); `None` when unknown.
     pub fs_label: Option<String>,
 }
 
-/// Trimmed non-empty field (`None` when missing/blank — the per-field
-/// degrade, E09 §5 rule 1).
+/// Trimmed non-empty field (`None` when missing/blank — E09 §5 rule 1).
 fn field(value: Option<&str>) -> Option<&str> {
     value.map(str::trim).filter(|t| !t.is_empty())
 }
 
 /// The inspector model for the resolved selection: the pinned (or default)
-/// partition joined with its usage row. `None` only when the disk has no
+/// partition joined with its usage row. `dm_mount` is the dm click's
+/// `(backing partition, volume mount point)` overlay (Q6) — it rides the
+/// selection only while it matches. `None` only when the disk has no
 /// partitions at all (the overview then skips the card honestly).
 pub fn inspector_model(
     disk: &PhysicalDisk,
     usage: &[PartitionUsage],
     selected: Option<&str>,
+    dm_mount: Option<(&str, &str)>,
 ) -> Option<InspectorModel> {
     let name = partitions::resolve_selection(disk, usage, selected)?;
     let part = disk.partitions.iter().find(|p| p.name == name)?;
@@ -115,12 +113,15 @@ pub fn inspector_model(
         .and_then(|u| u.usage_pct)
         .filter(|p| p.is_finite())
         .map(|p| p.clamp(0.0, 100.0));
+    let overlay = dm_mount.filter(|(p, _)| *p == name.as_str());
+    let mount = field(row.and_then(|u| u.mount.as_deref()))
+        .or_else(|| overlay.and_then(|(_, m)| field(Some(m))));
     Some(InspectorModel {
         name: name.clone(),
         label: partitions::tile_label(disk, part, row),
         size_bytes: part.size_bytes,
         start_sector: part.start_sector,
-        mount: field(row.and_then(|u| u.mount.as_deref())).map(str::to_owned),
+        mount: mount.map(str::to_owned),
         // DF5: the kernel's live mount fs outranks the cached UDisks2
         // `IdType` enrichment — an unmounted partition shows its real fs.
         fs: field(row.and_then(|u| u.fs_type.as_deref()))
@@ -134,10 +135,9 @@ pub fn inspector_model(
 }
 
 /// The top row's bold title: `<PART> · <MOUNT/LABEL>` — the partition token
-/// uppercased, the mount point verbatim (a path stays a path), the tile
-/// label when unmounted. DF5: unmounted, the name slot speaks the best
-/// name the host knows — the UDisks2 volume label, else the GPT
-/// `PARTNAME`, else the tile label (the old redundant `P3 · P3`).
+/// uppercased, the mount point verbatim (a path stays a path). DF5:
+/// unmounted, the name slot speaks the best name the host knows — the
+/// UDisks2 volume label, else the GPT `PARTNAME`, else the tile label.
 pub fn inspector_title(model: &InspectorModel) -> String {
     let part = model.label.to_uppercase();
     match &model.mount {
@@ -286,24 +286,26 @@ pub fn paint_inspector(
     model: &InspectorModel,
     selected_span: Option<Rect>,
 ) -> Option<String> {
-    // Card fill + chrome first (the top hairline skips the selected tile
-    // span — the A1 tab merge), then the chip allocates its click sense,
-    // then the columns paint over the fill.
+    // Q5: the merged frame — fill first, then the perimeter in one 1 px
+    // GUIDE_PRIMARY ink (the A1 mock's card perimeter = the tile's wall
+    // color). The top rule reaches each wall column, the tile fill masking
+    // it strictly between them. The right wall snaps one pixel inside the
+    // rect: centered on `rect.max.x` it would fall outside the clip.
     {
         let painter = ui.painter();
         painter.rect_filled(rect, theme::RADIUS_SHARP, theme::CARD_SELECTED);
-        let rule = Stroke::new(1.0, theme::HAIRLINE);
+        let rule = Stroke::new(1.0, theme::GUIDE_PRIMARY);
         match selected_span {
             Some(span) => {
-                painter.hline((rect.min.x)..=(span.min.x), rect.min.y, rule);
-                painter.hline((span.max.x)..=(rect.max.x), rect.min.y, rule);
+                painter.hline((rect.min.x)..=(span.min.x + 1.0), rect.min.y, rule);
+                painter.hline((span.max.x - 1.0)..=(rect.max.x), rect.min.y, rule);
             }
             None => {
                 painter.hline((rect.min.x)..=(rect.max.x), rect.min.y, rule);
             }
         }
         painter.vline(rect.min.x, rect.min.y..=rect.max.y, rule);
-        painter.vline(rect.max.x, rect.min.y..=rect.max.y, rule);
+        painter.vline(rect.max.x - 1.0, rect.min.y..=rect.max.y, rule);
         painter.hline((rect.min.x)..=(rect.max.x), rect.max.y, rule);
     }
     let opened = opened_mount(ui, rect, model);

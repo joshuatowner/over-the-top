@@ -114,6 +114,21 @@ pub fn filter_raw(rows: Vec<RawPartition>) -> Vec<RawPartition> {
         .collect()
 }
 
+/// Q6: the display-label grammar — a device-mapper row's `/dev/`-stripped
+/// label (`mapper/<name>`) renders as the bare mapper name (`<name>`): the
+/// `mapper/` join prefix is plumbing noise, not information (the disk list,
+/// blob hover label and alert-pill subject all ride this one strip). The
+/// internal label keeps the full `mapper/<name>` form — it is the lookup
+/// key the DF4 dm resolver, the `(label, mount_point)` hover key and the
+/// alert scope all ride; only painted text strips. An empty remainder
+/// (`mapper/`) never renders empty; non-mapper labels pass through.
+pub fn display_label(label: &str) -> &str {
+    label
+        .strip_prefix("mapper/")
+        .filter(|rest| !rest.is_empty())
+        .unwrap_or(label)
+}
+
 /// Port of the v1 `diskRows.tsx` / `diskDisplay.tsx` pipeline: drop rows with
 /// neither filesystem type nor usage (v1 `partition.fsType || partition.usage`),
 /// then sort by capacity desc with usage desc as tie-break (v1 `sortDisks`).
@@ -221,6 +236,32 @@ mod tests {
         ]);
         assert_eq!(rows[0].label, "sdb2");
         assert_eq!(rows[1].label, "tmpfs");
+    }
+
+    /// Q6: the display grammar strips the `mapper/` join prefix while the
+    /// internal label (the DM resolver's + hover key's lookup form) keeps
+    /// it intact — display and lookup never diverge by accident.
+    #[test]
+    fn display_label_strips_mapper_prefix_but_lookup_keeps_it() {
+        assert_eq!(display_label("mapper/MU_Holocron"), "MU_Holocron");
+        assert_eq!(display_label("mapper/vg-root"), "vg-root");
+        // The internal label keeps the full join form for lookups.
+        let rows = build_partitions(vec![raw_mounted(
+            "/dev/mapper/MU_Holocron",
+            "/mnt/crypt",
+            "ext4",
+            800,
+        )]);
+        assert_eq!(rows[0].label, "mapper/MU_Holocron");
+        assert_eq!(display_label(&rows[0].label), "MU_Holocron");
+        // `dm-<N>` + plain device labels pass through untouched …
+        assert_eq!(display_label("dm-0"), "dm-0");
+        assert_eq!(display_label("sda2"), "sda2");
+        assert_eq!(display_label("nvme0n1p6"), "nvme0n1p6");
+        // … a bare name is never mis-stripped …
+        assert_eq!(display_label("MU_Holocron"), "MU_Holocron");
+        // … and an empty remainder never renders empty.
+        assert_eq!(display_label("mapper/"), "mapper/");
     }
 
     /// v1 `partition.fsType || partition.usage`: rows with neither are

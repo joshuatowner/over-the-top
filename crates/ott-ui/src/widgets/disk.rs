@@ -5,7 +5,7 @@
 
 use eframe::egui::accesskit;
 use eframe::egui::{self, Align2, Color32, FontId, Margin, Pos2, Rect, Sense, Stroke, Vec2};
-use ott_core::PartitionInfo;
+use ott_core::{display_label, PartitionInfo};
 
 use crate::{format, theme, widgets::processes};
 
@@ -238,9 +238,16 @@ fn paint_rows(
         let capacity_x = geo.value_right[1] + dx;
         let type_x = geo.value_right[2] + dx;
 
-        // v1 `1fr` name column ends where the USAGE column begins.
-        let name = truncate(ui.ctx(), &font, &part.label, usage_x - USAGE_COL - name_x);
-        label_node(ui.ctx(), &part.label);
+        // v1 `1fr` name column ends where the USAGE column begins. Q6: the
+        // painted name strips the `mapper/` join prefix; the hover/click
+        // keys above stay the internal label (the lookup form).
+        let name = truncate(
+            ui.ctx(),
+            &font,
+            display_label(&part.label),
+            usage_x - USAGE_COL - name_x,
+        );
+        label_node(ui.ctx(), display_label(&part.label));
         ui.painter().text(
             Pos2::new(name_x, cy),
             Align2::LEFT_CENTER,

@@ -102,8 +102,9 @@ pub(super) fn parse_public_ip(body: &str) -> Option<IpAddr> {
 }
 
 /// The settled-probe pipeline (injection seam): `None` = any stage of
-/// the degrade ladder fired (module doc).
-pub(super) type HomeProbe = Arc<dyn Fn() -> Option<(f32, f32)> + Send + Sync>;
+/// the degrade ladder fired (module doc). `pub`: the [`HomeLocator::with_probe`]
+/// seam (the App wiring regression injects it hermetically).
+pub type PublicIpProbe = Arc<dyn Fn() -> Option<(f32, f32)> + Send + Sync>;
 
 /// The deterministic probe core (NC4 pure seam): fetch → parse →
 /// **local** DB lookup. `pub(super)`: driven directly by `home_ip_tests`
@@ -124,7 +125,7 @@ pub(super) fn probe(fetch: &PublicIpFetch, resolver: &mut GeoResolver) -> Option
 /// drop dir wins, the release-bundled `dbip-city-lite.mmdb` is the
 /// fallback — the resolver is built per run, so a one-click DB install
 /// landing between runs is picked up).
-fn fetch_probe(fetch: PublicIpFetch) -> HomeProbe {
+fn fetch_probe(fetch: PublicIpFetch) -> PublicIpProbe {
     Arc::new(move || probe(&fetch, &mut GeoResolver::auto()))
 }
 
@@ -159,10 +160,11 @@ impl HomeIpState {
 /// resolve through [`GeoResolver::auto`]; [`state`](Self::state) /
 /// [`cached`](Self::cached) are non-blocking polls (the UI reads them
 /// every frame; the settled answer is cached in memory, so the GET runs
-/// at most once per run). Construct with [`new`](Self::new) (production)
-/// or [`with_fetch`](Self::with_fetch) (injected echo source).
+/// at most once per run). Construct with [`new`](Self::new) (production),
+/// [`with_fetch`](Self::with_fetch) (injected echo source) or
+/// [`with_probe`](Self::with_probe) (injected whole pipeline).
 pub struct HomeLocator {
-    probe: HomeProbe,
+    probe: PublicIpProbe,
     state: Arc<Mutex<HomeIpState>>,
     handle: Mutex<Option<JoinHandle<()>>>,
 }
@@ -185,7 +187,7 @@ impl HomeLocator {
         Self::build(fetch_probe(fetch))
     }
 
-    fn build(probe: HomeProbe) -> Self {
+    fn build(probe: PublicIpProbe) -> Self {
         Self {
             probe,
             state: Arc::new(Mutex::new(HomeIpState::Pending)),
@@ -193,10 +195,11 @@ impl HomeLocator {
         }
     }
 
-    /// Test seam: inject the whole probe (the deterministic lifecycle
-    /// pins in `home_ip_tests` never touch the network or the real DB).
-    #[cfg(test)]
-    pub(super) fn from_probe(probe: HomeProbe) -> Self {
+    /// Inject the whole probe seam (the deterministic lifecycle pins in
+    /// `home_ip_tests` and the App wiring regression never touch the
+    /// network or the real DB; [`with_fetch`](Self::with_fetch) injects
+    /// only the echo body and keeps the real auto DB resolve).
+    pub fn with_probe(probe: PublicIpProbe) -> Self {
         Self::build(probe)
     }
 
@@ -243,7 +246,7 @@ impl HomeLocator {
 /// Publish the probe outcome to the shared state (poison-tolerant: the
 /// UI polls every frame and must never panic on a past worker panic —
 /// the `download.rs` `set_status` contract).
-fn run_probe(probe: HomeProbe, state: Arc<Mutex<HomeIpState>>) {
+fn run_probe(probe: PublicIpProbe, state: Arc<Mutex<HomeIpState>>) {
     let next = match probe() {
         Some((lat, lon)) => HomeIpState::Resolved { lat, lon },
         None => HomeIpState::Unresolved,

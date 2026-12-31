@@ -198,7 +198,16 @@ pub fn source_line(view: &DiskDetailView<'_>) -> String {
 /// state (selected partition, SMART sub-view flag) round-trips through
 /// egui memory ([`load_ui_state`] / [`store_ui_state`]); the S2 `SMART ↗`
 /// click sets [`DiskDetailUiState::smart_subview`].
-pub fn render(ui: &mut egui::Ui, rect: Rect, view: &DiskDetailView<'_>) -> Option<String> {
+///
+/// Q6: `dm_mount` is the dm click's `(backing partition, volume mount
+/// point)` overlay — the inspector rides it onto the selected partition,
+/// keeping `FILE USAGE ↗` live for a mounted encrypted/virtual drive.
+pub fn render(
+    ui: &mut egui::Ui,
+    rect: Rect,
+    view: &DiskDetailView<'_>,
+    dm_mount: Option<(&str, &str)>,
+) -> Option<String> {
     // The state borrows are statement-scoped (`ui.ctx()` borrows the ui):
     // load → paint → store, never held across a mutable paint call.
     let mut state = load_ui_state(ui.ctx());
@@ -256,6 +265,7 @@ pub fn render(ui: &mut egui::Ui, rect: Rect, view: &DiskDetailView<'_>) -> Optio
                     view.disk,
                     view.usage,
                     state.selected_partition.as_deref(),
+                    dm_mount,
                 ) {
                     if let Some(mount) =
                         inspector::paint_inspector(ui, insp_rect, &model, selected_span)
@@ -328,5 +338,10 @@ mod ledger_tests;
 // selection + click pinning).
 #[cfg(test)]
 mod map_tests;
+// Q5: the merged tab + box frame pins (one GUIDE_PRIMARY ink for the
+// selected tile's walls + the inspector perimeter; the box's right wall
+// snaps inside the scroll clip).
+#[cfg(test)]
+mod seam_tests;
 #[cfg(test)]
 mod tests;

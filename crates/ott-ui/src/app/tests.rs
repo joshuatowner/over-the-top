@@ -481,3 +481,18 @@ fn network_samples_drain_into_dotflow_on_wake() {
         "every elapsed network sample reaches the dotflow"
     );
 }
+
+/// NC5/Q1: the App plumbing pin — `take_frame_snapshot`'s `poll_home_ip`
+/// pushes the locator's settled answer into the shared surface state, so
+/// every lens's `home_geo()` rides the resolved city (the injected probe
+/// seam keeps it hermetic; live runs ride the real ipify fetch).
+#[test]
+fn app_plumbs_resolved_home_locator_into_home_geo() {
+    let (mut app, _cpu, _net) = live_app();
+    app.home_ip =
+        ott_core::geoip::HomeLocator::with_probe(Arc::new(|| Some((52.52f32, 13.405f32))));
+    app.home_ip.start();
+    app.home_ip.join();
+    app.take_frame_snapshot();
+    assert_eq!(app.global_net.home_geo(), (52.52, 13.405));
+}

@@ -1,8 +1,9 @@
 //! GN3 endpoint ledger panel: the framed process-grouped table (PROC /
 //! PID / CC / REMOTE ADDR : PORT / STATE) over the r2 grammar, with the
-//! dim-not-hide filter inks, the scrollable row viewport (U1: the
-//! `+N MORE ROWS` drop guard retired — every row is a wheel away) and the
-//! OWNERSHIP / GEO / CHURN footnotes pinned to the panel bottom.
+//! dim-not-hide filter inks and the scrollable row viewport (U1: the
+//! `+N MORE ROWS` drop guard retired — every row is a wheel away). Q4:
+//! the `OWNERSHIP` / `GEO` / `CHURN` footnote block is retired — the
+//! panel ends cleanly at the rows.
 //!
 //! Dim semantics (r2 renders): TIME_WAIT and unresolved-pid rows are
 //! base-dim (`#9A9A9A` ink, `#4D4D4D` bar); when any filter is active the
@@ -89,9 +90,6 @@ pub const CC_CELL_PAD: f32 = 12.0;
 pub const REMOTE_FLOOR_W: f32 = 150.0;
 /// The STATE column's floor (px): the right-aligned `T-WAIT` token + margin.
 pub const STATE_FLOOR_W: f32 = 44.0;
-/// Footnote block: lead + 3 lines.
-pub const FOOT_LEAD: f32 = 8.0;
-pub const FOOT_PITCH: f32 = 14.0;
 /// Below this panel width the table degrades to a note.
 pub const MIN_W: f32 = 360.0;
 /// Ledger caption (r2 verbatim).
@@ -141,10 +139,11 @@ pub fn cc_column(ctx: &egui::Context, rect: Rect, rows: &[LedgerRow]) -> Option<
     (want <= room).then_some(want)
 }
 
-/// The whole ledger column: framed panel, caption strip, column headers,
-/// grouped rows (drop-guarded) and the pinned footnotes. NC9: the row-hover
-/// pass writes [`GlobalNetworkState::set_ledger_hover`] every frame (the
-/// lenses resolve it to the arc + marker highlight).
+/// The whole ledger column: framed panel, caption strip, column headers
+/// and grouped rows (drop-guarded; Q4: the pinned footnotes are retired —
+/// the panel ends cleanly at the rows). NC9: the row-hover pass writes
+/// [`GlobalNetworkState::set_ledger_hover`] every frame (the lenses
+/// resolve it to the arc + marker highlight).
 pub fn paint_ledger(ui: &egui::Ui, rect: Rect, state: &mut GlobalNetworkState) {
     let ctx = ui.ctx();
     let painter = ui.painter();
@@ -194,10 +193,11 @@ pub fn paint_ledger(ui: &egui::Ui, rect: Rect, state: &mut GlobalNetworkState) {
     );
     let order: Vec<usize> = state.groups().into_iter().flat_map(|g| g.rows).collect();
     // U1: the rows live in a real vertical scroll viewport — the column
-    // header above and the footnote block below stay pinned, and every row
-    // is reachable by scrolling (the `+N MORE ROWS` drop guard is retired:
-    // overflow is scroll, never a truncation note). The theme's floating
-    // scrollbar rides the monochrome `fg_stroke` (white on hover) — the
+    // header above stays pinned and every row is reachable by scrolling
+    // (the `+N MORE ROWS` drop guard is retired: overflow is scroll, never
+    // a truncation note; Q4: the viewport runs to the panel bottom — the
+    // footnote block below is retired). The theme's floating scrollbar
+    // rides the monochrome `fg_stroke` (white on hover) — the
     // processes-list precedent.
     let vp = ledger_viewport(rect, order.len());
     let mut body_ui = egui::Ui::new(
@@ -240,45 +240,41 @@ pub fn paint_ledger(ui: &egui::Ui, rect: Rect, state: &mut GlobalNetworkState) {
         });
     state.set_ledger_hover(hovered);
     body_ui.spacing_mut().item_spacing = prev_spacing;
-    paint_footnotes(ui, rect, vp.footnotes_top, state);
 }
 
 /// U1: the pure scroll-viewport split (the `ledger_plan` successor): the
-/// rows viewport between the pinned column header and the pinned footnote
-/// block, the full row-stack extent it scrolls over, and the footnote
-/// anchor. When the rows fit, the viewport hugs the stack and the footnotes
-/// trail it (the PA5 GN-5 sparse-sample grammar); when they overflow, the
-/// viewport bottoms out above the pinned footnotes and every row stays
-/// reachable by scrolling — the `+N MORE ROWS` drop guard is retired.
+/// rows viewport under the pinned column header and the full row-stack
+/// extent it scrolls over. When the rows fit, the viewport hugs the stack
+/// (the PA5 GN-5 sparse-sample grammar); when they overflow, the viewport
+/// runs to the panel bottom and every row stays reachable by scrolling —
+/// the `+N MORE ROWS` drop guard and the Q4-retired footnote block are
+/// both gone.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct LedgerViewport {
     /// The scroll viewport (rows clip here; the header sits above, the
-    /// footnote block below).
+    /// panel frame closes below).
     pub viewport: Rect,
     /// Full row-stack extent (`row_count * ROW_PITCH`) — the scroll
     /// content the viewport carries.
     pub content_height: f32,
-    /// Anchor the footnote block trails from (first line centre =
-    /// `footnotes_top + FOOT_LEAD`).
-    pub footnotes_top: f32,
 }
 
 /// Pure ledger scroll budget for `rect` over `row_count` rows: the viewport
-/// spans from the row-stack head down to the stack tail when the rows fit
-/// (the footnotes trail it), or to the pinned footnote anchor when they
-/// overflow. Degenerate rects clamp instead of inverting.
+/// spans from the row-stack head down to the stack tail when the rows fit,
+/// or to the panel bottom inset when they overflow (Q4: the footnote block
+/// is retired — the rows run to the frame). Degenerate rects clamp instead
+/// of inverting.
 pub fn ledger_viewport(rect: Rect, row_count: usize) -> LedgerViewport {
     let rows_top = rect.min.y + CAP_H + COLS_H + 2.0;
-    let pinned = rect.max.y - (FOOT_LEAD + 3.0 * FOOT_PITCH);
+    let bottom_edge = rect.max.y - 2.0;
     let content_height = row_count as f32 * ROW_PITCH;
-    let bottom = (rows_top + content_height).min(pinned).max(rows_top);
+    let bottom = (rows_top + content_height).min(bottom_edge).max(rows_top);
     LedgerViewport {
         viewport: Rect::from_min_max(
             Pos2::new(rect.min.x, rows_top),
             Pos2::new(rect.max.x, bottom),
         ),
         content_height,
-        footnotes_top: bottom,
     }
 }
 
@@ -450,36 +446,5 @@ fn row_inks(filtered_out: bool, dim_base: bool) -> (Color32, Color32, Color32, C
             theme::INK_PRIMARY,
             theme::PRIMARY,
         )
-    }
-}
-
-/// The pinned footnotes: OWNERSHIP coverage, the geo lens line, the CHURN
-/// caveat (r2 verbatim grammar, counts live over the sample).
-fn paint_footnotes(ui: &egui::Ui, rect: Rect, rows_bottom: f32, state: &GlobalNetworkState) {
-    let ctx = ui.ctx();
-    let painter = ui.painter();
-    let resolved = state.rows().iter().filter(|r| r.row.pid.is_some()).count();
-    let ownership = format!(
-        "OWNERSHIP   {resolved}/{} rows resolved · pid — = another user / kernel (no elevation)",
-        state.rows().len()
-    );
-    let geo = match state.geo() {
-        ott_core::GeoStatus::Loaded { .. } => format!(
-            "GEO   {} remote row unresolved (—) · LOCAL = RFC1918/broadcast, no DB lookup",
-            state.geo_unresolved()
-        ),
-        _ => "GEO-OFFLINE · country column degrades to — · no DB loaded".to_owned(),
-    };
-    let churn = "CHURN   TIME_WAIT listed but excluded from the EST count (60 s window)";
-    for (i, line) in [ownership, geo, churn.to_owned()].into_iter().enumerate() {
-        let cy = rows_bottom + FOOT_LEAD + i as f32 * FOOT_PITCH;
-        label_node(ctx, &line);
-        painter.text(
-            Pos2::new(rect.min.x + ROW_PAD_X, cy),
-            Align2::LEFT_CENTER,
-            &line,
-            theme::exo(theme::MICRO_SIZE),
-            theme::INK_DIM,
-        );
     }
 }

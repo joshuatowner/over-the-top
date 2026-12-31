@@ -197,7 +197,7 @@ impl eframe::App for VerifyApp {
             id: "disk",
         };
         let _ = show_detail_shell(ui, ui.max_rect(), &spec, &mut |ui, rect| {
-            let _ = disk_detail::render(ui, rect, &view);
+            let _ = disk_detail::render(ui, rect, &view, None);
         });
     }
 }

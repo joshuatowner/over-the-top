@@ -1,9 +1,10 @@
 //! FU5 unit tests: the shared cell model (sized children, subdivision
 //! branch, boundary footnote), the pure sunburst polar math (geom, hit-test,
-//! tessellation), the FU3 depth wiring, the FUP1 sliver gate + mesh
+//! tessellation), the FU3 depth wiring, the FUP1→Q8 sliver rollup + mesh
 //! containment, the treemap flatten/re-rank + area conservation, the
 //! tooltip grammar and the painted interaction parity (click-to-drill +
-//! cursor) through the two-pass click harness.
+//! cursor) through the two-pass click harness. The Q8 `"OTHER"` rollup has
+//! its own sibling file ([`super::sunburst_other_tests`]).
 
 use eframe::egui::{self, Color32, Pos2, Rect, Vec2};
 
@@ -313,12 +314,14 @@ fn sunburst_depth_wiring_tiles_the_tree() {
     assert!(paints1.iter().all(|p| p.ring == 0));
 }
 
-/// FUP1: the sliver gate — a deep telescoped arc under `MIN_ARC_PX` of
-/// outer-edge length (here ~0.7 px: the solver floors a 0.001 GB kid at
-/// 0.03 rad inside its 0.57-rad parent wedge, scaled to screen) neither
-/// allocates nor recurses, while its wide siblings tile every ring.
+/// FUP1→Q8: a deep telescoped arc under the rollup gate (here ~0.6 px of
+/// own-edge arc: the solver floors a 0.001 GB kid at 0.03 rad inside its
+/// 0.57-rad parent wedge, scaled to screen) never draws its own wedge and
+/// its subtree never unrolls — the sliver's exact bytes ride its ring's
+/// ONE `"OTHER"` aggregate instead, while the wide siblings tile every
+/// ring.
 #[test]
-fn allocate_skips_subpixel_slivers_and_their_subtrees() {
+fn allocate_folds_subpixel_slivers_into_the_other_rollup() {
     const GB: f64 = 1_000_000_000.0;
     let node = |parent: u32, name: &str, size: f64| FileNode {
         parent,
@@ -341,28 +344,38 @@ fn allocate_skips_subpixel_slivers_and_their_subtrees() {
     ];
     let state = FileUsageState::from_arena("~", nodes, vec![], None, ScanState::Completed);
     let g = viz::sunburst::geom(body(), 3);
-    let ids: Vec<u32> = viz::sunburst::allocate(&state, &g, 3)
-        .iter()
-        .map(|p| p.idx)
-        .collect();
+    let paints = viz::sunburst::allocate(&state, &g, 3);
+    let ids: Vec<u32> = paints.iter().map(|p| p.idx).collect();
     assert!(
         ids.contains(&1) && ids.contains(&2) && ids.contains(&3) && ids.contains(&6),
         "the wide arcs tile every ring: {ids:?}"
     );
     assert!(
         !ids.contains(&4),
-        "the 0.7 px sliver never allocates: {ids:?}"
+        "the 0.6 px sliver never draws its own wedge: {ids:?}"
     );
     assert!(
         !ids.contains(&5),
-        "the sliver's subtree never recurses: {ids:?}"
+        "the sliver's subtree never unrolls: {ids:?}"
     );
+    let other = paints
+        .iter()
+        .find(|p| p.aggregate.is_some())
+        .expect("the sliver rolls into ONE OTHER wedge");
+    assert_eq!(other.idx, viz::sunburst::OTHER_IDX);
+    assert_eq!(other.ring, 1);
+    let agg = other.aggregate.as_ref().expect("checked above");
+    assert_eq!(agg.members, 1);
+    assert_eq!(agg.bytes, 1_000_000, "0.001 GB, exact");
+    assert_eq!(agg.total, 9_000_000_000, "8.999 + 0.001 GB");
 }
 
-/// FUP1: `ring_mesh` drops sub-pixel slivers (a 0.0001-rad arc ≈ 0.03 px
-/// contributes zero vertices) and every remaining vertex is finite and
-/// strictly inside `outer + 1.0 px` of the center — the mesh can never
-/// spike off-screen the way the old `convex_polygon` feathering did.
+/// FUP1: `ring_mesh` drops sub-pixel NON-aggregate slivers (a 0.0001-rad
+/// arc ≈ 0.03 px contributes zero vertices) and every remaining vertex is
+/// finite and strictly inside `outer + 1.0 px` of the center — the mesh can
+/// never spike off-screen the way the old `convex_polygon` feathering did.
+/// (The Q8 aggregate exemption has its own pin in
+/// [`super::sunburst_other_tests`].)
 #[test]
 fn ring_mesh_skips_slivers_and_stays_inside_the_disc() {
     let g = viz::sunburst::geom(body(), 2);
@@ -376,6 +389,7 @@ fn ring_mesh_skips_slivers_and_stays_inside_the_disc() {
         outer: g.radii[2] as f64,
         start: 0.5,
         end: 0.5 + 0.0001,
+        aggregate: None,
     };
     let mut with_sliver = paints.clone();
     with_sliver.push(sliver);

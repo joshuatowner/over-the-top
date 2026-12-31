@@ -28,7 +28,8 @@ fn layout_ctx() -> egui::Context {
 }
 
 /// The r2 hero contract: 12 EST · 3 LISTEN · 2 UDP · 1 TIME_WAIT over the
-/// §6 table, Partial ownership + GEO LOADED chips, `18 rows · 1 Hz` meta.
+/// §6 table over the Partial-coverage + loaded-geo model state (Q4 retired
+/// the chips that used to announce them), `18 rows · 1 Hz` meta.
 #[test]
 fn mock_hero_counts_and_meta() {
     let state = mock();
@@ -258,12 +259,14 @@ fn pill_hover_points_hand() {
     assert_eq!(icon, egui::CursorIcon::PointingHand);
 }
 
-/// NC7 declutter regression: the surface keeps the one quiet DB-IP credit
-/// in its footer and paints none of the retired chrome — the proto/state/cc
-/// filter captions, the `REMOTE COUNTRIES` tally, the map legend, the
-/// pinned `SCOPE` band and the `socket-table` surface note are all gone.
-/// The ledger's own STATE/CC column headers survive (the filters went, the
-/// columns did not).
+/// NC7 + Q4 declutter regression: the surface keeps the one quiet DB-IP
+/// credit in its footer and paints none of the retired chrome — the
+/// proto/state/cc filter captions, the `REMOTE COUNTRIES` tally, the map
+/// legend, the pinned `SCOPE` band and the `socket-table` surface note are
+/// all gone, and Q4 retired the `PARTIAL-OWNERSHIP` / `GEO LOADED` header
+/// chips, the ledger's `OWNERSHIP` / `GEO` / `CHURN` footnotes and the
+/// separator bar above the credit. The ledger's own STATE/CC column headers
+/// survive (the filters went, the columns did not).
 #[test]
 fn decluttered_surface_keeps_only_the_credit_footer() {
     let ctx = layout_ctx();
@@ -300,13 +303,16 @@ fn decluttered_surface_keeps_only_the_credit_footer() {
         texts.iter().any(|t| t == chrome::GEO_CREDIT),
         "the footer credit must survive the declutter: {texts:?}"
     );
-    // Every retired string is gone — captions, bands and notes alike.
+    // Every retired string is gone — captions, bands and notes alike
+    // (Q4: the header chips joined the retired chrome).
     for retired in [
         "PROTO",
         "REMOTE COUNTRIES",
         "SCOPE",
         "arc = ESTABLISHED flow",
         "remote endpoint",
+        "PARTIAL-OWNERSHIP",
+        "GEO LOADED",
     ] {
         assert!(
             !texts.iter().any(|t| t == retired),
@@ -324,6 +330,27 @@ fn decluttered_surface_keeps_only_the_credit_footer() {
             "the retired {retired:?} run must stay gone: {texts:?}"
         );
     }
+    // Q4: the ledger ends cleanly — the OWNERSHIP / GEO / CHURN footnote
+    // block is retired (the mock's Partial coverage + loaded geo would
+    // have painted all three).
+    for retired in ["OWNERSHIP", "GEO", "CHURN"] {
+        assert!(
+            !texts.iter().any(|t| t.starts_with(retired)),
+            "the retired {retired:?} footnote must stay gone: {texts:?}"
+        );
+    }
+    // Q4: the footer keeps only the quiet credit text — the separator bar
+    // above it is retired (no line shape rides the footer band).
+    let footer_top = rect.max.y - chrome::FOOTER_H;
+    assert!(
+        !output.shapes.iter().any(|cs| match &cs.shape {
+            eframe::egui::epaint::Shape::LineSegment { points, .. } => points
+                .iter()
+                .any(|p| p.y >= footer_top - 0.5 && p.y <= rect.max.y),
+            _ => false,
+        }),
+        "the retired footer separator must stay gone"
+    );
     // The ledger's columns survive the filter removal (the filter band
     // went; the table grammar did not).
     assert!(

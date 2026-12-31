@@ -143,6 +143,10 @@ fn paint_tile(
         // A1 seamless tab merge: the #282828 fill extends flush down to the
         // band bottom (the inspector's top rule lands there in DD3 and is
         // masked under the tile), capped by the 2 px white cap + rule walls.
+        // Q5: the walls snap to the fill's edge columns — left rides
+        // `body.min.x` (the fill's first column), right one pixel inside
+        // `body.max.x` (the fill's last column, the inspector perimeter's
+        // right-wall rule) — one continuous GUIDE_PRIMARY merged frame.
         let full = Rect::from_min_size(body.min, Vec2::new(slot.width, rect.max.y - body.min.y));
         painter.rect_filled(full, theme::RADIUS_SHARP, theme::CARD_SELECTED);
         painter.rect_filled(
@@ -150,7 +154,7 @@ fn paint_tile(
             theme::RADIUS_SHARP,
             theme::PRIMARY,
         );
-        for wx in [body.min.x, body.max.x] {
+        for wx in [body.min.x, body.max.x - 1.0] {
             painter.vline(
                 wx,
                 (body.min.y + CAP_H)..=rect.max.y,

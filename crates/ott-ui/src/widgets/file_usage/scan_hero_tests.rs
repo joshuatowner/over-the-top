@@ -1,7 +1,7 @@
 //! DF9 contract tests: the honest approximate completion percent (the
 //! `bytes_seen` / statvfs `used_bytes` ratio, clamped to 0..=99 and hidden
 //! without a denominator) and the headless scanning-strip paint — the
-//! `GB SCANNED` hero + `~<pct>%` bar fire only when the mount-root scan
+//! `GB SCANNED` hero + `∼<pct>%` bar fire only when the mount-root scan
 //! knows its denominator, and the terminal strip keeps the volume story
 //! with no approximation leaking into it.
 
@@ -135,7 +135,7 @@ fn scanning(used: Option<u64>, seen: u64) -> FileUsageState {
 }
 
 /// DF9: the scanning strip with a known denominator tells the live scanned
-/// story — the bold-white `GB SCANNED` hero, the `~<pct>%` approximation in
+/// story — the bold-white `GB SCANNED` hero, the `∼<pct>%` approximation in
 /// quiet ink (an estimate, not a verdict), and the completion bar in the
 /// volume bar's seat geometry with its fill at the honest fraction.
 #[test]
@@ -151,7 +151,7 @@ fn scanning_strip_paints_the_scanned_hero_and_the_honest_bar() {
     assert_eq!(hero.color, theme::PRIMARY, "bold white headline");
     assert_eq!(hero.size, theme::TITLE_SIZE);
     assert_eq!(hero.family, "Exo-Bold");
-    let pct = probe.texts.iter().find(|t| t.text == "~25%").expect("~25%");
+    let pct = probe.texts.iter().find(|t| t.text == "∼25%").expect("∼25%");
     assert_eq!(pct.color, theme::INK_SUB, "quiet ink — an estimate");
     assert_eq!(pct.size, theme::LABEL_SIZE);
     assert_eq!(pct.family, "Exo");
@@ -195,14 +195,17 @@ fn scanning_strip_without_a_denominator_paints_no_percentage() {
 }
 
 /// DF9: the terminal strip is untouched — the §9 mock's completed frame
-/// still tells the volume story once (`25%` used, one track), and no `~`
-/// approximation leaks into the settled state.
+/// still tells the volume story once (`25%` used, one track), and no `∼`
+/// (or ASCII `~`) approximation leaks into the settled state.
 #[test]
 fn completed_strip_keeps_the_volume_story_and_no_approximation() {
     let mut state = FileUsageState::mock_completed();
     let probe = paint_strip(&mut state);
     assert!(
-        probe.texts.iter().all(|t| !t.text.contains('~')),
+        probe
+            .texts
+            .iter()
+            .all(|t| !t.text.contains('~') && !t.text.contains('∼')),
         "no scan approximation in the terminal state"
     );
     assert!(

@@ -59,7 +59,7 @@ fn small_tile_pin_switches_inspector_and_file_usage_target() {
     };
     let ctx = themed_ctx();
     // The default selection pins the highest-usage mounted p3 `/` …
-    let model = inspector::inspector_model(&d, &u, None).expect("default model");
+    let model = inspector::inspector_model(&d, &u, None, None).expect("default model");
     assert_eq!(model.name, "nvme0n1p3");
     assert_eq!(model.mount.as_deref(), Some("/"));
     // … and the painted `FILE USAGE ↗` chip hands `/` back.
@@ -96,8 +96,8 @@ fn small_tile_pin_switches_inspector_and_file_usage_target() {
     });
     assert_eq!(state.selected_partition.as_deref(), Some("nvme0n1p1"));
     // … the inspector now pins p1 and the FILE USAGE target follows.
-    let model =
-        inspector::inspector_model(&d, &u, state.selected_partition.as_deref()).expect("pinned");
+    let model = inspector::inspector_model(&d, &u, state.selected_partition.as_deref(), None)
+        .expect("pinned");
     assert_eq!(model.name, "nvme0n1p1");
     assert_eq!(model.mount.as_deref(), Some("/boot/efi"));
     let mut opened: Option<String> = None;
@@ -109,6 +109,61 @@ fn small_tile_pin_switches_inspector_and_file_usage_target() {
         },
     );
     assert_eq!(opened.as_deref(), Some("/boot/efi"));
+}
+
+/// Q6: a dm-crypt/LUKS/LVM click opens the backing physical disk with its
+/// backing partition pre-selected; the clicked volume's mount point rides
+/// that partition's inspector (the kernel join never mounts the LUKS
+/// container itself), so the `FILE USAGE ↗` chip is live and hands the
+/// volume's mount back. The overlay never rides a partition the user did
+/// not select, and the kernel's own mount story always outranks it —
+/// without the overlay the unmounted backing partition carries no chip
+/// (the old dead-end story).
+#[test]
+fn dm_volume_mount_keeps_file_usage_live_on_the_backing_partition() {
+    let (d, u) = (disk("nvme0n1"), mock_partition_usage("nvme0n1"));
+    // The unmounted p2 (the LUKS-container analog): the overlay rides it …
+    let model =
+        inspector::inspector_model(&d, &u, Some("nvme0n1p2"), Some(("nvme0n1p2", "/mnt/crypt")))
+            .expect("model");
+    assert_eq!(model.mount.as_deref(), Some("/mnt/crypt"));
+    assert_eq!(inspector::inspector_title(&model), "MSR · /mnt/crypt");
+    // … but never a partition the user did not select …
+    let model =
+        inspector::inspector_model(&d, &u, Some("nvme0n1p2"), Some(("nvme0n1p1", "/mnt/x")))
+            .expect("model");
+    assert_eq!(model.mount, None);
+    // … and the kernel's own mount story always outranks the overlay.
+    let model =
+        inspector::inspector_model(&d, &u, Some("nvme0n1p1"), Some(("nvme0n1p1", "/mnt/x")))
+            .expect("model");
+    assert_eq!(model.mount.as_deref(), Some("/boot/efi"));
+    // The painted chip on the overlay-attached model is live and hands the
+    // volume's mount back; the overlay-free model paints no chip at all.
+    let model =
+        inspector::inspector_model(&d, &u, Some("nvme0n1p2"), Some(("nvme0n1p2", "/mnt/crypt")))
+            .expect("model");
+    let bare = inspector::inspector_model(&d, &u, Some("nvme0n1p2"), None).expect("model");
+    let ctx = themed_ctx();
+    let insp_rect = Rect::from_min_size(Pos2::ZERO, Vec2::new(1180.0, inspector::INSPECTOR_H));
+    let mut opened: Option<String> = None;
+    click_at(
+        insp_rect,
+        inspector::file_usage_chip(&ctx, insp_rect).center(),
+        |ui| {
+            opened = inspector::paint_inspector(ui, insp_rect, &model, None);
+        },
+    );
+    assert_eq!(opened.as_deref(), Some("/mnt/crypt"));
+    let mut opened: Option<String> = None;
+    click_at(
+        insp_rect,
+        inspector::file_usage_chip(&ctx, insp_rect).center(),
+        |ui| {
+            opened = inspector::paint_inspector(ui, insp_rect, &bare, None);
+        },
+    );
+    assert_eq!(opened, None, "an unmounted partition paints no chip");
 }
 
 /// DD5 pin 3: the S2 `SMART ↗` micro-link click opens the dedicated

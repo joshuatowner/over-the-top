@@ -4,7 +4,7 @@
 //! (`PartitionInfo::used_bytes`, joined at open from the last good
 //! deep-dive frame): the walked byte count and statvfs used diverge
 //! (hardlinks, mid-walk deletes, reserved blocks), so the fill clamps to
-//! 0.99 and the label carries `~` — the walk never claims 100% before it
+//! 0.99 and the label carries `∼` — the walk never claims 100% before it
 //! ends (E14 §3). No denominator → no bar, no percentage: the right-zone
 //! sweep stays the indeterminate marker (E09 §5 rule 1 — never a guessed
 //! zero). The terminal states never paint this hero (the strip settles
@@ -31,7 +31,7 @@ pub fn scan_progress_pct(bytes_seen: u64, used_bytes: u64) -> Option<u8> {
 
 /// DF9: paints the scanning hero run from `x0` on the strip centerline
 /// `cy` — `<bytes_seen> GB SCANNED` bold white, then (denominator known)
-/// the completion bar in the volume bar's seat geometry with a `~<pct>%`
+/// the completion bar in the volume bar's seat geometry with a `∼<pct>%`
 /// label. Returns the x after the run (+ [`partition::PART_GAP`], so the
 /// counters land clear of it).
 pub fn paint_scanning_hero(
@@ -71,7 +71,7 @@ pub fn paint_scanning_hero(
         Vec2::new(track.width() * (pct as f32 / 100.0), track.height()),
     );
     painter.rect_filled(fill, theme::RADIUS_SHARP, theme::PRIMARY);
-    let pct_s = format!("~{pct}%");
+    let pct_s = format!("∼{pct}%");
     label_node(ctx, &pct_s);
     let pct_font = theme::exo(theme::LABEL_SIZE);
     painter.text(

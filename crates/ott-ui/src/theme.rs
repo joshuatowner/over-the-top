@@ -237,4 +237,43 @@ mod tests {
         assert_eq!(RADIUS_SHARP, 0.0);
         assert_eq!(RADIUS_MAX, 2.0);
     }
+
+    /// Q7: the approximate-numeric prefix `∼` (U+223C, the vertically
+    /// centered math tilde) must resolve through every named Exo family's
+    /// fallback chain — Exo's ASCII `~` rides raised near cap height, so
+    /// the scan/volume readouts (`∼64%`, `∼185.2 GB`) paint `∼` instead,
+    /// and Hack closes the chain (Exo and Ubuntu-Light lack the glyph).
+    /// Every such readout paints with a named Exo family, never the
+    /// proportional one. A font swap that drops it would silently tofu the
+    /// readouts, so its presence is pinned here — and Exo ALONE must not
+    /// carry it, proving the fallback chain is load-bearing.
+    #[test]
+    fn approximation_tilde_resolves_through_the_exo_chains() {
+        let ctx = eframe::egui::Context::default();
+        ctx.set_fonts(font_definitions());
+        for (name, _) in EXO_WEIGHTS {
+            let font_id = FontId::new(LABEL_SIZE, FontFamily::Name((*name).into()));
+            assert!(
+                ctx.fonts_mut(|fonts| fonts.has_glyph(&font_id, '∼')),
+                "U+223C must resolve through the {name} chain"
+            );
+        }
+        // Exo alone lacks U+223C — the Hack fallback is what resolves it.
+        let mut solo = FontDefinitions::default();
+        solo.font_data.insert(
+            "SoloExo".to_owned(),
+            Arc::new(FontData::from_static(EXO_REGULAR)),
+        );
+        solo.families.insert(
+            FontFamily::Name("SoloExo".into()),
+            vec!["SoloExo".to_owned()],
+        );
+        let solo_ctx = eframe::egui::Context::default();
+        solo_ctx.set_fonts(solo);
+        let solo_font = FontId::new(LABEL_SIZE, FontFamily::Name("SoloExo".into()));
+        assert!(
+            !solo_ctx.fonts_mut(|fonts| fonts.has_glyph(&solo_font, '∼')),
+            "Exo alone must not carry U+223C — the fallback chain does the work"
+        );
+    }
 }

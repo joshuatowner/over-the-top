@@ -64,6 +64,11 @@ pub(super) struct Overlays {
     /// deep-dive surface — queued by `open_disk_detail`, consumed by the
     /// shell's first paint (`None` for normal disks).
     pub(super) disk_preselect: Option<String>,
+    /// Q6: the dm click's (backing partition, mounted volume's mount
+    /// point) overlay — the deep-dive's inspector rides it onto the
+    /// selected partition, keeping `FILE USAGE ↗` live for the encrypted
+    /// volume (`None` for normal disk clicks; clears with the shell).
+    pub(super) disk_dm_mount: Option<(String, String)>,
     /// DD5: last good deep-dive frame for the open shell (re-sampled per
     /// frame under the never-block contract; `None` before the first
     /// successful sample).
@@ -95,6 +100,7 @@ impl Overlays {
             ),
             disk_detail: None,
             disk_preselect: None,
+            disk_dm_mount: None,
             disk_frame: None,
             file_usage: None,
             global_net_open: false,
@@ -103,39 +109,6 @@ impl Overlays {
 }
 
 impl OverTheTopApp {
-    /// DD5/DF4: resolve a clicked partition label to the disk the Deep-Dive
-    /// opens + the partition to pre-select (never-block `try_lock` — a busy
-    /// provider means the click opens nothing this frame, T6 contract).
-    /// DF3: a volume-name miss falls through to the macOS mount-table
-    /// resolver; DF4: a `dm-*`/`mapper/*` encrypted or LVM row falls
-    /// through to its backing physical disk.
-    pub(super) fn resolve_disk_target(&mut self, label: &str) -> Option<(String, Option<String>)> {
-        let mut provider = self.provider.try_lock().ok()?;
-        let disks = provider.sample_disk_inventory();
-        if let Some(disk) = super::panels::parent_disk_for(label, &disks) {
-            return Some((disk, None));
-        }
-        if let Some(disk) = ott_core::disk_deep::volume_owner(label, &disks) {
-            return Some((disk, None));
-        }
-        ott_core::disk_deep::dm_backing(label, &disks)
-            .map(|backing| (backing.disk, backing.partition))
-    }
-
-    /// DD5: open the Disk Deep-Dive shell for a clicked partition label —
-    /// resolved onto the parent physical disk; the key-toggled shells
-    /// yield to the click. DF4: a dm-crypt/LUKS/LVM click also queues its
-    /// backing partition for pre-selection (consumed by the shell's first
-    /// paint); a label no path resolves opens nothing.
-    pub(super) fn open_disk_detail(&mut self, label: &str) {
-        if let Some((disk, partition)) = self.resolve_disk_target(label) {
-            self.overlays.disk_detail = Some(disk);
-            self.overlays.disk_preselect = partition;
-            self.overlays.sysinfo_open = false;
-            self.overlays.settings_open = false;
-        }
-    }
-
     /// GN6: open the Global Network pop-out shell from the embedded lens's
     /// trigger — the key-toggled shells yield to the click (slot contract);
     /// the shell renders the same shared [`widgets::global_network::GlobalNetworkState`]
@@ -292,106 +265,6 @@ impl OverTheTopApp {
         }
         if close {
             self.overlays.settings_open = false;
-        }
-    }
-
-    /// DD5: the Disk Deep-Dive detail shell — a blob/row click on the
-    /// dashboard opens it for the parent physical disk (`panels.rs`
-    /// resolves the label); `Esc`/✕ closes. While open, the inventory +
-    /// SMART + usage join re-sample per frame under the never-block
-    /// `try_lock` contract (a busy provider keeps the last good frame),
-    /// and the I/O band reads the app-owned 1 Hz [`ott_core::DiskIoTracker`]
-    /// ring. Auto-closes when the disk leaves the inventory (unplug).
-    pub(super) fn paint_disk_detail_shell(&mut self, ui: &mut egui::Ui, screen: egui::Rect) {
-        let Some(name) = self.overlays.disk_detail.clone() else {
-            return;
-        };
-        // T35: the process-detail modal owns the overlay slot.
-        if self.overlays.process_detail.is_some() {
-            return;
-        }
-        // FU6: the File Usage shell (launched from this sheet's `ANALYZE
-        // USAGE` trigger) owns the screen while open — this shell keeps
-        // its frame state frozen and yields the draw slot, resuming when
-        // the child closes (Esc/✕).
-        if self.overlays.file_usage.is_some() {
-            return;
-        }
-        // Never-block re-sample while open: the guard drops before the
-        // shell paints, so the frame write is a plain `&mut self` call.
-        if let Ok(mut provider) = self.provider.try_lock() {
-            match provider
-                .sample_disk_inventory()
-                .into_iter()
-                .find(|d| d.name == name)
-            {
-                Some(disk) => {
-                    let smart = provider.smart_snapshot(&disk.name).unwrap_or_else(|| {
-                        ott_core::SmartSnapshot::unavailable(
-                            &disk.name,
-                            ott_core::SmartUnavailableReason::NoClient,
-                        )
-                    });
-                    let usage = provider.sample_partition_usage();
-                    self.overlays.disk_frame = Some(DiskFrame { disk, smart, usage });
-                }
-                // The disk left the inventory (unplug/teardown): close
-                // cleanly instead of rendering a stale frame.
-                None => {
-                    self.overlays.disk_detail = None;
-                    self.overlays.disk_frame = None;
-                    return;
-                }
-            }
-        }
-        let Some(frame) = self.overlays.disk_frame.as_ref() else {
-            // Provider busy on the very first frame: the shell simply
-            // does not paint yet (never a blank flash).
-            return;
-        };
-        // The 60 s window: the tracker ring, oldest → newest.
-        let io: Vec<ott_core::DiskIoSample> = self
-            .disk_io
-            .history(&name)
-            .map(|ring| ring.iter().copied().collect())
-            .unwrap_or_default();
-        let view = widgets::disk_detail::DiskDetailView {
-            disk: &frame.disk,
-            smart: &frame.smart,
-            usage: &frame.usage,
-            io: &io,
-        };
-        let title = widgets::disk_detail::shell_title(&name);
-        let spec = widgets::detail_shell::ShellSpec {
-            mode: self.config.detail_window_mode,
-            title: &title,
-            meta: "",
-            panel_size: egui::Vec2::new(1120.0, 720.0),
-            id: "disk",
-        };
-        // DF4: a dm-crypt/LUKS/LVM click pre-selects its backing
-        // partition — pin it into the surface's persisted UI state before
-        // the first paint (one-shot: `take` clears the queue; a pin the
-        // disk no longer claims degrades to the default selection).
-        if let Some(part) = self.overlays.disk_preselect.take() {
-            let mut state = widgets::disk_detail::load_ui_state(ui.ctx());
-            state.selected_partition = Some(part);
-            widgets::disk_detail::store_ui_state(ui.ctx(), &state);
-        }
-        // FU6: the sheet's `ANALYZE USAGE` trigger hands back the clicked
-        // mount point (E14 T1); the closure captures it for the dispatch
-        // below.
-        let mut analyzed: Option<String> = None;
-        let close = widgets::detail_shell::show_detail_shell(ui, screen, &spec, &mut |ui, rect| {
-            analyzed = widgets::disk_detail::render(ui, rect, &view);
-        });
-        if close {
-            self.overlays.disk_detail = None;
-            self.overlays.disk_frame = None;
-        } else if let Some(mount) = analyzed {
-            // The deep-dive sheet stays open underneath; the File Usage
-            // shell stacks above it from the next paint pass.
-            self.open_file_usage(&mount);
         }
     }
 

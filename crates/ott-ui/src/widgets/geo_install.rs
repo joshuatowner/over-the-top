@@ -26,7 +26,7 @@ pub const LENS_BUTTON_LABEL: &str = "DOWNLOAD GEOIP DB";
 /// The attribution caption under the lens button (T6a: the download target
 /// is the DB-IP Lite City file, ~25 MB gzipped; the full CC BY 4.0 credit
 /// line lands with T6b).
-pub const DB_IP_CAPTION: &str = "DB-IP Lite City · ~60 MB · CC BY 4.0";
+pub const DB_IP_CAPTION: &str = "DB-IP Lite City · ∼60 MB · CC BY 4.0";
 /// Button height (the sharp action grammar).
 pub const BTN_H: f32 = 24.0;
 /// Button side padding.

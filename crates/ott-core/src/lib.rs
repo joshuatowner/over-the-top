@@ -53,7 +53,7 @@ pub use config::{
     MAX_SUNBURST_DEPTH, MAX_TREEMAP_DEPTH, MIN_POLL_INTERVAL_MS, MIN_SUNBURST_DEPTH,
     MIN_TREEMAP_DEPTH,
 };
-pub use disk::{build_partitions, InodeCounts, PartitionInfo, RawPartition};
+pub use disk::{build_partitions, display_label, InodeCounts, PartitionInfo, RawPartition};
 pub use disk_deep::{
     mock_partition_usage, Bus, DiskClass, DiskInventoryProvider, DiskPartition, MockDiskInventory,
     PartitionUsage, PhysicalDisk, SysfsDiskInventory,

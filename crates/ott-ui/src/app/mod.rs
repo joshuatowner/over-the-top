@@ -11,12 +11,12 @@ mod alerts_metrics;
 mod alerts_pills;
 mod alerts_rows;
 mod cadence;
-/// P7: the calm-instrument lane — the poller thread's calm grid + the
-/// latest-value delivery slots (zero `/proc` on the UI thread).
+/// P7: the calm-instrument lane — calm grid + latest-value delivery slots.
 mod calm;
-/// UN5: the DIAG probe-run driver (bounded real-probe sweep off the UI
-/// thread; drained per frame while the hub's DIAG tab renders).
+/// UN5: the DIAG probe-run driver (bounded real-probe sweep; drained per frame).
 mod diag;
+/// Q6/DD5: the Disk Deep-Dive shell dispatch (click + the dm mount overlay).
+mod disk_shell;
 mod file_usage;
 /// PA10: the GeoIP one-click download wiring (downloader handle + the
 /// Ready-edge resolver hot-reload).

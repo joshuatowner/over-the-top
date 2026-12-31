@@ -12,7 +12,7 @@
 //!
 //! State grammar (E14 §3, DF9): [`ScanState::Scanning`] tells the live
 //! scanned story — counters, the `GB SCANNED` hero and, on a mount-root
-//! scan with the statvfs denominator known, the honest `~<pct>%` bar
+//! scan with the statvfs denominator known, the honest `∼<pct>%` bar
 //! (clamped to 99, never a completion claim); terminal states settle the
 //! strip into the determinate volume readout. Chips fire for abnormals.
 //!

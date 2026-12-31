@@ -7,7 +7,7 @@
 //! Geometry follows the `05_file_usage_r2` sheets: one 34px top strip, the
 //! 26px breadcrumb band and a clean 6px gap before the two-column body (FUP2:
 //! no full-width rule bridging the panels). While walking the strip tells the
-//! live scanned story (DF9: `<bytes_seen> GB SCANNED` + the honest `~<pct>%`
+//! live scanned story (DF9: `<bytes_seen> GB SCANNED` + the honest `∼<pct>%`
 //! approximation off the statvfs denominator, clamped to 99 — never a fake
 //! completion); terminal states settle into the volume's real statvfs story
 //! (`used/total GB · bar · %`), shown exactly once.
@@ -163,7 +163,7 @@ pub fn paint_header_band(ui: &mut egui::Ui, content: Rect, state: &mut FileUsage
 
 /// The unified top strip (FUP2 + DF9): while scanning, the live scanned
 /// story — [`scan_hero::paint_scanning_hero`]'s `<bytes_seen> GB SCANNED`
-/// hero + the honest `~<pct>%` bar when the statvfs denominator is known;
+/// hero + the honest `∼<pct>%` bar when the statvfs denominator is known;
 /// the terminal states tell the volume story once — the partition's
 /// `used/total GB · bar · %` via [`partition::paint_inline`] when the stats
 /// are known, else the summary hero — with the `DIRS · FILES` counters right
@@ -176,7 +176,7 @@ pub fn paint_stats(ui: &mut egui::Ui, rect: Rect, state: &mut FileUsageState) ->
     let cy = top + STATS_H / 2.0 - 1.0;
     let scanning = matches!(state.state(), ScanState::Scanning);
     // Hero zone (DF9): while scanning, the strip tells the live scanned
-    // story — the `<bytes_seen> GB SCANNED` run + the honest `~<pct>%`
+    // story — the `<bytes_seen> GB SCANNED` run + the honest `∼<pct>%`
     // completion bar when the statvfs denominator is known; the terminal
     // states settle into the partition's volume readout when known, else
     // the summary hero fallback.

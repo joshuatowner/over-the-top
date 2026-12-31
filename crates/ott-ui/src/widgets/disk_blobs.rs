@@ -16,7 +16,7 @@ use ott_core::voronoi::{
     ClusteredCell, DiskAnalyzer, Prng, Pt, RIVER, V1_OPTIMIZER_RUNS, V1_RELAXATION_ITERATIONS,
     V1_VISIBLE_RADIUS,
 };
-use ott_core::PartitionInfo;
+use ott_core::{display_label, PartitionInfo};
 
 use crate::{theme, widgets::framing};
 
@@ -409,14 +409,19 @@ pub fn paint_chart(
 }
 
 /// v1 hover label: `#333333` plate + bold white 16px text at the centroid.
+/// Q6: the centroid text rides the display grammar (the `mapper/` join
+/// prefix strips); the chart's disk id (the lookup key) stays intact.
 fn paint_hover_label(painter: &egui::Painter, content: &Rect, data: &Clustered, disk: &str) {
+    // Q6: the centroid lookup keeps the internal id; only the painted text
+    // strips the `mapper/` join prefix.
+    let text = display_label(disk);
     let Some(center) = data.centroids.get(disk) else {
         return;
     };
     let center = viewbox_to_screen(*content, *center);
     let font = theme::exo_bold(LABEL_FONT_SIZE);
     let width = painter
-        .layout(disk.to_owned(), font.clone(), theme::PRIMARY, f32::INFINITY)
+        .layout(text.to_owned(), font.clone(), theme::PRIMARY, f32::INFINITY)
         .rect
         .width();
     let plate = Rect::from_center_size(
@@ -427,7 +432,7 @@ fn paint_hover_label(painter: &egui::Painter, content: &Rect, data: &Clustered, 
         ),
     );
     painter.rect_filled(plate, 0.0, theme::FEATURE_BG);
-    painter.text(center, Align2::CENTER_CENTER, disk, font, theme::PRIMARY);
+    painter.text(center, Align2::CENTER_CENTER, text, font, theme::PRIMARY);
 }
 
 /// Convert a viewBox vertex ring to screen points.

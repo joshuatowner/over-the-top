@@ -157,7 +157,7 @@ fn constructors_start_pending() {
 fn locator_is_pending_until_started() {
     let ran = Arc::new(AtomicBool::new(false));
     let flag = Arc::clone(&ran);
-    let locator = HomeLocator::from_probe(Arc::new(move || {
+    let locator = HomeLocator::with_probe(Arc::new(move || {
         flag.store(true, Ordering::Relaxed);
         Some((0.0, 0.0))
     }));
@@ -177,7 +177,7 @@ fn locator_guards_double_start_and_settles_on_release() {
     // so the release handle rides a mutex (the probe thread is the only
     // receiver — no contention).
     let rx = std::sync::Mutex::new(rx);
-    let locator = HomeLocator::from_probe(Arc::new(move || {
+    let locator = HomeLocator::with_probe(Arc::new(move || {
         // Hold the probe in flight until the test releases it.
         rx.lock().expect("rx").recv().expect("release signal");
         Some((40.7f32, -74.0f32))
@@ -207,13 +207,13 @@ fn locator_guards_double_start_and_settles_on_release() {
 /// stays `None` forever (NC5 keeps its hardcoded default).
 #[test]
 fn locator_settles_unresolved_when_the_probe_fails() {
-    let locator = HomeLocator::from_probe(Arc::new(|| None));
+    let locator = HomeLocator::with_probe(Arc::new(|| None));
     assert!(locator.start());
     locator.join();
     assert_eq!(locator.state(), HomeIpState::Unresolved);
     assert_eq!(locator.cached(), None);
     // `join()` on a never-started locator is a no-op (never a panic).
-    HomeLocator::from_probe(Arc::new(|| None)).join();
+    HomeLocator::with_probe(Arc::new(|| None)).join();
 }
 
 // ---------------------------------------------------------------------------

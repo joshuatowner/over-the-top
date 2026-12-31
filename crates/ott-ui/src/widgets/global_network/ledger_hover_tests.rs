@@ -43,7 +43,7 @@ fn row_of(state: SocketState, pid: u32, rport: u16) -> SocketRow {
 /// hub, B the micro-pinpoint) — and C lands on Tokyo, far side of the globe
 /// from the home center. All one process group → the ledger's drawn order =
 /// sample order.
-fn cluster_fixture() -> GlobalNetworkState {
+pub(super) fn cluster_fixture() -> GlobalNetworkState {
     let rows = vec![
         row_of(SocketState::Established, 1, 443),
         row_of(SocketState::Established, 2, 8443),
@@ -74,7 +74,7 @@ fn cluster_fixture() -> GlobalNetworkState {
 
 /// The bundled city DB's loaded status (the geo seam every plotted fixture
 /// rides — the resolvable labels below need it to plot).
-fn loaded_city() -> GeoStatus {
+pub(super) fn loaded_city() -> GeoStatus {
     GeoStatus::Loaded {
         db: GeoDbKind::City,
     }
@@ -184,7 +184,7 @@ fn hovered_row_resolves_to_its_plan_entry() {
 // ── The headless probes ──────────────────────────────────────────────────────
 
 /// A fresh headless context with the HUD fonts loaded.
-fn hud_ctx() -> egui::Context {
+pub(super) fn hud_ctx() -> egui::Context {
     let ctx = egui::Context::default();
     ctx.set_fonts(theme::font_definitions());
     ctx
@@ -231,7 +231,7 @@ fn lens_pass(
 /// The stroked-`Path` count riding one ink + width (the hot trunk's 2.4pt
 /// PRIMARY is unique to it — the graticule rides 1.0pt guide tiers, the home
 /// crosshair ticks are `LineSegment`s).
-fn paths_with(output: &egui::FullOutput, ink: Color32, width: f32) -> usize {
+pub(super) fn paths_with(output: &egui::FullOutput, ink: Color32, width: f32) -> usize {
     output
         .shapes
         .iter()
@@ -248,7 +248,7 @@ fn paths_with(output: &egui::FullOutput, ink: Color32, width: f32) -> usize {
 }
 
 /// Whether a stroked circle rides one ink at one radius around `at`.
-fn has_circle(output: &egui::FullOutput, at: Pos2, radius: f32, ink: Color32) -> bool {
+pub(super) fn has_circle(output: &egui::FullOutput, at: Pos2, radius: f32, ink: Color32) -> bool {
     output.shapes.iter().any(|cs| match &cs.shape {
         egui::epaint::Shape::Circle(c) => {
             (c.radius - radius).abs() < 0.05
@@ -261,7 +261,7 @@ fn has_circle(output: &egui::FullOutput, at: Pos2, radius: f32, ink: Color32) ->
 
 /// The marker-ring stroke ink at `at` (the r3.0 ring — the focus floor's
 /// witness), if one rides there.
-fn ring_ink(output: &egui::FullOutput, at: Pos2) -> Option<Color32> {
+pub(super) fn ring_ink(output: &egui::FullOutput, at: Pos2) -> Option<Color32> {
     output.shapes.iter().find_map(|cs| match &cs.shape {
         egui::epaint::Shape::Circle(c)
             if (c.radius - 3.0).abs() < 0.05 && (c.center - at).length() < 0.75 =>
@@ -279,7 +279,7 @@ fn ring_ink(output: &egui::FullOutput, at: Pos2) -> Option<Color32> {
 /// another row follows, and the pointer off every row clears it (the
 /// multi-pass grammar: pass 1 registers the allocations, later passes ride
 /// the pointer).
-fn ledger_pass(
+pub(super) fn ledger_pass(
     ctx: &egui::Context,
     rect: Rect,
     events: Vec<egui::Event>,

@@ -12,10 +12,10 @@
 //!   toolbar pills are the surface's only filter now); matching rows keep
 //!   their ink, the rest dim — "nothing is filtered out of the table". The
 //!   ledger meta reports `N of M rows` while the filter is active.
-//! - **Honesty chips + footnotes (E15 §3.4/§4):** `GEO LOADED` / `GEO-OFFLINE`
-//!   and `PARTIAL-OWNERSHIP` annunciators and the ledger's `OWNERSHIP n/m`,
-//!   `GEO` and `CHURN` footnotes (NC7 retired the pinned `SCOPE` band —
-//!   the footer keeps the one quiet DB-IP CC BY 4.0 credit).
+//! - **Honesty (E15 §3.4/§4):** the `GEO-OFFLINE` annunciator is the only
+//!   chip left (Q4 retired `GEO LOADED` / `PARTIAL-OWNERSHIP` + the
+//!   ledger's `OWNERSHIP`/`GEO`/`CHURN` footnotes; NC7 retired the `SCOPE`
+//!   band) — the footer keeps the one quiet DB-IP CC BY 4.0 credit.
 //! - **Sharp grammar (P0.1):** rectilinear `0px` filter pills / cells,
 //!   1px `#5C5C5C` frames, white-inverted active cell; `#c40606` never fires
 //!   (no critical net state in this feature).
@@ -73,6 +73,10 @@ mod diag_tests;
 mod embedded_tests;
 #[cfg(test)]
 mod hub_tests;
+/// Q2: the row-hover → lens highlight seam driven END-TO-END through
+/// `render_body` (the ledger + lens in one frame over a synthetic pointer).
+#[cfg(test)]
+mod ledger_hover_pipeline_tests;
 /// NC9: the ledger row-hover → lens highlight seam pins.
 #[cfg(test)]
 mod ledger_hover_tests;
@@ -201,7 +205,7 @@ impl GlobalNetworkState {
         &self.rows
     }
 
-    /// The geo load state (the `GEO LOADED` / `GEO-OFFLINE` chip input).
+    /// The geo load state (the `GEO-OFFLINE` chip + lens-meta input).
     pub fn geo(&self) -> &GeoStatus {
         &self.geo
     }
@@ -297,7 +301,8 @@ impl GlobalNetworkState {
         &mut self.map2d
     }
 
-    /// Ownership coverage over the sample (the `PARTIAL-OWNERSHIP` chip).
+    /// Ownership coverage over the sample (Q4 retired the chip that used
+    /// to announce it — the model seam stays).
     pub fn coverage(&self) -> OwnerCoverage {
         let owned: Vec<SocketRow> = self.rows.iter().map(|r| r.row.clone()).collect();
         owner_coverage(&owned)

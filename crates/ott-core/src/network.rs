@@ -9,11 +9,17 @@
 //! macOS the BSD routing table via a `NET_RT_DUMP` sysctl (the pure
 //! parser lives in [`route`], fixture-tested on every OS); elsewhere — or
 //! when no default route exists — the first non-loopback, non-virtual
-//! interface name-sorted.
+//! interface name-sorted. F6b §4.9 adds the IPv4 default-route gateway
+//! (the System Info GATEWAY row) in the [`gateway`] sibling.
 
 use std::time::Instant;
 
 use sysinfo::Networks;
+
+/// F6b §4.9: the IPv4 default-route gateway collector (the GATEWAY row's
+/// value) — sibling split to keep this file inside the 500-line budget.
+mod gateway;
+pub(crate) use gateway::default_route_gateway;
 
 /// M3: macOS default-route resolution — the pure `NET_RT_DUMP` parser
 /// (fixture-tested on every OS) + the target-gated `sysctl` glue.

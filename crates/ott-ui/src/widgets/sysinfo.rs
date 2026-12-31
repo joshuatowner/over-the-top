@@ -19,13 +19,12 @@
 //! KERNEL left, GRAPHICS & DISPLAY + NETWORK & STORAGE right) and collapses
 //! to one stacked column below 760px; every value degrades honestly
 //! (`Unavailable` in the grid, the em-dash in the hero — never fabricated).
-//! The dim Tier C note keeps the omitted optional rows honest and the
-//! centered footer key hint pins the bottom; both stay pinned while the
+//! The centered footer key hint pins the bottom; it stays pinned while the
 //! body scrolls.
 //!
 //! The grid ladder adapts to the surface it is handed: the compact modal
-//! rhythm (26px pitch) on small content rects and the roomy full-viewport
-//! rhythm (44px pitch) on tall ones. The modal is content-fitted
+//! rhythm (23px pitch) on small content rects and the roomy full-viewport
+//! rhythm (26px pitch) on tall ones. The modal is content-fitted
 //! ([`needed_panel_height`]); the unified scroll absorbs any overflow.
 
 use eframe::egui::accesskit;
@@ -72,22 +71,10 @@ const FOOTER_GAP: f32 = 16.0;
 /// a starved rect scrolls the ledger body beneath this pinned footer.
 const FOOTER_BAND: f32 = FOOTER_GAP + FOOTER_TEXT_H + FOOTER_PAD;
 /// Gap between the hero card's bottom edge and the grouped grid's top.
-const HERO_GRID_GAP: f32 = 24.0;
+const HERO_GRID_GAP: f32 = 16.0;
 /// Nominal modal content width (960px panel − 2·20 shell pad) — the width
 /// [`needed_panel_height`] assumes when deriving the two-column fit.
 const MODAL_CONTENT_W: f32 = 920.0;
-/// 8px cap line box (the Tier C omission note).
-const NOTE_SIZE: f32 = theme::CAP_SIZE;
-const NOTE_LINE_H: f32 = 12.0;
-/// Gap between the Tier C note and the footer hint band.
-const NOTE_GAP: f32 = 10.0;
-/// Vertical band the note adds on top of [`FOOTER_BAND`] (line box + gap):
-/// the ledger body stops above it, and the content fit accounts for it.
-const NOTE_BAND: f32 = NOTE_LINE_H + NOTE_GAP;
-/// SI2 Alt 3: the Tier C rows this ledger deliberately never renders
-/// (content spec §2/§3 — battery/base-clock/DIMM), kept honest by the dim
-/// note line above the footer hint.
-const TIER_C_NOTE: &str = "DESKTOP VARIANT — BATTERY / BASE CLOCK / DIMM ROWS OMITTED";
 
 /// The two ledger ladders (D2 README: shared ledger language at two
 /// surfaces), picked from the content-rect height.
@@ -111,27 +98,27 @@ pub struct LedgerRhythm {
 }
 
 impl LedgerRhythm {
-    /// Compact ladder: the Alt 3 modal spec sheet. The 26px pitch is the
-    /// Round 2 reference's row density — at 30px the fitted sheet needs
-    /// 602px of content and starves the 580px reference canvas into its
-    /// scroll branch (SI3 visual verification).
+    /// Compact ladder: the Alt 3 modal spec sheet, tightened in v0.13.9
+    /// (F5): the 23px pitch sheds the fitted sheet's vertical slack while
+    /// every 12px row stays fully legible.
     pub const COMPACT: Self = Self {
-        row_pitch: 26.0,
-        section_gap: 18.0,
+        row_pitch: 23.0,
+        section_gap: 14.0,
         title_size: theme::TITLE_SIZE,
         row_size: theme::LABEL_SIZE,
         value_zone: 210.0,
         col_gap: 20.0,
         footer: FOOTER_COMPACT,
     };
-    /// Roomy ladder: the full-viewport HUD layout (D2 alt 2).
+    /// Roomy ladder: the full-viewport HUD layout (D2 alt 2), tightened in
+    /// v0.13.9 (F5) so tall/expanded surfaces shed their huge vertical gaps.
     pub const ROOMY: Self = Self {
-        row_pitch: 44.0,
-        section_gap: 48.0,
+        row_pitch: 26.0,
+        section_gap: 20.0,
         title_size: theme::TITLE_SIZE,
         row_size: theme::LABEL_SIZE,
         value_zone: 280.0,
-        col_gap: 50.0,
+        col_gap: 32.0,
         footer: FOOTER_ROOMY,
     };
 
@@ -166,7 +153,7 @@ pub struct LedgerSection {
 
 /// QW8b/N3: ceiling of the extra row pitch the fitted sheet may stretch to
 /// absorb body slack — the dead charcoal band between the last spec row and
-/// the pinned footer/note bands closes without distorting the rhythm.
+/// the pinned footer band closes without distorting the rhythm.
 const ROW_STRETCH_CAP: f32 = 6.0;
 
 /// QW8b/N3: per-row pitch growth when `grid_h` of grid sits in a `body_h`-tall
@@ -197,13 +184,12 @@ pub fn scroll_content_height(snap: &SystemInfoSnapshot, rhythm: &LedgerRhythm, w
 
 /// Modal panel height that fits the W3 surface exactly:
 /// [`scroll_content_height`] on the compact ladder at the nominal modal
-/// content width + the pinned footer/note bands + the
+/// content width + the pinned footer band + the
 /// [`crate::widgets::detail_shell`] modal chrome. The shell clamps this to
 /// `screen − 2·margin`; below that the unified scroll absorbs the overflow.
 pub fn needed_panel_height(snap: &SystemInfoSnapshot) -> f32 {
-    let content = scroll_content_height(snap, &LedgerRhythm::COMPACT, MODAL_CONTENT_W)
-        + FOOTER_BAND
-        + NOTE_BAND;
+    let content =
+        scroll_content_height(snap, &LedgerRhythm::COMPACT, MODAL_CONTENT_W) + FOOTER_BAND;
     content + crate::widgets::detail_shell::MODAL_CHROME_HEIGHT
 }
 
@@ -213,10 +199,9 @@ pub fn needed_panel_height(snap: &SystemInfoSnapshot) -> f32 {
 /// [`crate::widgets::detail_shell`] content rect) as **one unified vertical
 /// scroll**: the centered neofetch hero card over the grouped spec grid
 /// (two columns on wide content, one stacked column on narrow), with the
-/// dim Tier C note and the centered footer hint pinned to the rect bottom —
-/// always visible while the body scrolls beneath them, and the hero card
-/// scrolling away naturally as the user scrolls down. Pure painter code —
-/// no interactivity.
+/// centered footer hint pinned to the rect bottom — always visible while
+/// the body scrolls beneath it, and the hero card scrolling away naturally
+/// as the user scrolls down. Pure painter code — no interactivity.
 pub fn render_sysinfo(ui: &mut egui::Ui, rect: Rect, snap: &SystemInfoSnapshot) {
     if rect.width() <= 0.0 || rect.height() <= 0.0 {
         return;
@@ -231,8 +216,8 @@ pub fn render_sysinfo(ui: &mut egui::Ui, rect: Rect, snap: &SystemInfoSnapshot) 
     // `user@host` top banner (dim `@`, hostname-only fallback inside), so
     // the content-fit width measures the banner run too.
     let banner = hero::hero_banner(&snap);
-    // Footer hint + Tier C note pinned to the content-rect bottom: always
-    // visible, both when the body fits and while it scrolls beneath.
+    // Footer hint pinned to the content-rect bottom: always visible, both
+    // when the body fits and while it scrolls beneath.
     let ctx = ui.ctx();
     label_node(ctx, rhythm.footer);
     ui.painter().text(
@@ -242,20 +227,9 @@ pub fn render_sysinfo(ui: &mut egui::Ui, rect: Rect, snap: &SystemInfoSnapshot) 
         theme::exo(theme::LABEL_SIZE),
         FOOTER_INK,
     );
-    let note_y = rect.max.y - FOOTER_BAND - NOTE_GAP - NOTE_LINE_H / 2.0;
-    label_node(ctx, TIER_C_NOTE);
-    ui.painter().text(
-        Pos2::new(rect.min.x, note_y),
-        Align2::LEFT_CENTER,
-        TIER_C_NOTE,
-        theme::exo(NOTE_SIZE),
-        // SI-5: the omission note is trust-surface copy — one ink tier up
-        // from the faintest chrome so the Tier C story stays legible.
-        theme::INK_SUB,
-    );
     // The unified scroll body: from the content top down to the pinned
-    // footer/note bands.
-    let scroll_bottom = (rect.max.y - FOOTER_BAND - NOTE_BAND).max(rect.min.y);
+    // footer band.
+    let scroll_bottom = (rect.max.y - FOOTER_BAND).max(rect.min.y);
     let viewport = Rect::from_min_max(rect.min, Pos2::new(rect.max.x, scroll_bottom));
     let mut scroll_ui = egui::Ui::new(
         ui.ctx().clone(),

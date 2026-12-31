@@ -311,8 +311,8 @@ pub(super) fn slice_base(bsd: &str) -> &str {
 /// DF3: the pure resolution — a clicked panel label (macOS rows carry the
 /// volume name) → the inventory disk backing its mount. `owners` pairs
 /// each mount's volume name with its device BSD name; the first mount
-/// whose slice base ([`slice_base`]) is an inventory row wins — a label
-/// whose bases are all outside the inventory (or absent) resolves to
+/// whose slice base ([`slice_base`]) resolves onto an inventory disk wins
+/// — a label whose bases are all unresolvable (or absent) resolves to
 /// `None`: the click opens nothing, never a guessed disk.
 pub(super) fn resolve_volume_owner(
     label: &str,
@@ -324,12 +324,25 @@ pub(super) fn resolve_volume_owner(
         .filter(|(name, _)| name == label)
         .filter_map(|(_, bsd)| {
             let base = slice_base(bsd);
-            inventory
-                .iter()
-                .any(|disk| disk.name == base)
-                .then(|| base.to_owned())
+            owner_disk_for_base(inventory, base).map(str::to_owned)
         })
         .next()
+}
+
+/// F1: the inventory disk a slice base opens — the base's own whole-disk
+/// row when the inventory holds it, otherwise the physical disk carrying
+/// the base as a partition: a synthesized APFS container can report
+/// `Whole = No` in IOKit and attach under its physical store (`disk3` →
+/// `disk0`), where the whole-disk-row lookup alone finds nothing. `None`
+/// when neither holds — never a guessed disk.
+fn owner_disk_for_base<'a>(inventory: &'a [PhysicalDisk], base: &str) -> Option<&'a str> {
+    if let Some(disk) = inventory.iter().find(|disk| disk.name == base) {
+        return Some(disk.name.as_str());
+    }
+    inventory
+        .iter()
+        .find(|disk| disk.partitions.iter().any(|part| part.name == base))
+        .map(|disk| disk.name.as_str())
 }
 
 /// DF3: parse one `getattrlist` volume-attribute buffer (the pure half of
@@ -376,23 +389,36 @@ pub(super) fn parse_volume_name_attr(buf: &[u8]) -> Option<String> {
 /// on every supported target — the legacy shadow-copy struct is the
 /// `!__DARWIN_64_BIT_INO_T` compatibility path), the declaration the libc
 /// crate ships and sysinfo reads in production.
+///
+/// F1: the fill pass takes the buffer size in **bytes** — XNU derives its
+/// entry budget as `maxcount = bufsize / sizeof(statfs)` by integer
+/// division (`vfs_syscalls.c` `__mac_getfsstat`), so passing the element
+/// count sized the budget below one row and filled 0 entries. The byte
+/// size goes through `checked_mul` + `c_int::try_from` (the kernel rejects
+/// `bufsize > INT_MAX`), and the filled count is clamped to the allocation
+/// (the kernel caps it at `maxcount`; the clamp only guards a hypothetical
+/// libc/kernel row-layout drift).
 #[cfg(target_os = "macos")]
 fn mount_rows() -> Vec<MountRow> {
     let count = unsafe { libc::getfsstat(std::ptr::null_mut(), 0, libc::MNT_NOWAIT) };
     if count < 1 {
         return Vec::new();
     }
-    let mut buf: Vec<libc::statfs> = Vec::with_capacity(count as usize);
-    buf.resize_with(count as usize, || unsafe { std::mem::zeroed() });
-    let filled =
-        unsafe { libc::getfsstat(buf.as_mut_ptr(), buf.len() as libc::c_int, libc::MNT_NOWAIT) };
+    let count = count as usize;
+    let mut buf: Vec<libc::statfs> = Vec::with_capacity(count);
+    buf.resize_with(count, || unsafe { std::mem::zeroed() });
+    let Some(byte_size) = count.checked_mul(std::mem::size_of::<libc::statfs>()) else {
+        return Vec::new();
+    };
+    let Ok(byte_size) = libc::c_int::try_from(byte_size) else {
+        return Vec::new();
+    };
+    let filled = unsafe { libc::getfsstat(buf.as_mut_ptr(), byte_size, libc::MNT_NOWAIT) };
     if filled < 1 {
         return Vec::new();
     }
-    buf[..filled as usize]
-        .iter()
-        .filter_map(mount_row_of)
-        .collect()
+    let filled = (filled as usize).min(count);
+    buf[..filled].iter().filter_map(mount_row_of).collect()
 }
 
 /// One statfs row → [`MountRow`]: the kernel NUL-terminates both name
@@ -423,9 +449,9 @@ fn volume_name_of(mount_point: &str) -> Option<String> {
     attrlist.bitmapcount = libc::ATTR_BIT_MAP_COUNT;
     attrlist.volattr = libc::ATTR_VOL_NAME;
     // 4-byte length field + attrreference (8) + the man page's name cap
-    // (NAME_MAX + 1); diskarbitrationd pads to MAXPATHLEN — 1036 covers
-    // every honest name, and truncation degrades to None.
-    let mut buf = [0u8; 1036];
+    // (NAME_MAX 1024 + its NUL): 12 + 1025 = 1037 is the honest worst
+    // case — 1040 carries margin, and truncation degrades to None.
+    let mut buf = [0u8; 1040];
     let path = std::ffi::CString::new(mount_point).ok()?;
     let rc = unsafe {
         libc::getattrlist(
@@ -450,10 +476,10 @@ fn volume_name_of(mount_point: &str) -> Option<String> {
 /// a silent dead end. This walks the mount table (`getfsstat`), reads each
 /// mount's volume name unprivileged (`getattrlist` `ATTR_VOL_NAME`), joins
 /// the label, strips the APFS slice/snapshot suffix chain and hands back
-/// the whole-disk base **only when the inventory holds it** — the click
-/// then opens that disk's Deep-Dive like any other. Off macOS (or an
-/// unresolvable label) this is `None`: the click opens nothing, never a
-/// guessed disk.
+/// the inventory disk that base rides on (its whole-disk row, or the
+/// physical parent when a synthesized container attaches as a partition)
+/// — the click opens that disk's Deep-Dive. Off macOS (or unresolvable)
+/// this is `None`: never a guessed disk.
 pub fn volume_owner(label: &str, inventory: &[PhysicalDisk]) -> Option<String> {
     #[cfg(target_os = "macos")]
     {

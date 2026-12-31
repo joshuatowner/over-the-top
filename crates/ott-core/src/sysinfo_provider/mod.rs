@@ -44,9 +44,9 @@ use crate::telemetry::{CpuSnapshot, MemorySnapshot, SystemSnapshot, TempReading}
 
 /// Telemetry provider backed by `sysinfo` + direct procfs/sysfs reads.
 pub struct SysinfoProvider {
-    // S2: `system`, `gpu` and `disks` are `pub(crate)` so the sibling
-    // `sysinfo_snapshot` module can build the cached one-shot snapshot from
-    // them; still crate-internal (constructed only via `new`/`with_config`).
+    // S2/F6b: `system`, `gpu`, `disks` and `networks` are `pub(crate)` so the
+    // sibling `sysinfo_snapshot` module can build the cached one-shot
+    // snapshot from them; still crate-internal (only via `new`/`with_config`).
     pub(crate) system: Result<System, sysinfo::Error>,
     last_cpu_sample: Instant,
     /// T22: cadence state for [`sample_processes`](Self::sample_processes)
@@ -73,8 +73,8 @@ pub struct SysinfoProvider {
     last_speed: (Option<f32>, Option<f32>),
     /// O3: configured interface preference (`"default"` auto-resolves).
     interface: String,
-    /// T26: live interface counters for throughput sampling.
-    networks: Result<Networks, sysinfo::Error>,
+    /// T26: live interface counters; F6b: the snapshot's network trio source.
+    pub(crate) networks: Result<Networks, sysinfo::Error>,
     /// T26: rolling tx/rx rate tracker over [`Self::networks`] totals.
     net_tracker: NetworkRateTracker,
     /// T29: mounted-filesystem list for partition sampling.

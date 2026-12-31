@@ -267,7 +267,7 @@ fn exposure_census(view: &PortsView) -> Vec<(&'static str, usize)> {
 
 /// The search card: `SEARCH` caption + the real [`egui::TextEdit`] query.
 fn paint_search_card(ui: &mut egui::Ui, rect: Rect, state: &mut GlobalNetworkState) {
-    let ctx = ui.ctx();
+    let (ctx, layer) = (ui.ctx(), ui.layer_id()); // F4a: the child rides the host's layer.
     label_node(ctx, "SEARCH");
     ui.painter().text(
         Pos2::new(rect.min.x + ROW_PAD_X, rect.center().y),
@@ -283,7 +283,7 @@ fn paint_search_card(ui: &mut egui::Ui, rect: Rect, state: &mut GlobalNetworkSta
     let mut child = egui::Ui::new(
         ctx.clone(),
         egui::Id::unique("ports_search_box"),
-        egui::UiBuilder::new().max_rect(box_rect),
+        egui::UiBuilder::new().layer_id(layer).max_rect(box_rect),
     );
     child.visuals_mut().widgets.inactive.bg_stroke = Stroke::new(1.0, theme::SECONDARY);
     child.add(
@@ -357,20 +357,21 @@ fn paint_ledger(ui: &mut egui::Ui, rect: Rect, view: &PortsView, query: &str) {
         );
         return;
     }
-    paint_group_rows_scrolled(ctx, rect, &matched);
+    paint_group_rows_scrolled(ui, rect, &matched);
 }
 
 /// U1: the real vertical scroll viewport under the pinned column header —
 /// every matched group is a wheel away (the silent `break` is retired).
-fn paint_group_rows_scrolled(ctx: &egui::Context, rect: Rect, matched: &[&PortGroup]) {
+fn paint_group_rows_scrolled(ui: &egui::Ui, rect: Rect, matched: &[&PortGroup]) {
+    let layer = ui.layer_id(); // F4a: the body rides the host's layer.
     let body = Rect::from_min_max(
         Pos2::new(rect.min.x, rect.min.y + COLS_H),
         Pos2::new(rect.max.x, rect.max.y),
     );
     let mut body_ui = egui::Ui::new(
-        ctx.clone(),
+        ui.ctx().clone(),
         egui::Id::unique(ROWS_SCROLL_ID),
-        egui::UiBuilder::new().max_rect(body),
+        egui::UiBuilder::new().layer_id(layer).max_rect(body),
     );
     // Zero spacing: the viewport starts exactly at the body edges.
     let prev_spacing = body_ui.spacing().item_spacing;

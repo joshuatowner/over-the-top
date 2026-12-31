@@ -40,13 +40,17 @@ pub struct SpeedTick {
     pub outer: f32,
     /// Position along the 270° sweep (`i / 75`).
     pub percent: f32,
-    /// White when `percent` is at or below the speed fraction, gray beyond.
+    /// White when `percent` is at or below the speed fraction AND the
+    /// fraction is positive; a zero fraction (no live clock — the macOS
+    /// static-clock degrade) keeps every tick gray (F2).
     pub active: bool,
 }
 
 /// The 76 speed-arc ticks: 75 segments evenly spaced over the 270° sweep,
 /// each active (white) when its `percent` is at or below `fraction` (v1
-/// `percent <= speed/maxSpeed`).
+/// `percent <= speed/maxSpeed`) — except a zero `fraction`, which keeps the
+/// ENTIRE arc dark (F2: `0.0 <= 0.0` used to light a lone tick 0, implying
+/// a measured 0% speed where the live clock is merely unknown).
 pub fn speed_ticks(r: f32, fraction: f32) -> Vec<SpeedTick> {
     let inner = SPEED_INNER_FRACTION * r;
     let outer = SPEED_OUTER_FRACTION * r;
@@ -60,7 +64,10 @@ pub fn speed_ticks(r: f32, fraction: f32) -> Vec<SpeedTick> {
                 inner,
                 outer,
                 percent,
-                active: percent <= fraction,
+                // F2: a zero fraction (unknown live clock, e.g. the macOS
+                // static-clock degrade) keeps the whole arc dark — `0.0 <=
+                // 0.0` must not light a lone tick 0.
+                active: fraction > 0.0 && percent <= fraction,
             }
         })
         .collect()

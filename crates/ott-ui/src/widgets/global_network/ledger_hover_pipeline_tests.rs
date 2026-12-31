@@ -15,6 +15,9 @@
 //! - **Metro cluster, 2D map:** hovering a cluster member's row lights the
 //!   whole tight cluster (the hub trunk + both lock rings) and steps the far
 //!   isolated destination down to the [`map_2d::halo::FOCUS_DIM_INK`] floor.
+//! - **Isolated row, 2D map (F4b):** hovering an isolated single-city row
+//!   still opens the focus floor — the row's trunk + marker pop while the
+//!   metro cluster's resting ink steps down (no `focus` needed).
 //! - **3D globe:** the same synthetic hover lights the near-side landing.
 //! - **Filtered rows:** a process filter dims every row; the hovered (dimmed)
 //!   row STILL lights its destination — hover outranks the filter's
@@ -27,6 +30,12 @@
 //!   `paint_modal`, whose full-screen `Sense::click()` backdrop is the one
 //!   widget the `render_body`-level pins skip — a pin drives the real modal
 //!   chrome + backdrop + content in one frame and proves the hover survives.
+//! - **The CentralPanel host (F4a):** the live app hosts the shell inside a
+//!   panel — the ledger's `Ui::new` scroll body must inherit the host's
+//!   layer or it drops to `LayerId::background()` under the backdrop.
+//!
+//! The shared headless probe harness (the column geometry, the pipeline
+//! passes, the shape probes) rides the `ledger_hover_probes` sibling.
 
 use std::cell::Cell;
 
@@ -39,107 +48,15 @@ use crate::{
     widgets::{
         detail_shell::{show_detail_shell, ShellSpec},
         global_network::{
-            chrome, globe_3d, ledger,
-            ledger_hover_tests::{
-                cluster_fixture, has_circle, hud_ctx, ledger_pass, loaded_city, paths_with,
-                ring_ink,
+            globe_3d,
+            ledger_hover_probes::{
+                band_cy, columns, has_circle, hover_row, hud_ctx, ledger_pass, paths_with, ring_ink,
             },
+            ledger_hover_tests::{cluster_fixture, loaded_city},
             map_2d, GeoLabel, GlobalNetworkState, LensMode, TITLE,
         },
     },
 };
-
-/// Replicate [`render_body`]'s column split (the chrome constants, verbatim):
-/// the toolbar / footer bands, the body between them, and the left lens /
-/// right ledger columns. The tests aim their lens probes through the SAME
-/// geometry the painter uses — a layout drift fails these pins.
-fn columns(rect: Rect) -> (Rect, Rect) {
-    let toolbar = Rect::from_min_size(rect.min, Vec2::new(rect.width(), chrome::TOOLBAR_H));
-    let footer = Rect::from_min_size(
-        pos2(rect.min.x, rect.max.y - chrome::FOOTER_H),
-        Vec2::new(rect.width(), chrome::FOOTER_H),
-    );
-    let body_top = toolbar.max.y + 6.0;
-    let body = Rect::from_min_max(
-        pos2(rect.min.x, body_top),
-        pos2(rect.max.x, (footer.min.y - 8.0).max(body_top)),
-    );
-    let split = (body.width() - chrome::COL_GAP) * chrome::LEFT_COL_FRAC;
-    let left = Rect::from_min_size(body.min, Vec2::new(split, body.height()));
-    let right = Rect::from_min_size(
-        pos2(body.min.x + split + chrome::COL_GAP, body.min.y),
-        Vec2::new(
-            (body.width() - split - chrome::COL_GAP).max(0.0),
-            body.height(),
-        ),
-    );
-    (left, right)
-}
-
-/// A ledger row band's centre for drawn position `drawn`, over the ledger
-/// panel `panel` (the `paint_ledger` row rhythm: the pinned header above,
-/// [`ROW_PITCH`](ledger::ROW_PITCH) bands). `panel` is the right column in
-/// the full-pipeline tests and the whole rect in the ledger-only pin.
-fn band_cy(panel: Rect, drawn: usize) -> f32 {
-    let rows_top = panel.min.y + ledger::CAP_H + ledger::COLS_H + 2.0;
-    rows_top + drawn as f32 * ledger::ROW_PITCH + ledger::ROW_PITCH / 2.0
-}
-
-/// One headless pass of the FULL [`render_body`] pipeline (ledger + lens) into
-/// a child ui filling `rect`, returning the painted shapes AND the
-/// `ledger_hover` the ledger's row pass wrote that frame. The two-pass
-/// grammar (pass 1 registers the allocations, pass 2 rides the pointer) is the
-/// `ledger_hover_tests` precedent.
-fn pipeline_pass(
-    ctx: &egui::Context,
-    rect: Rect,
-    events: Vec<egui::Event>,
-    state: &mut GlobalNetworkState,
-) -> (egui::FullOutput, Option<usize>) {
-    let mut output = ctx.run_ui(
-        egui::RawInput {
-            screen_rect: Some(rect),
-            events,
-            ..Default::default()
-        },
-        |ui| {
-            let mut child = egui::Ui::new(
-                ui.ctx().clone(),
-                egui::Id::unique("nc9_pipeline_probe"),
-                egui::UiBuilder::new().max_rect(rect),
-            );
-            crate::widgets::global_network::render_body(
-                &mut child,
-                rect,
-                state,
-                &crate::widgets::geo_install::GeoDbView::default(),
-            );
-        },
-    );
-    output.textures_delta.clear();
-    (output, state.ledger_hover())
-}
-
-/// Run the full pipeline with the pointer riding drawn row `drawn`'s band;
-/// returns `(shapes, ledger_hover)` after the pointer pass.
-fn hover_row(
-    rect: Rect,
-    right: Rect,
-    drawn: usize,
-    state: &mut GlobalNetworkState,
-) -> (egui::FullOutput, Option<usize>) {
-    let ctx = hud_ctx();
-    pipeline_pass(&ctx, rect, vec![], state); // pass 1 registers the bands
-    pipeline_pass(
-        &ctx,
-        rect,
-        vec![egui::Event::PointerMoved(pos2(
-            right.center().x,
-            band_cy(right, drawn),
-        ))],
-        state,
-    )
-}
 
 // ── The metro cluster, 2D map, end-to-end ────────────────────────────────────
 
@@ -182,6 +99,41 @@ fn ledger_row_hover_lights_the_map_cluster_end_to_end() {
         ring_ink(&out, c_at),
         Some(map_2d::halo::FOCUS_DIM_INK),
         "the far isolated destination dims to the focus floor"
+    );
+}
+
+// ── The isolated row, end-to-end (F4b) ───────────────────────────────────────
+
+/// F4b: hovering an ISOLATED single-city row through the full pipeline —
+/// the row's trunk + lock ring pop while the metro cluster's resting ink
+/// steps down to the focus floor: the floor opens for ANY plottable row,
+/// not only the multi-city cluster hovers (AB3's gap, closed end-to-end).
+#[test]
+fn ledger_row_hover_isolated_destination_pops_end_to_end() {
+    let rect = Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(1280.0, 760.0));
+    let mut state = cluster_fixture();
+    let (left, right) = columns(rect);
+    let (out, hover) = hover_row(rect, right, 2, &mut state);
+    assert_eq!(
+        hover,
+        Some(2),
+        "the pointer on drawn row 2 writes its row index"
+    );
+    let proj = map_2d::Projection::with_view(map_2d::lens_body(left), map_2d::Map2DView::default());
+    let a_at = proj.project(-70.0, 43.0).expect("Albany in crop");
+    let c_at = proj.project(139.7, 35.7).expect("Tokyo in crop");
+    assert!(
+        paths_with(&out, theme::PRIMARY, 2.4) > 0,
+        "the isolated row's trunk pops PRIMARY 2.4"
+    );
+    assert!(
+        has_circle(&out, c_at, 5.5, theme::PRIMARY),
+        "the isolated marker locks"
+    );
+    assert_eq!(
+        ring_ink(&out, a_at),
+        Some(map_2d::halo::FOCUS_DIM_INK),
+        "the metro cluster dims to the focus floor"
     );
 }
 
@@ -311,7 +263,7 @@ fn multi_group_display_order_keys_the_right_row() {
     let ctx = hud_ctx();
     ledger_pass(&ctx, rect, vec![], &mut state); // pass 1 registers the bands
     let moved = |drawn: usize| {
-        vec![egui::Event::PointerMoved(egui::pos2(
+        vec![egui::Event::PointerMoved(pos2(
             rect.center().x,
             band_cy(rect, drawn),
         ))]
@@ -405,5 +357,76 @@ fn modal_backdrop_does_not_block_the_ledger_hover() {
     assert!(
         has_circle(&out, b_at, 5.5, theme::PRIMARY),
         "the hovered marker locks through the modal"
+    );
+}
+
+// ── The CentralPanel host (F4a) ──────────────────────────────────────────────
+
+/// F4a regression: the live app hosts every detail shell inside a real
+/// panel — a `Ui::new` scroll body that omits `.layer_id(...)` drops to
+/// `LayerId::background()`, UNDER the modal's active layer, where the
+/// full-screen `Sense::click()` backdrop sits above the ledger's hover
+/// bands and swallows the hover (egui 0.38 hover model: a hover-only
+/// widget only wins when it sits above the topmost interactive widget
+/// under the pointer). This pin drives the REAL hosting chain —
+/// `CentralPanel` → `show_detail_shell` → `render_body` — and asserts the
+/// row hover still writes through it.
+#[test]
+fn central_panel_hosted_shell_keeps_the_ledger_hover_alive() {
+    let screen = Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(1280.0, 760.0));
+    let mut state = cluster_fixture();
+    let spec = ShellSpec {
+        mode: DetailWindowMode::Auto,
+        title: TITLE,
+        meta: "",
+        panel_size: Vec2::new(1280.0, 760.0),
+        id: "global_net",
+    };
+    let ctx = hud_ctx();
+    let content = Cell::new(Rect::ZERO);
+    let mut run = |events: Vec<egui::Event>| {
+        let mut out = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(screen),
+                events,
+                ..Default::default()
+            },
+            |ui| {
+                egui::CentralPanel::default().show(ui, |ui| {
+                    show_detail_shell(ui, screen, &spec, &mut |ui, rect| {
+                        content.set(rect);
+                        crate::widgets::global_network::render_body(
+                            ui,
+                            rect,
+                            &mut state,
+                            &crate::widgets::geo_install::GeoDbView::default(),
+                        );
+                    });
+                });
+            },
+        );
+        out.textures_delta.clear();
+        out
+    };
+    run(vec![]); // pass 1: register the bands under the backdrop
+    let (left, right) = columns(content.get());
+    let out = run(vec![egui::Event::PointerMoved(pos2(
+        right.center().x,
+        band_cy(right, 1),
+    ))]);
+    assert_eq!(
+        state.ledger_hover(),
+        Some(1),
+        "the CentralPanel-hosted shell must keep the ledger hover alive (the layer_id fix)"
+    );
+    let proj = map_2d::Projection::with_view(map_2d::lens_body(left), map_2d::Map2DView::default());
+    let b_at = proj.project(-67.0, 43.0).expect("Boston in crop");
+    assert!(
+        paths_with(&out, theme::PRIMARY, 2.4) > 0,
+        "the hot trunk rides PRIMARY 2.4 through the CentralPanel host"
+    );
+    assert!(
+        has_circle(&out, b_at, 5.5, theme::PRIMARY),
+        "the hovered marker locks through the CentralPanel host"
     );
 }

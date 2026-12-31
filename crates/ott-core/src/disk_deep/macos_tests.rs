@@ -175,6 +175,45 @@ fn resolve_volume_owner_joins_the_label_to_its_backing_disk() {
     );
 }
 
+/// F1 audit: a synthesized APFS container can report `Whole = No` in IOKit
+/// and attach as a partition of its physical store instead of becoming a
+/// top-level inventory row. The resolver must then open the physical parent
+/// (`disk3` rides `disk0`), not dead-end on the missing whole-disk row.
+#[test]
+fn resolve_volume_owner_falls_back_to_the_physical_parent() {
+    let mut physical = disk("disk0");
+    physical
+        .partitions
+        .push(partition_from_media(&media("disk3", 0, Some(false))));
+    physical
+        .partitions
+        .push(partition_from_media(&media("disk3s1", 0, Some(false))));
+    let inventory = vec![physical];
+    let owners = vec![("Macintosh HD".to_owned(), "disk3s1s1".to_owned())];
+    // base = disk3: no whole-disk row, but disk0 carries it as a partition.
+    assert_eq!(
+        resolve_volume_owner("Macintosh HD", &owners, &inventory).as_deref(),
+        Some("disk0")
+    );
+}
+
+/// F1 audit: the base's own whole-disk row still wins over any partition
+/// carry — a top-level `disk3` resolves to `disk3`, never a physical parent
+/// that happens to carry a `disk3` partition too.
+#[test]
+fn resolve_volume_owner_prefers_the_whole_disk_row() {
+    let mut carrier = disk("disk0");
+    carrier
+        .partitions
+        .push(partition_from_media(&media("disk3", 0, Some(false))));
+    let inventory = vec![disk("disk3"), carrier];
+    let owners = vec![("Macintosh HD".to_owned(), "disk3s1s1".to_owned())];
+    assert_eq!(
+        resolve_volume_owner("Macintosh HD", &owners, &inventory).as_deref(),
+        Some("disk3")
+    );
+}
+
 /// One well-formed `getattrlist` buffer: `[u32 length][i32
 /// attr_dataoffset = 8][u32 attr_length][name + NUL]` — the man page's
 /// layout for a lone `ATTR_VOL_NAME` attribute (the name lands at buffer

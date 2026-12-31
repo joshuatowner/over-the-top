@@ -1,11 +1,11 @@
-//! W3 unit tests: the Var C grouped section model (Tier B rows), the
+//! W3 unit tests: the Var C grouped section model (Tier B + F6c rows), the
 //! neofetch hero rows, the rhythm + responsive grid math, the unified
 //! scroll content height and the headless render guard (no wgpu needed —
 //! painter-only code).
 
 use super::*;
 use eframe::egui::Vec2;
-use ott_core::MockTelemetryProvider;
+use ott_core::{BatterySnapshot, BatteryState, MockBatteryProvider, MockTelemetryProvider};
 
 fn mock_snapshot() -> SystemInfoSnapshot {
     MockTelemetryProvider::new().system_info()
@@ -40,12 +40,19 @@ fn mock_snapshot_section_titles() {
 
 /// HARDWARE carries the board/BIOS/boot + processor + memory totals; the
 /// content-spec §7 mock contract values stay untouched by the regrouping.
+/// F6c adds the SYSTEM MODEL + CACHE rows; the mock's BATTERY stays
+/// omitted (the desktop-launch default — the §5 omission grammar).
 #[test]
 fn mock_hardware_section_rows() {
     let sections = grouped_sections(&mock_snapshot());
-    assert_eq!(sections[0].rows.len(), 9, "HARDWARE: board→swap totals");
+    assert_eq!(
+        sections[0].rows.len(),
+        11,
+        "HARDWARE: board→swap + F6c rows"
+    );
     assert_eq!(row(&sections[0], "BOARD"), "ASUS PRIME X670E-P WIFI");
     assert_eq!(row(&sections[0], "BIOS"), "N3A06APS · 2024-03-12");
+    assert_eq!(row(&sections[0], "SYSTEM MODEL"), "OTT Mock Workstation");
     assert_eq!(row(&sections[0], "BOOT MODE"), "UEFI");
     assert_eq!(
         row(&sections[0], "CPU MODEL"),
@@ -53,44 +60,68 @@ fn mock_hardware_section_rows() {
     );
     assert_eq!(row(&sections[0], "ARCH"), "x86_64");
     assert_eq!(row(&sections[0], "CORES"), "4 / 8 THREADS");
+    assert_eq!(row(&sections[0], "CACHE"), "L2 4.00 MiB · L3 32.0 MiB");
     assert_eq!(row(&sections[0], "MAX FREQUENCY"), "3.60 GHz");
     assert_eq!(row(&sections[0], "RAM TOTAL"), "16.0 GiB");
     assert_eq!(row(&sections[0], "SWAP TOTAL"), "4.00 GiB");
+    assert!(
+        sections[0].rows.iter().all(|(key, _)| key != "BATTERY"),
+        "the desktop-default mock must omit BATTERY"
+    );
 }
 
-/// OS & KERNEL carries the identity rows the old SYSTEM section owned.
+/// OS & KERNEL carries the identity rows the old SYSTEM section owned plus
+/// the F6c identity triad; the mock's TERMINAL stays omitted (the
+/// desktop-launch default pins the omission grammar).
 #[test]
 fn mock_os_kernel_section_rows() {
     let sections = grouped_sections(&mock_snapshot());
-    assert_eq!(sections[1].rows.len(), 5);
+    assert_eq!(sections[1].rows.len(), 7);
     assert_eq!(row(&sections[1], "OS"), "Ott Linux rolling (mock)");
     assert_eq!(row(&sections[1], "KERNEL"), "6.9.0-ott-mock");
     assert_eq!(row(&sections[1], "HOSTNAME"), "ott-demo");
     assert_eq!(row(&sections[1], "UPTIME"), "3D 04:05:00");
     assert_eq!(row(&sections[1], "DESKTOP"), "GNOME · WAYLAND");
+    assert_eq!(row(&sections[1], "TIMEZONE"), "UTC");
+    assert_eq!(row(&sections[1], "SHELL"), "zsh");
+    assert!(
+        sections[1].rows.iter().all(|(key, _)| key != "TERMINAL"),
+        "the desktop-launch mock must omit TERMINAL"
+    );
 }
 
-/// GRAPHICS & DISPLAY + NETWORK & STORAGE carry the device rows and the
-/// per-disk inventory rows (the Tier B device rows ahead of the disks).
+/// GRAPHICS & DISPLAY + NETWORK & STORAGE carry the device rows (F6c adds
+/// VRAM TOTAL + the network trio) and the per-disk inventory rows (the
+/// Tier B device rows ahead of the disks).
 #[test]
 fn mock_graphics_and_storage_rows() {
     let sections = grouped_sections(&mock_snapshot());
-    assert_eq!(sections[2].rows.len(), 3, "GPU MODEL/DRIVER/DISPLAY");
+    assert_eq!(
+        sections[2].rows.len(),
+        4,
+        "GPU MODEL/DRIVER + VRAM TOTAL + DISPLAY"
+    );
     assert_eq!(row(&sections[2], "GPU MODEL"), "OTT Mock GPU 8G");
     assert_eq!(row(&sections[2], "GPU DRIVER"), "NVIDIA 550.54");
+    assert_eq!(row(&sections[2], "VRAM TOTAL"), "8.00 GiB");
     assert_eq!(row(&sections[2], "DISPLAY"), "2560 × 1440");
     assert_eq!(
         sections[3].rows.len(),
-        3,
-        "NETWORK & STORAGE: LOCAL IP + the mock's two disks"
+        6,
+        "NETWORK & STORAGE: LOCAL IP + the F6c trio + the mock's two disks"
     );
     assert_eq!(row(&sections[3], "LOCAL IP"), "192.168.1.42");
+    assert_eq!(row(&sections[3], "INTERFACE"), "enp6s0");
+    assert_eq!(row(&sections[3], "GATEWAY"), "192.168.1.1");
+    assert_eq!(row(&sections[3], "MAC"), "02:ab:cd:ef:01:42");
     assert_eq!(row(&sections[3], "SDB2"), "1.8 TB · fuseblk · HDD");
     assert_eq!(row(&sections[3], "NVME0N1P6"), "745.6 GB · ext4 · SSD");
 }
 
 /// The all-unavailable snapshot degrades every grid row to `Unavailable` —
-/// the grid keeps its rhythm, no blanks or panics (S2 graceful fallbacks).
+/// the grid keeps its rhythm, no blanks or panics (S2 graceful fallbacks) —
+/// while all ten F6c expansion rows omit themselves entirely (`None` → no
+/// row, never a dead placeholder): the row counts stay the pre-F6c shape.
 #[test]
 fn unavailable_snapshot_degrades_to_placeholders() {
     let snap = SystemInfoSnapshot::unavailable();
@@ -162,18 +193,18 @@ fn scroll_content_carries_the_hero_card_first() {
     let sections = grouped_sections(&snap);
     assert_eq!(
         ledger::grid_height(&sections, &compact, 2),
-        458.0,
-        "the balanced Var C split lands the hardware column at 458"
+        504.0,
+        "the balanced Var C split lands the hardware column at 504"
     );
     let card_h = hero::hero_card_height(6);
     assert_eq!(
         scroll_content_height(&snap, &compact, 920.0),
-        card_h + HERO_GRID_GAP + 458.0
+        card_h + HERO_GRID_GAP + 504.0
     );
     // Starved rect: the content overflows the scroll viewport, so the hero
     // card (first content) is reachable by scrolling away.
     let starved = Rect::from_min_size(Pos2::ZERO, Vec2::new(920.0, 200.0));
-    let viewport_h = starved.height() - FOOTER_BAND - NOTE_BAND;
+    let viewport_h = starved.height() - FOOTER_BAND;
     assert!(
         scroll_content_height(&snap, &compact, starved.width()) > viewport_h,
         "a starved rect must scroll the hero card off-screen"
@@ -204,8 +235,8 @@ fn fitted_height_tracks_sections_and_disk_rows() {
         9.0 * compact.row_pitch,
         "nine more disks add nine row pitches to the storage column"
     );
-    // 250 + 9·26 = 484 > 458 → the grid now follows the disk column.
-    assert_eq!(ledger::grid_height(&busy_sections, &compact, 2), 484.0);
+    // 320 + 9·23 = 527 > 504 → the grid now follows the disk column.
+    assert_eq!(ledger::grid_height(&busy_sections, &compact, 2), 527.0);
 }
 
 /// SI2/SI3: the value zone clamps per column width so the 640px reference's
@@ -245,8 +276,8 @@ fn render_sysinfo_is_panic_free_headless() {
         // Alt 3 compact width (the 640px reference surface): the one-column
         // fallback exercises the stacked grid + narrow hero card.
         Rect::from_min_size(Pos2::ZERO, Vec2::new(600.0, 478.0)),
-        // B6: starved rect — cannot hold the hero + grid + footer/note
-        // bands, so the unified scroll takes over.
+        // B6: starved rect — cannot hold the hero + grid + footer band,
+        // so the unified scroll takes over.
         Rect::from_min_size(Pos2::ZERO, Vec2::new(920.0, 200.0)),
         Rect::from_min_size(Pos2::ZERO, Vec2::ZERO),
     ] {
@@ -297,4 +328,98 @@ fn row_stretch_absorbs_slack_within_the_cap() {
     assert_eq!(row_stretch(440.0, 440.0, 20), 0.0);
     assert_eq!(row_stretch(500.0, 440.0, 20), 0.0);
     assert_eq!(row_stretch(400.0, 440.0, 0), 0.0);
+}
+
+/// F6c BATTERY row (CONTENT_SPEC §6): the mock's `with_battery` seam
+/// samples into the row — the state word carries the direction, so the
+/// signed wattage rides as a magnitude, and a resting pack with no power
+/// source drops the wattage segment entirely.
+#[test]
+fn battery_row_formats_state_and_optional_wattage() {
+    let discharging = MockTelemetryProvider::new().with_battery(MockBatteryProvider::discharging());
+    let sections = grouped_sections(&discharging.system_info());
+    assert_eq!(row(&sections[0], "BATTERY"), "46% · DISCHARGING · 14.2 W");
+
+    let charging = MockTelemetryProvider::new().with_battery(MockBatteryProvider::charging());
+    let sections = grouped_sections(&charging.system_info());
+    assert_eq!(row(&sections[0], "BATTERY"), "78% · CHARGING · 34.0 W");
+
+    // A full pack at rest (no power source): the wattage segment drops.
+    let at_rest =
+        MockTelemetryProvider::new().with_battery(MockBatteryProvider::fixed(BatterySnapshot {
+            soc_pct: 87,
+            power_w: None,
+            state: BatteryState::Full,
+            time_to_empty_s: None,
+            time_to_full_s: None,
+            health_pct: None,
+            cycle_count: None,
+        }));
+    let sections = grouped_sections(&at_rest.system_info());
+    assert_eq!(row(&sections[0], "BATTERY"), "87% · FULL");
+}
+
+/// F6c CACHE row: the present L2/L3 levels join with ` · `; a missing
+/// level drops its segment and both missing omit the row entirely (the
+/// §5 grammar — no dead `Unavailable` placeholder).
+#[test]
+fn cache_row_joins_present_levels_and_omits_when_absent() {
+    let mut l2_only = mock_snapshot();
+    l2_only.cpu_cache_l3_bytes = None;
+    let sections = grouped_sections(&l2_only);
+    assert_eq!(row(&sections[0], "CACHE"), "L2 4.00 MiB");
+
+    let mut l3_only = mock_snapshot();
+    l3_only.cpu_cache_l2_bytes = None;
+    let sections = grouped_sections(&l3_only);
+    assert_eq!(row(&sections[0], "CACHE"), "L3 32.0 MiB");
+
+    let mut no_cache = mock_snapshot();
+    no_cache.cpu_cache_l2_bytes = None;
+    no_cache.cpu_cache_l3_bytes = None;
+    let sections = grouped_sections(&no_cache);
+    assert!(
+        sections[0].rows.iter().all(|(key, _)| key != "CACHE"),
+        "no cache source must omit the CACHE row"
+    );
+}
+
+/// F6c §5 omission grammar, pinned end-to-end: the all-unavailable
+/// snapshot carries none of the ten expansion rows, and a blank shell /
+/// terminal value degrades exactly like `None` (the trim filter).
+#[test]
+fn expansion_rows_omit_on_none_and_blank() {
+    let sections = grouped_sections(&SystemInfoSnapshot::unavailable());
+    let keys: Vec<&str> = sections
+        .iter()
+        .flat_map(|s| s.rows.iter().map(|(k, _)| k.as_str()))
+        .collect();
+    for want in [
+        "SYSTEM MODEL",
+        "CACHE",
+        "BATTERY",
+        "TIMEZONE",
+        "SHELL",
+        "TERMINAL",
+        "VRAM TOTAL",
+        "INTERFACE",
+        "GATEWAY",
+        "MAC",
+    ] {
+        assert!(!keys.contains(&want), "{want:?} must omit on None");
+    }
+
+    let mut blank = mock_snapshot();
+    blank.shell = Some("   ".to_owned());
+    blank.terminal = Some(String::new());
+    let sections = grouped_sections(&blank);
+    assert!(
+        sections[1]
+            .rows
+            .iter()
+            .all(|(k, _)| k != "SHELL" && k != "TERMINAL"),
+        "blank values must omit their rows like None"
+    );
+    // The populated siblings still ride through.
+    assert_eq!(row(&sections[1], "TIMEZONE"), "UTC");
 }

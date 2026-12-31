@@ -181,7 +181,7 @@ fn close_button_reports_pointing_hand() {
 /// B6/SI2/W3: the System Info shell feeds the modal a content-fitted panel
 /// height (`sysinfo::needed_panel_height`): on a tall screen the panel
 /// shrinks tightly to the Var C surface (hero card + grouped grid + pinned
-/// footer/note — exact fit, no clamp), and on a short screen it caps at
+/// footer — exact fit, no clamp), and on a short screen it caps at
 /// `screen − 2·margin`, starving the body into its unified scroll.
 #[test]
 fn sysinfo_panel_fits_content_and_caps_on_short_screens() {

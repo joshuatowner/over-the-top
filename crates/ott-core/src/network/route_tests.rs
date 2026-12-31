@@ -2,10 +2,17 @@
 //! pinned here with hand-built messages whose byte layout is the verified
 //! XNU wire format (see `super::route` module docs), so every OS runs the
 //! contract — including the 0.0.0.0/1-override, `RTF_UP` and garbage-tail
-//! regression pins. The literals below are deliberately independent of the
-//! production constants: a drift there must fail these tests.
+//! regression pins. F6b §4.9 extends every default-route pin with its
+//! `RTA_GATEWAY` half (and the unreadable-gateway degrade). The literals
+//! below are deliberately independent of the production constants: a drift
+//! there must fail these tests.
+
+use std::net::Ipv4Addr;
 
 use super::route::parse_default_route_index;
+
+/// The gateway every `default_sas` fixture row carries (`192.168.1.1`).
+const GW: Option<Ipv4Addr> = Some(Ipv4Addr::new(192, 168, 1, 1));
 
 // Verified wire layout (XNU bsd/net/route.h + rtsock.c; 2026-12-30):
 const OFF_MSGLEN: usize = 0; // u16 LE total length
@@ -75,11 +82,11 @@ fn finds_the_ipv4_default_route() {
         RTF_UP,
         &default_sas([192, 168, 1, 1], [0, 0, 0, 0]),
     );
-    assert_eq!(parse_default_route_index(&msg), Some(4));
+    assert_eq!(parse_default_route_index(&msg), Some((4, GW)));
     // Non-default rows first, the default row second: first match wins.
     let host = route_msg(RTM_GET, 7, RTF_UP, &[(RTA_DST, sa_in([10, 0, 0, 0]))]);
     let dump = [&host[..], &msg[..]].concat();
-    assert_eq!(parse_default_route_index(&dump), Some(4));
+    assert_eq!(parse_default_route_index(&dump), Some((4, GW)));
 }
 
 #[test]
@@ -112,7 +119,7 @@ fn zero_dot_zero_overrides_are_not_the_default() {
         &default_sas([192, 168, 1, 1], [0, 0, 0, 0]),
     );
     let dump = [&override_msg[..], &real[..]].concat();
-    assert_eq!(parse_default_route_index(&dump), Some(4));
+    assert_eq!(parse_default_route_index(&dump), Some((4, GW)));
 }
 
 #[test]
@@ -127,7 +134,7 @@ fn a_down_route_is_not_the_default() {
         RTF_UP,
         &default_sas([192, 168, 1, 1], [0, 0, 0, 0]),
     );
-    assert_eq!(parse_default_route_index(&up), Some(4));
+    assert_eq!(parse_default_route_index(&up), Some((4, GW)));
 }
 
 #[test]
@@ -147,7 +154,7 @@ fn non_get_message_types_are_skipped() {
         &default_sas([192, 168, 1, 1], [0, 0, 0, 0]),
     );
     let dump = [&add[..], &get[..]].concat();
-    assert_eq!(parse_default_route_index(&dump), Some(5));
+    assert_eq!(parse_default_route_index(&dump), Some((5, GW)));
 }
 
 #[test]
@@ -166,18 +173,48 @@ fn variable_length_sockaddrs_walk_correctly() {
         (RTA_NETMASK, empty_mask),
     ];
     let msg = route_msg(RTM_GET, 6, RTF_UP, &sas);
-    assert_eq!(parse_default_route_index(&msg), Some(6));
+    assert_eq!(parse_default_route_index(&msg), Some((6, GW)));
 }
 
 #[test]
 fn a_missing_netmask_slot_counts_as_default() {
     // DST-only row (no gateway, no netmask): 0.0.0.0 with an implicit
-    // zero mask is the default route.
+    // zero mask is the default route — and no gateway slot rides it.
     let msg = route_msg(RTM_GET, 3, RTF_UP, &[(RTA_DST, sa_in([0, 0, 0, 0]))]);
-    assert_eq!(parse_default_route_index(&msg), Some(3));
+    assert_eq!(parse_default_route_index(&msg), Some((3, None)));
     // …and without the RTA_DST bit there is no destination to judge.
     let no_dst = route_msg(RTM_GET, 3, RTF_UP, &[(RTA_GATEWAY, sa_in([0, 0, 0, 0]))]);
     assert_eq!(parse_default_route_index(&no_dst), None);
+}
+
+/// F6b §4.9: the default route still resolves when its gateway is
+/// unreadable — a missing `RTA_GATEWAY` bit (on-link) and a gateway
+/// sockaddr too short to hold `sin_addr` both yield the index with a
+/// `None` gateway, never a fabricated next hop.
+#[test]
+fn an_unreadable_gateway_yields_the_index_without_one() {
+    // DST + NETMASK only: no RTA_GATEWAY bit in the message at all.
+    let onlink = route_msg(
+        RTM_GET,
+        4,
+        RTF_UP,
+        &[
+            (RTA_DST, sa_in([0, 0, 0, 0])),
+            (RTA_NETMASK, sa_in([0, 0, 0, 0])),
+        ],
+    );
+    assert_eq!(parse_default_route_index(&onlink), Some((4, None)));
+    // A gateway sockaddr too short to hold sin_addr (sa_len = 4).
+    let mut short_gw = vec![0u8; 4];
+    short_gw[0] = 4; // sa_len
+    short_gw[1] = AF_INET;
+    let msg = route_msg(
+        RTM_GET,
+        5,
+        RTF_UP,
+        &[(RTA_DST, sa_in([0, 0, 0, 0])), (RTA_GATEWAY, short_gw)],
+    );
+    assert_eq!(parse_default_route_index(&msg), Some((5, None)));
 }
 
 #[test]
@@ -209,7 +246,7 @@ fn garbage_tails_stop_the_walk_without_looping() {
     let mut tail = [0u8; HDR_LEN + 8];
     tail[OFF_MSGLEN..OFF_MSGLEN + 2].copy_from_slice(&500u16.to_le_bytes());
     let dump = [&good[..], &tail[..]].concat();
-    assert_eq!(parse_default_route_index(&dump), Some(4));
+    assert_eq!(parse_default_route_index(&dump), Some((4, GW)));
     // msglen = 0 and msglen < header: the walk breaks instead of
     // spinning or reading past the buffer.
     let zero = route_msg(RTM_GET, 4, RTF_UP, &default_sas([1, 1, 1, 1], [0, 0, 0, 0]));
@@ -231,5 +268,8 @@ fn the_index_is_read_from_the_header() {
         RTF_UP,
         &default_sas([10, 0, 0, 1], [0, 0, 0, 0]),
     );
-    assert_eq!(parse_default_route_index(&msg), Some(300));
+    assert_eq!(
+        parse_default_route_index(&msg),
+        Some((300, Some(Ipv4Addr::new(10, 0, 0, 1))))
+    );
 }

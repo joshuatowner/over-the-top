@@ -1610,6 +1610,51 @@ fn export_detail_artifact(harness: &mut Harness<OverTheTopApp>, name: &str) -> i
     img
 }
 
+/// S3/W3 + F6c: the row keys the opened System Info modal must carry —
+/// the hero banner + the four section titles + every present row key (the
+/// SI1 Tier B rows + the eight expansion rows) + the roomy footer hint.
+/// F6c: the expanded sheet now caps at screen − 100 on the 900px screen,
+/// so the content rect (711px) crosses the roomy bound and the roomy
+/// ladder — with its footer hint — rides along (the existing height-driven
+/// rhythm grammar).
+const SYSINFO_MODAL_KEYS: [&str; 35] = [
+    "ott@ott-demo",
+    "MEMORY",
+    "HARDWARE",
+    "OS & KERNEL",
+    "GRAPHICS & DISPLAY",
+    "NETWORK & STORAGE",
+    "OS",
+    "KERNEL",
+    "HOSTNAME",
+    "UPTIME",
+    "DESKTOP",
+    "BOOT MODE",
+    "BOARD",
+    "BIOS",
+    "SYSTEM MODEL",
+    "CPU MODEL",
+    "ARCH",
+    "CORES",
+    "CACHE",
+    "MAX FREQUENCY",
+    "RAM TOTAL",
+    "SWAP TOTAL",
+    "TIMEZONE",
+    "SHELL",
+    "GPU MODEL",
+    "GPU DRIVER",
+    "VRAM TOTAL",
+    "DISPLAY",
+    "LOCAL IP",
+    "INTERFACE",
+    "GATEWAY",
+    "MAC",
+    "SDB2",
+    "NVME0N1P6",
+    "ESC · RETURN TO DASHBOARD",
+];
+
 /// S3/W3: `i` opens the System Info shell at 1440×900 as the centered
 /// InlineModal (the black-alpha backdrop dims the corners while the panel
 /// keeps `#242424`); the Var C surface exposes the hero header + the four
@@ -1635,44 +1680,22 @@ fn sysinfo_modal_open_close_and_export() {
     // 1. `i` opens the modal with the full W3 grammar: the neofetch hero
     // card + the four grouped sections carrying the SI1 Tier B rows. DF11:
     // the hero's top banner is the Fastfetch pair in original case
-    // (`ott@ott-demo`, dim `@`).
+    // (`ott@ott-demo`, dim `@`). F6c: the eight present expansion rows
+    // join their sections; BATTERY + TERMINAL stay omitted (the §5
+    // desktop-launch omission grammar pinned in the art).
     key_tap(&mut harness, egui::Key::I);
     harness.step();
     let found = texts_of(&harness);
-    for want in [
-        "ott@ott-demo",
-        "MEMORY",
-        "HARDWARE",
-        "OS & KERNEL",
-        "GRAPHICS & DISPLAY",
-        "NETWORK & STORAGE",
-        "OS",
-        "KERNEL",
-        "HOSTNAME",
-        "UPTIME",
-        "DESKTOP",
-        "BOOT MODE",
-        "BOARD",
-        "BIOS",
-        "CPU MODEL",
-        "ARCH",
-        "CORES",
-        "MAX FREQUENCY",
-        "RAM TOTAL",
-        "SWAP TOTAL",
-        "GPU MODEL",
-        "GPU DRIVER",
-        "DISPLAY",
-        "LOCAL IP",
-        "SDB2",
-        "NVME0N1P6",
-        // The 900px-tall screen's content rect clears the roomy bound, so
-        // the footer carries the roomy hint.
-        "ESC · RETURN TO DASHBOARD",
-    ] {
+    for want in SYSINFO_MODAL_KEYS {
         assert!(
             found.iter().any(|s| s == want),
             "modal open missing {want:?}"
+        );
+    }
+    for absent in ["BATTERY", "TERMINAL"] {
+        assert!(
+            !found.iter().any(|s| s == absent),
+            "the desktop-launch mock must omit {absent:?}"
         );
     }
 
@@ -1684,15 +1707,16 @@ fn sysinfo_modal_open_close_and_export() {
     };
     // InlineModal discriminator: the dimmed backdrop darkens the screen
     // corners (black-alpha 140 over the dashboard) below plain #242424,
-    // while the centered content-fitted panel (W3: hero card + grouped grid
-    // + pinned footer/note band + shell chrome) keeps the BG fill at an
-    // empty spot below the right column's last row.
+    // while the panel (F6c: the expanded sheet now caps at screen − 100
+    // and the roomy-ladder unified scroll absorbs the 113px overflow)
+    // keeps the BG fill at an empty spot below the right column's last
+    // row (screen y 699) and above the pinned footer band (y 794).
     let corner = img.get_pixel(10, 10);
     assert!(
         corner.0.iter().sum::<u8>() < 3 * 0x24,
         "modal backdrop must dim the corners: {corner:?}"
     );
-    let panel = img.get_pixel(1150, 640);
+    let panel = img.get_pixel(900, 720);
     assert!(
         near(panel, [0x24, 0x24, 0x24], 6),
         "modal panel BG missing: {panel:?}"
@@ -1818,10 +1842,11 @@ fn sysinfo_modal_short_screen_caps_panel_and_scrolls_ledger() {
     harness.step();
 
     // The capped geometry: 480 − 2·50 = 380 tall, centered (y 50..430);
-    // content rect y 119..410, unified scroll viewport y 119..352 over the
-    // 690px hero+grid content (208px-tall Var 1 card — DF11/OPT 1: 403px
-    // wide, crest alone left + the `ott@ott-demo` banner band right + 24 gap
-    // + 458 grid), pinned footer/note band y 352..410.
+    // content rect y 119..410, unified scroll viewport y 119..374 over the
+    // 728px hero+grid content (208px-tall Var 1 card — DF11/OPT 1: 403px
+    // wide, crest alone left + the `ott@ott-demo` banner band right + 16 gap
+    // + 504 grid on the compact ladder — the 291px content rect stays under
+    // the roomy bound), pinned footer band y 374..410.
     let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::Vec2::new(1200.0, 480.0));
     let snap = ott_core::MockTelemetryProvider::new().system_info();
     let geo = ott_ui::widgets::detail_shell::shell_geometry(
@@ -1875,8 +1900,8 @@ fn sysinfo_modal_short_screen_caps_panel_and_scrolls_ledger() {
     );
     // 2. After the wheel: the card scrolled away (clipped above the
     //    viewport, bottom edge at y 127) — the band lands between the right
-    //    column's title rule (y 179, dark #4D4D4D; the title itself clears
-    //    the band's top) and the first row's keys (dim #9A9A9A), and the
+    //    column's title rule (y 171, dark #4D4D4D, now clear above the
+    //    band's top) and the first rows' keys (dim #9A9A9A), and the
     //    right-aligned values end far right of the band, so nothing bright
     //    remains.
     assert_eq!(

@@ -39,8 +39,8 @@ pub(super) fn build_sysinfo_alt3(cc: &mut eframe::CreationContext<'_>) -> Previe
 
 /// SI3: the Alt 3 sheet standalone — a BG canvas with the widget inset by
 /// the modal's 20px side pad (the Round 2 reference's column geometry),
-/// full height so the identity band and the footer/note bands pin to the
-/// canvas edges exactly like the 640×580 reference.
+/// full height so the identity band and the footer band pin to the canvas
+/// edges exactly like the 640×580 reference.
 pub(super) fn paint_sysinfo_alt3(ui: &mut egui::Ui, snap: &ott_core::SystemInfoSnapshot) {
     let screen = ui.max_rect();
     ui.painter().rect_filled(screen, 0.0, ott_ui::theme::BG);
@@ -65,7 +65,7 @@ pub(super) fn run_w3_sysinfo_varc_initial(harness: &mut Harness<'_, PreviewApp>)
 }
 
 /// W3 target: the same shell wheel-scrolled to the bottom — the hero card
-/// scrolls away with the content while the footer/note bands stay pinned.
+/// scrolls away with the content while the footer band stays pinned.
 pub(super) fn run_w3_sysinfo_varc_scrolled(harness: &mut Harness<'_, PreviewApp>) {
     while harness.state().cpu_history_len() < PRESEED_SAMPLES {
         harness.step();

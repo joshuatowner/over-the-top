@@ -4,19 +4,30 @@
 //! Zero UI deps and zero shell-spawning: every value comes from the
 //! `sysinfo` crate's static APIs (which on Linux read `/etc/os-release`,
 //! `uname`, `/proc/cpuinfo`, `/proc/uptime` and sysfs directly), the SI1
-//! Tier B env/sysfs/procfs collectors in [`tier_b`], or the provider's
-//! already-initialized `System`/`Disks` handles. Static fields are
-//! collected once per [`SysinfoProvider`] and cached; only the uptime and
-//! the local IP are re-read on every [`SysinfoProvider::system_info`] call.
+//! Tier B env/sysfs/procfs collectors in [`tier_b`], the F6b expansion
+//! collectors in [`expand`], or the provider's already-initialized
+//! `System`/`Disks` handles. Static fields are collected once per
+//! [`SysinfoProvider`] and cached; the LIVE set — uptime, local IP, the
+//! battery and the network trio (F6b §6) — is re-read on every
+//! [`SysinfoProvider::system_info`] call.
 
 use sysinfo::{DiskKind, Disks, System};
 
+use crate::battery::{BatteryProvider, BatterySnapshot};
 use crate::gpu::GpuSource;
 use crate::sysinfo_provider::{logical_core_count, read_rated_max_freq_khz, SysinfoProvider};
 
 // SI1: the zero-shell Tier B collectors (DESKTOP / BOOT MODE / BOARD / BIOS /
 // GPU DRIVER / LOCAL IP) live in the focused sibling module.
 mod tier_b;
+// F6b: the ten expansion collectors (SYSTEM MODEL / CACHE / TIMEZONE / SHELL /
+// TERMINAL / the LIVE network trio's pure resolvers) — same zero-shell,
+// None-degrading discipline as `tier_b`.
+mod expand;
+// F6b: the Windows-only registry reader behind SYSTEM MODEL / TIMEZONE
+// (raw advapi32 FFI — the `battery/win32.rs` pattern, zero new crates).
+#[cfg(target_os = "windows")]
+mod winreg;
 
 /// One disk entry of a [`SystemInfoSnapshot`] inventory.
 #[derive(Debug, Clone, PartialEq)]
@@ -60,6 +71,17 @@ pub struct SystemInfoSnapshot {
     /// `$XDG_CURRENT_DESKTOP`/`$DESKTOP_SESSION` + `$XDG_SESSION_TYPE`
     /// (Wayland/X11 fallbacks); `None` headless/SSH/console.
     pub desktop_session: Option<String>,
+    /// F6b — TIMEZONE row: the system zone (Debian `/etc/timezone` or the
+    /// `/etc/localtime` `zoneinfo/` suffix; Windows `TimeZoneKeyName`),
+    /// `$TZ` as the honest last rung; `None` when no source answers.
+    pub timezone: Option<String>,
+    /// F6b — SHELL row: the `$SHELL` basename on Unix, `%COMSPEC%` with
+    /// the `.exe` extension stripped on Windows; `None` outside terminals.
+    pub shell: Option<String>,
+    /// F6b — TERMINAL row: the env ladder (`$TERM_PROGRAM` known map +
+    /// pass-through, `$WT_SESSION`, `$TERMINAL_EMULATOR`, `$KITTY_WINDOW_ID`,
+    /// `$ALACRITTY_*`); `None` outside terminals (desktop launch).
+    pub terminal: Option<String>,
     /// SI1 Tier B — BOOT MODE row: `UEFI`/`LEGACY` from the
     /// `/sys/firmware/efi` sysfs probe; `None` without sysfs (container).
     pub boot_mode: Option<String>,
@@ -69,6 +91,10 @@ pub struct SystemInfoSnapshot {
     /// SI1 Tier B — BIOS row: DMI BIOS version + ISO date
     /// (`N3A06APS · 2024-03-12`); `None` when unreadable.
     pub bios_version: Option<String>,
+    /// F6b — SYSTEM MODEL row: DMI `sys_vendor` + `product_name` joined
+    /// (Linux/Windows) or the `hw.model` identifier (macOS — the honest
+    /// floor, never a marketing-name table); `None` when unreadable.
+    pub system_model: Option<String>,
     /// CPU marketing name (the `/proc/cpuinfo` model name).
     pub cpu_brand: Option<String>,
     /// CPU architecture (e.g. `x86_64`).
@@ -77,6 +103,14 @@ pub struct SystemInfoSnapshot {
     pub physical_cores: Option<usize>,
     /// Logical core count.
     pub logical_cores: Option<usize>,
+    /// F6b — CACHE row (L2 half): total shared L2 cache in bytes, summed
+    /// across every unique sharing group of the Linux cache sysfs walk
+    /// (big.LITTLE-honest); `None` without cache sysfs (VMs/containers) or
+    /// on platforms the v1 collector does not cover (macOS/Windows).
+    pub cpu_cache_l2_bytes: Option<u64>,
+    /// F6b — CACHE row (L3 half): total shared L3 cache in bytes, same
+    /// aggregation; `None` when the sysfs walk finds no L3.
+    pub cpu_cache_l3_bytes: Option<u64>,
     /// Rated maximum CPU frequency in GHz (sysfs cpufreq, falling back to
     /// the current max frequency — same order as [`SysinfoProvider::sample`]).
     pub max_freq_ghz: Option<f32>,
@@ -84,6 +118,13 @@ pub struct SystemInfoSnapshot {
     pub total_ram_bytes: u64,
     /// Total swap in bytes.
     pub total_swap_bytes: u64,
+    /// F6b — BATTERY row: the platform battery snapshot
+    /// ([`crate::battery::SystemBatteryProvider`]: sysfs /
+    /// `GetSystemPowerStatus` / `IOPowerSources`), re-read per
+    /// [`SysinfoProvider::system_info`] call (SoC drifts while the surface
+    /// is open); hard `None` on desktops/VMs without an internal supply —
+    /// the row omits itself (the E06 §4 auto-hide grammar).
+    pub battery: Option<BatterySnapshot>,
     /// GPU marketing name (NVML GPU 0); `None` without an NVIDIA GPU or
     /// without the `nvml` feature.
     pub gpu_model: Option<String>,
@@ -91,6 +132,10 @@ pub struct SystemInfoSnapshot {
     /// `NVIDIA <version>` from `/proc/driver/nvidia/version`; `None` when
     /// no DRM card0 driver link exists.
     pub gpu_driver: Option<String>,
+    /// F6b — VRAM TOTAL row: one-shot `GpuSource::sample()` total
+    /// framebuffer bytes (NVML `memory_info().total` / amdgpu
+    /// `mem_info_vram_total`), filtered `> 0`; `None` without a GPU source.
+    pub gpu_vram_total_bytes: Option<u64>,
     /// SI1 Tier B — DISPLAY row: `W × H` of the active viewport. Per the
     /// content spec this is a UI-layer read (egui viewport) and ott-core is
     /// UI-free, so the provider leaves it `None` and the shell fills it
@@ -100,6 +145,19 @@ pub struct SystemInfoSnapshot {
     /// `local_addr()` (first non-loopback match); re-read per
     /// [`SysinfoProvider::system_info`] call, honest on VPN toggle.
     pub local_ip: Option<String>,
+    /// F6b — INTERFACE row: the egress interface name sysinfo reports
+    /// (`enp6s0` / `Ethernet` / `Wi-Fi`) — default-route resolution over
+    /// the provider's refreshed `Networks` handle, re-read per call (VPN
+    /// toggle / dock changes move the egress interface).
+    pub primary_interface: Option<String>,
+    /// F6b — GATEWAY row: the IPv4 default-route gateway
+    /// (`192.168.1.1`), Linux `/proc/net/route` + macOS `NET_RT_DUMP`;
+    /// Windows deferred (v1 `None` → row omitted). Re-read per call.
+    pub default_gateway: Option<String>,
+    /// F6b — MAC row: the resolved primary interface's hardware address
+    /// (lowercase colon hex); `None` for virtual interfaces without one
+    /// (all-zero → unspecified). Local-only render, never transmitted.
+    pub mac_address: Option<String>,
     /// Mounted-disk inventory, v1 `fsType || usage` filter applied (bare
     /// zero-usage devices without a filesystem are dropped).
     pub disks: Vec<DiskSummary>,
@@ -117,20 +175,31 @@ impl SystemInfoSnapshot {
             username: None,
             uptime_secs: None,
             desktop_session: None,
+            timezone: None,
+            shell: None,
+            terminal: None,
             boot_mode: None,
             board_vendor_model: None,
             bios_version: None,
+            system_model: None,
             cpu_brand: None,
             cpu_arch: None,
             physical_cores: None,
             logical_cores: None,
+            cpu_cache_l2_bytes: None,
+            cpu_cache_l3_bytes: None,
             max_freq_ghz: None,
             total_ram_bytes: 0,
             total_swap_bytes: 0,
+            battery: None,
             gpu_model: None,
             gpu_driver: None,
+            gpu_vram_total_bytes: None,
             display_res: None,
             local_ip: None,
+            primary_interface: None,
+            default_gateway: None,
+            mac_address: None,
             disks: Vec::new(),
         }
     }
@@ -140,12 +209,15 @@ impl SysinfoProvider {
     /// S2: one-shot system identity snapshot for the System Info detail
     /// view.
     ///
-    /// Static fields (OS, kernel, hostname, SI1 Tier B identity, CPU
-    /// identity, RAM/swap totals, GPU model/driver, disk inventory) are
-    /// collected once on the first call and cached on the provider; only
-    /// [`SystemInfoSnapshot::uptime_secs`] and
-    /// [`SystemInfoSnapshot::local_ip`] are re-read fresh on every call.
-    /// Never panics: every unreadable source degrades to `None`/`0`.
+    /// Static fields (OS, kernel, hostname, SI1 Tier B identity, F6b
+    /// system identity, CPU identity + cache totals, RAM/swap totals, GPU
+    /// model/driver/VRAM, disk inventory) are collected once on the first
+    /// call and cached on the provider; the LIVE set —
+    /// [`SystemInfoSnapshot::uptime_secs`], [`SystemInfoSnapshot::local_ip`],
+    /// [`SystemInfoSnapshot::battery`] and the network trio
+    /// (`primary_interface` / `default_gateway` / `mac_address`) — is
+    /// re-read fresh on every call. Never panics: every unreadable source
+    /// degrades to `None`/`0`.
     pub fn system_info(&mut self) -> SystemInfoSnapshot {
         if self.sysinfo_statics.is_none() {
             self.sysinfo_statics = Some(self.collect_statics());
@@ -159,6 +231,19 @@ impl SysinfoProvider {
         // toggle, content-spec §6).
         snapshot.uptime_secs = System::uptime().ok();
         snapshot.local_ip = tier_b::local_ip();
+        // F6b §6: the LIVE set — the battery + the network trio ride the
+        // same per-call re-read (SoC drifts; VPN/dock toggles move the
+        // egress interface while the surface is open). Desktops without an
+        // internal supply degrade the battery to a hard `None` (row omit).
+        snapshot.battery = crate::battery::SystemBatteryProvider.sample_battery();
+        if let Ok(networks) = self.networks.as_mut() {
+            networks.refresh(true);
+            snapshot.default_gateway = crate::network::default_route_gateway();
+            if let Some(iface) = expand::primary_interface(networks) {
+                snapshot.mac_address = expand::mac_for_interface(networks, &iface);
+                snapshot.primary_interface = Some(iface);
+            }
+        }
         snapshot
     }
 
@@ -192,6 +277,10 @@ impl SysinfoProvider {
             }
             None => (None, None, None, 0, 0),
         };
+        // F6b: the L2/L3 cache totals (one sysfs walk) and the one-shot
+        // GPU VRAM total ride the statics cache — both are machine
+        // identity, never per-frame reads.
+        let (cache_l2, cache_l3) = expand::cpu_cache_totals();
 
         SystemInfoSnapshot {
             os_name: nonempty(System::name().ok()),
@@ -205,23 +294,44 @@ impl SysinfoProvider {
             // SI1 Tier B statics (content-spec §6): env/sysfs/DMI identity,
             // collected once with the rest of the statics.
             desktop_session: tier_b::desktop_session(),
+            // F6b statics: system identity (zone / shell / terminal) and
+            // the SYSTEM MODEL pair — pure env/sysfs/registry reads.
+            timezone: expand::timezone(),
+            shell: expand::shell(),
+            terminal: expand::terminal(),
             boot_mode: tier_b::boot_mode(),
             board_vendor_model: tier_b::board_vendor_model(),
             bios_version: tier_b::bios_version(),
+            system_model: expand::system_model(),
             cpu_brand,
             cpu_arch: nonempty(Some(System::cpu_arch())),
             physical_cores: System::physical_core_count().ok().filter(|&n| n > 0),
             logical_cores: logical_cores
                 .or_else(|| std::thread::available_parallelism().ok().map(|n| n.get())),
+            cpu_cache_l2_bytes: cache_l2,
+            cpu_cache_l3_bytes: cache_l3,
             max_freq_ghz: rated_max_freq_ghz(current_max_mhz),
             total_ram_bytes: total_ram,
             total_swap_bytes: total_swap,
+            battery: None, // LIVE — re-read per system_info() call
             gpu_model: self.gpu.as_ref().and_then(GpuSource::model),
             gpu_driver: tier_b::gpu_driver(),
+            // F6b: one-shot `sample()` total (the NVML probe already runs
+            // at construction; the statics cache makes it once-per-lifetime).
+            gpu_vram_total_bytes: self
+                .gpu
+                .as_mut()
+                .and_then(GpuSource::sample)
+                .map(|sample| sample.vram_total_bytes)
+                .filter(|&bytes| bytes > 0),
             // DISPLAY is the UI layer's viewport read (ott-core is UI-free);
-            // LOCAL IP is re-read per call — both stay None in the cache.
+            // LOCAL IP + the F6b LIVE set are re-read per call — all stay
+            // None in the cache.
             display_res: None,
             local_ip: None,
+            primary_interface: None,
+            default_gateway: None,
+            mac_address: None,
             disks: collect_disk_summaries(&mut self.disks),
         }
     }
@@ -272,137 +382,6 @@ fn disk_kind_label(kind: DiskKind) -> Option<String> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::mock_provider::MockTelemetryProvider;
-    use crate::telemetry::SystemSnapshot;
-    use crate::TelemetryProvider;
-
-    /// S2: the mock identity is byte-stable across providers/constructors
-    /// (fixed constants, no frame state) and internally consistent with the
-    /// rest of the mock machine (8 logical cores, 3.6 GHz rated, 16 GiB RAM,
-    /// 4 GiB swap, the same two-disk inventory as `mock_disk_partitions`).
-    #[test]
-    fn mock_system_info_is_deterministic() {
-        let a = MockTelemetryProvider::new();
-        let b = MockTelemetryProvider::preseeded();
-        assert_eq!(a.system_info(), b.system_info());
-
-        let snap = a.system_info();
-        assert_eq!(snap.os_name.as_deref(), Some("Ott Linux"));
-        assert_eq!(snap.logical_cores, Some(8)); // MOCK_CORES
-        assert_eq!(snap.physical_cores, Some(4)); // MOCK_PHYSICAL_CORES
-        assert_eq!(snap.max_freq_ghz, Some(3.6)); // MOCK_MAX_FREQ_GHZ
-        assert_eq!(snap.total_ram_bytes, 16 * 1024 * 1024 * 1024); // MOCK_TOTAL_BYTES
-        assert_eq!(snap.total_swap_bytes, 4 * 1024 * 1024 * 1024); // MOCK_SWAP_TOTAL_BYTES
-        assert_eq!(snap.disks.len(), 2);
-        for d in &snap.disks {
-            assert!(!d.name.is_empty() && !d.fs_type.is_empty());
-            assert!(d.total_bytes > 0);
-            assert!(d.kind.is_some());
-        }
-    }
-
-    /// SI1: the mock's Tier B identity rows carry the exact content-spec §7
-    /// contract values (the Alt 3 reference panel rows).
-    #[test]
-    fn mock_system_info_tier_b_rows() {
-        let snap = MockTelemetryProvider::new().system_info();
-        assert_eq!(snap.desktop_session.as_deref(), Some("GNOME · WAYLAND"));
-        assert_eq!(snap.boot_mode.as_deref(), Some("UEFI"));
-        assert_eq!(
-            snap.board_vendor_model.as_deref(),
-            Some("ASUS PRIME X670E-P WIFI")
-        );
-        assert_eq!(snap.bios_version.as_deref(), Some("N3A06APS · 2024-03-12"));
-        assert_eq!(snap.gpu_driver.as_deref(), Some("NVIDIA 550.54"));
-        assert_eq!(snap.display_res.as_deref(), Some("2560 × 1440"));
-        assert_eq!(snap.local_ip.as_deref(), Some("192.168.1.42"));
-        // M6/DF11: the mock carries the user-name rung of the Fastfetch
-        // pair — the badge renders `ott@ott-demo` from it + the hostname.
-        assert_eq!(snap.username.as_deref(), Some("ott"));
-    }
-
-    /// S2: `system_info` is static — reading it must not advance the mock
-    /// frame counter (the history ring keeps its own cadence).
-    #[test]
-    fn mock_system_info_does_not_advance_frames() {
-        let m = MockTelemetryProvider::new();
-        assert_eq!(m.frame(), 0);
-        let _ = m.system_info();
-        assert_eq!(m.frame(), 0);
-    }
-
-    /// S2: the trait default keeps providers without system identity clean —
-    /// an all-unavailable snapshot, never a panic.
-    #[test]
-    fn trait_default_system_info_is_unavailable() {
-        struct NoIdentity;
-        impl crate::TelemetryProvider for NoIdentity {
-            fn sample(&mut self) -> SystemSnapshot {
-                SystemSnapshot::zeroed()
-            }
-        }
-        let mut provider = NoIdentity;
-        let snap = provider.system_info();
-        assert_eq!(snap, SystemInfoSnapshot::unavailable());
-        assert!(snap.os_name.is_none() && snap.disks.is_empty());
-        assert_eq!(snap.total_ram_bytes, 0);
-    }
-
-    /// S2 real smoke: non-empty OS/CPU/RAM identity on this host without
-    /// panicking; statics are collected lazily and cached on the provider.
-    #[test]
-    fn sysinfo_provider_system_info_smoke() {
-        let mut provider = SysinfoProvider::new();
-        assert!(
-            provider.sysinfo_statics.is_none(),
-            "statics are lazy until the first call"
-        );
-        let snap = provider.system_info();
-        assert!(
-            provider.sysinfo_statics.is_some(),
-            "statics are cached after the first call"
-        );
-
-        assert!(snap.os_name.is_some_and(|s| !s.is_empty()), "OS name");
-        assert!(snap.kernel_version.is_some(), "kernel version");
-        assert!(snap.hostname.is_some(), "hostname");
-        assert!(snap.cpu_arch.is_some_and(|s| !s.is_empty()), "CPU arch");
-        assert!(snap.logical_cores.is_some_and(|n| n >= 1), "logical cores");
-        assert!(snap.total_ram_bytes > 0, "total RAM");
-        assert!(snap.uptime_secs.is_some(), "uptime");
-
-        // SI1 Tier B: every collector degrades gracefully on this host —
-        // each field is `None` or a non-empty string, never blank, and the
-        // UI-layer DISPLAY row stays `None` from the core.
-        for field in [
-            snap.desktop_session.as_ref(),
-            snap.boot_mode.as_ref(),
-            snap.board_vendor_model.as_ref(),
-            snap.bios_version.as_ref(),
-            snap.gpu_driver.as_ref(),
-            snap.local_ip.as_ref(),
-            snap.username.as_ref(),
-        ] {
-            assert!(
-                field.is_none_or(|s| !s.is_empty()),
-                "Tier B field rendered blank"
-            );
-        }
-        assert!(snap.display_res.is_none(), "DISPLAY is a UI-layer read");
-    }
-
-    /// S2: statics are cached — the second call reuses them and only
-    /// re-reads the uptime + local IP (SI1), so every other field stays
-    /// identical.
-    #[test]
-    fn sysinfo_system_info_caches_statics() {
-        let mut provider = SysinfoProvider::new();
-        let first = provider.system_info();
-        let mut second = provider.system_info();
-        second.uptime_secs = first.uptime_secs; // the two fields allowed to differ
-        second.local_ip = first.local_ip.clone(); // (re-read per call, like uptime)
-        assert_eq!(first, second, "cached statics must be identical");
-    }
-}
+mod expand_tests;
+#[cfg(test)]
+mod tests;

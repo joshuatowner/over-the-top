@@ -6,7 +6,7 @@
 //! cells stay ocean down to 0.5°), and the honest out-of-range degrade of
 //! the shared [`mask::is_land_in`] seam the tiers ride.
 
-use super::{mask, mask_1deg, mask_halfdeg};
+use super::{land_mesh_lod, mask, mask_1deg, mask_halfdeg, LAT_BOT, LAT_TOP};
 
 /// The cell `(col, row)` of a `step`-degree grid holding `(lat, lon)` — the
 /// generator's convention (`col = (lon+180)//step`, `row = (90−lat)//step`,
@@ -239,4 +239,92 @@ fn the_base_probe_rides_the_shared_seam() {
     assert!(!mask_1deg::is_land(0, mask_1deg::ROWS));
     assert!(!mask_halfdeg::is_land(mask_halfdeg::COLS, 0));
     assert!(!mask_halfdeg::is_land(0, mask_halfdeg::ROWS));
+}
+
+/// F3: the nested lattice's skip rules — a slot rides only when no coarser
+/// tier paints it. Tier 1 (÷2) skips the base-occupied odd/odd slots (the
+/// base dots sit there exactly); Tier 2 (÷4) skips every even/even slot
+/// (Tier 1 paints those — the base dots take the `(≡2, ≡2) mod 4` ones
+/// among them). The union at full alpha is the complete 4× grid: one
+/// lattice, no double-paint, no hole.
+#[test]
+fn nested_skip_rules_ride_only_uncovered_slots() {
+    // Tier 1 (÷2): everything but the odd/odd base slots rides.
+    assert!(land_mesh_lod::slot_rides(2, 0, 0), "corner midpoints ride");
+    assert!(
+        land_mesh_lod::slot_rides(2, 1, 0),
+        "vertical midpoints ride"
+    );
+    assert!(
+        land_mesh_lod::slot_rides(2, 0, 1),
+        "horizontal midpoints ride"
+    );
+    assert!(
+        !land_mesh_lod::slot_rides(2, 1, 1),
+        "base-occupied slots never double"
+    );
+    assert!(!land_mesh_lod::slot_rides(2, 3, 5));
+    // Tier 2 (÷4): everything but the even/even Tier-0/1 territory rides.
+    assert!(land_mesh_lod::slot_rides(4, 1, 0), "odd columns ride");
+    assert!(land_mesh_lod::slot_rides(4, 0, 1), "odd rows ride");
+    assert!(
+        land_mesh_lod::slot_rides(4, 1, 1),
+        "odd/odd rides (no coarser tier touches it)"
+    );
+    assert!(!land_mesh_lod::slot_rides(4, 0, 0), "even/even is Tier 1's");
+    assert!(
+        !land_mesh_lod::slot_rides(4, 2, 2),
+        "even/even base slots are Tier 0's"
+    );
+    assert!(!land_mesh_lod::slot_rides(4, 2, 6));
+}
+
+/// F3: the nested lattice samples each tier's mask exactly at the slot's
+/// `(lon, lat)` — the column index IS the slot index (the tier lattice's
+/// column pitch equals the mask's step, so slot k's longitude falls in the
+/// tier's cell k), and every slot latitude stays strictly inside the lens
+/// crop for any base row count, so the row truncation never leaves the
+/// tier's row band.
+#[test]
+fn nested_slot_lattices_sample_their_tiers_exactly() {
+    // Columns: slot k's longitude lands in cell k exactly (f32-exact:
+    // k·STEP is exact for the tier counts, and the round trip lands on k).
+    for k in 0..mask_1deg::COLS {
+        let lon = -180.0 + k as f32 * mask_1deg::STEP;
+        assert_eq!(
+            ((lon + 180.0) / mask_1deg::STEP) as usize,
+            k,
+            "1° slot {k} samples its own cell"
+        );
+    }
+    for m in 0..mask_halfdeg::COLS {
+        let lon = -180.0 + m as f32 * mask_halfdeg::STEP;
+        assert_eq!(
+            ((lon + 180.0) / mask_halfdeg::STEP) as usize,
+            m,
+            "0.5° slot {m} samples its own cell"
+        );
+    }
+    // Rows: any base row count keeps the slot latitudes inside the crop
+    // `(LAT_BOT, LAT_TOP]`, so the mask row truncation stays in the band.
+    for rows0 in [1usize, 87, 127, 128] {
+        for (step, lattice_rows, mask_rows) in [
+            (mask_1deg::STEP, 2 * rows0, mask_1deg::ROWS),
+            (mask_halfdeg::STEP, 4 * rows0, mask_halfdeg::ROWS),
+        ] {
+            let dlat = (LAT_TOP - LAT_BOT) / lattice_rows as f32;
+            for row in 0..lattice_rows {
+                let lat = LAT_TOP - row as f32 * dlat;
+                assert!(
+                    lat <= LAT_TOP && lat > LAT_BOT,
+                    "slot latitude {lat} leaves the crop"
+                );
+                let mrow = ((90.0 - lat) / step) as usize;
+                assert!(
+                    mrow < mask_rows,
+                    "row {row} truncates out of the {step}° band"
+                );
+            }
+        }
+    }
 }

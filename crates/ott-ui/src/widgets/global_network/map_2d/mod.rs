@@ -67,6 +67,11 @@ pub mod hover;
 /// P1: the static land-mask dot mesh cache — both 2D lenses tessellate the
 /// world dots once per (body rect, ppp) and ride one `Shape::Mesh` per frame.
 pub(crate) mod land_mesh;
+/// F3 (v0139): the nested power-of-2 refinement of the base land-dot
+/// lattice — the 1°/0.5° zoom tiers as ONE phase-aligned square grid (the
+/// NC3 moiré fix): the fade bands, the nested skip rules and the windowed
+/// tier emission ride this sibling.
+mod land_mesh_lod;
 pub mod mask;
 /// v0137 NC2: the 1° and 0.5° LOD tiers of the land-dot mask — baked from
 /// the same NE 110m fine raster as [`mask`] (any-of-sub-cell, nest-consistent
@@ -95,6 +100,10 @@ mod halo_tests;
 mod hover_tests;
 #[cfg(test)]
 mod ink_tests;
+/// F3 (v0139): the nested power-of-2 lattice pins — the zoom tiers' fade
+/// grammar, the below-band darkness contract and the base-phase nesting.
+#[cfg(test)]
+mod land_mesh_lod_tests;
 #[cfg(test)]
 mod land_mesh_tests;
 #[cfg(test)]

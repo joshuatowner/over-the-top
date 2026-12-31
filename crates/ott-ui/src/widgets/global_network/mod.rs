@@ -73,11 +73,11 @@ mod diag_tests;
 mod embedded_tests;
 #[cfg(test)]
 mod hub_tests;
-/// Q2: the row-hover → lens highlight seam driven END-TO-END through
-/// `render_body` (the ledger + lens in one frame over a synthetic pointer).
 #[cfg(test)]
 mod ledger_hover_pipeline_tests;
-/// NC9: the ledger row-hover → lens highlight seam pins.
+/// Q2/F4b: the ledger row-hover → lens highlight seam pins + their probe harness.
+#[cfg(test)]
+mod ledger_hover_probes;
 #[cfg(test)]
 mod ledger_hover_tests;
 /// NC8: the ledger's column-overflow regression pins.

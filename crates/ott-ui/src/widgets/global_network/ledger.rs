@@ -203,7 +203,11 @@ pub fn paint_ledger(ui: &egui::Ui, rect: Rect, state: &mut GlobalNetworkState) {
     let mut body_ui = egui::Ui::new(
         ctx.clone(),
         egui::Id::unique(ROWS_SCROLL_ID),
-        egui::UiBuilder::new().max_rect(vp.viewport),
+        // F4a: inherit the host's layer — a bare `Ui::new` drops to
+        // `LayerId::background()`, under the modal's active layer.
+        egui::UiBuilder::new()
+            .layer_id(ui.layer_id())
+            .max_rect(vp.viewport),
     );
     // Zero the layout spacing so the scroll viewport starts exactly at the
     // body edges (the sysinfo-ledger / disk-list pattern).
@@ -220,9 +224,11 @@ pub fn paint_ledger(ui: &egui::Ui, rect: Rect, state: &mut GlobalNetworkState) {
             // text never advances the cursor, so without it the viewport
             // would size to zero and never scroll (the sysinfo T25 anchor
             // contract: the rects anchor at the scroll content origin).
+            // F4a: the spacer rides `Sense::empty()` — it reserves the
+            // extent without competing with the per-row hover bands.
             ui.allocate_rect(
                 Rect::from_min_size(origin, Vec2::new(vp.viewport.width(), vp.content_height)),
-                Sense::hover(),
+                Sense::empty(),
             );
             for (drawn, idx) in order.iter().enumerate() {
                 let cy = origin.y + drawn as f32 * ROW_PITCH + ROW_PITCH / 2.0;
@@ -235,7 +241,7 @@ pub fn paint_ledger(ui: &egui::Ui, rect: Rect, state: &mut GlobalNetworkState) {
                 if ui.allocate_rect(band, Sense::hover()).hovered() {
                     hovered = Some(*idx);
                 }
-                paint_row(ui, rect, state, *idx, cy, cc_w);
+                paint_row(ui, rect, state, *idx, cy, cc_w, hovered == Some(*idx));
             }
         });
     state.set_ledger_hover(hovered);
@@ -335,6 +341,10 @@ fn paint_caption(ui: &egui::Ui, rect: Rect, state: &GlobalNetworkState) {
 /// and never bleeds into its neighbour. The REMOTE cell's bound is the
 /// drawn STATE token's left edge (the STATE cell itself fits
 /// [`STATE_FLOOR_W`], its documented column).
+///
+/// F4a: `is_hovered` paints the row's band with the quiet `#2E2E2E` lift
+/// fill behind the ink — the hover grammar the pointer rides, never a
+/// color accent.
 #[allow(clippy::too_many_arguments)] // the `world::place_cc_label` precedent
 fn paint_row(
     ui: &egui::Ui,
@@ -343,12 +353,17 @@ fn paint_row(
     idx: usize,
     cy: f32,
     cc_w: f32,
+    is_hovered: bool,
 ) {
     let Some(entry) = state.rows().get(idx) else {
         return;
     };
     let ctx = ui.ctx();
     let painter = ui.painter();
+    // F4a: the hovered band lifts under the ink (the quiet hover grammar).
+    if is_hovered {
+        paint_hover_lift(painter, rect, cy);
+    }
     let xs = col_x(rect, cc_w);
     let filtered_out = state.filters().is_active() && !state.filters().matches(entry);
     let dim_base = entry.row.state == ott_core::SocketState::TimeWait || entry.row.pid.is_none();
@@ -419,6 +434,20 @@ fn paint_row(
         &state_cell,
         cell_font,
         state_ink,
+    );
+}
+
+/// F4a: the hovered row's band lifts one quiet step above the `#242424`
+/// base (`#2E2E2E`) — painted before the row's ink so the text stays
+/// crisp on top; never a color accent (the monochrome HUD grammar).
+fn paint_hover_lift(painter: &egui::Painter, rect: Rect, cy: f32) {
+    painter.rect_filled(
+        Rect::from_min_size(
+            Pos2::new(rect.min.x, cy - ROW_PITCH / 2.0),
+            Vec2::new(rect.width(), ROW_PITCH),
+        ),
+        0.0,
+        Color32::from_rgb(0x2E, 0x2E, 0x2E),
     );
 }
 

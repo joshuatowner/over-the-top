@@ -4,16 +4,22 @@
 //! and both lenses light the resolved destination through the SAME hot gate
 //! the pointer rides — the whole tight cluster + the marker lock rings, with
 //! every other destination stepping down to the [`map_2d::halo::FOCUS_DIM_INK`]
-//! focus floor. The rest frame (no hover) stays byte-identical (the frozen
-//! snapshot grammar), and the pointer hover still outranks the ledger row.
+//! focus floor. F4b: the floor opens for ANY plottable row — an isolated
+//! single-city destination pops while the rest dims (no `focus` needed). The
+//! rest frame (no hover) stays byte-identical (the frozen snapshot grammar),
+//! and the pointer hover still outranks the ledger row. The shared headless
+//! probe harness rides the `ledger_hover_probes` sibling (line budget).
 
-use eframe::egui::{self, Color32, Pos2, Rect};
+use eframe::egui::{self, Color32, Rect};
 
 use ott_core::{GeoDbKind, GeoStatus, Proto, SocketRow, SocketState};
 
+use super::ledger_hover_probes::{
+    dot_fill, has_circle, hud_ctx, ledger_pass, lens_pass, paths_with, ring_ink,
+};
 use crate::{
     theme,
-    widgets::global_network::{globe_3d, ledger, map_2d, GeoLabel, GlobalNetworkState},
+    widgets::global_network::{clusters, globe_3d, ledger, map_2d, GeoLabel, GlobalNetworkState},
 };
 
 /// The U3 arc tier's soft white (the `ink_tests` literal) — the resting ring
@@ -181,97 +187,6 @@ fn hovered_row_resolves_to_its_plan_entry() {
     );
 }
 
-// ── The headless probes ──────────────────────────────────────────────────────
-
-/// A fresh headless context with the HUD fonts loaded.
-pub(super) fn hud_ctx() -> egui::Context {
-    let ctx = egui::Context::default();
-    ctx.set_fonts(theme::font_definitions());
-    ctx
-}
-
-/// One headless pass of one lens into a child ui filling `rect` (the
-/// `view_tests` probe grammar — the full `FullOutput::shapes` stream is the
-/// witness of what got painted). `globe` rides the 3D lens, else the 2D.
-fn lens_pass(
-    ctx: &egui::Context,
-    rect: Rect,
-    events: Vec<egui::Event>,
-    globe: bool,
-    state: &mut GlobalNetworkState,
-) -> egui::FullOutput {
-    let mut output = ctx.run_ui(
-        egui::RawInput {
-            screen_rect: Some(rect),
-            events,
-            ..Default::default()
-        },
-        |ui| {
-            let mut child = egui::Ui::new(
-                ui.ctx().clone(),
-                egui::Id::unique("nc9_probe"),
-                egui::UiBuilder::new().max_rect(rect),
-            );
-            if globe {
-                globe_3d::paint_lens(&mut child, rect, state);
-            } else {
-                map_2d::paint_lens(
-                    &mut child,
-                    rect,
-                    state,
-                    &crate::widgets::geo_install::GeoDbView::default(),
-                );
-            }
-        },
-    );
-    output.textures_delta.clear();
-    output
-}
-
-/// The stroked-`Path` count riding one ink + width (the hot trunk's 2.4pt
-/// PRIMARY is unique to it — the graticule rides 1.0pt guide tiers, the home
-/// crosshair ticks are `LineSegment`s).
-pub(super) fn paths_with(output: &egui::FullOutput, ink: Color32, width: f32) -> usize {
-    output
-        .shapes
-        .iter()
-        .filter(|cs| match &cs.shape {
-            // Path strokes ride a `ColorMode` (the battery-horizon probe's
-            // grammar); the arc painter always emits the solid tier.
-            egui::epaint::Shape::Path(p) => {
-                matches!(&p.stroke.color, egui::epaint::ColorMode::Solid(c) if *c == ink)
-                    && (p.stroke.width - width).abs() < 0.05
-            }
-            _ => false,
-        })
-        .count()
-}
-
-/// Whether a stroked circle rides one ink at one radius around `at`.
-pub(super) fn has_circle(output: &egui::FullOutput, at: Pos2, radius: f32, ink: Color32) -> bool {
-    output.shapes.iter().any(|cs| match &cs.shape {
-        egui::epaint::Shape::Circle(c) => {
-            (c.radius - radius).abs() < 0.05
-                && c.stroke.color == ink
-                && (c.center - at).length() < 0.75
-        }
-        _ => false,
-    })
-}
-
-/// The marker-ring stroke ink at `at` (the r3.0 ring — the focus floor's
-/// witness), if one rides there.
-pub(super) fn ring_ink(output: &egui::FullOutput, at: Pos2) -> Option<Color32> {
-    output.shapes.iter().find_map(|cs| match &cs.shape {
-        egui::epaint::Shape::Circle(c)
-            if (c.radius - 3.0).abs() < 0.05 && (c.center - at).length() < 0.75 =>
-        {
-            Some(c.stroke.color)
-        }
-        _ => None,
-    })
-}
-
 // ── The ledger-side seam ─────────────────────────────────────────────────────
 
 /// NC9: the ledger's per-row hover bands write the shared `ledger_hover`
@@ -279,30 +194,6 @@ pub(super) fn ring_ink(output: &egui::FullOutput, at: Pos2) -> Option<Color32> {
 /// another row follows, and the pointer off every row clears it (the
 /// multi-pass grammar: pass 1 registers the allocations, later passes ride
 /// the pointer).
-pub(super) fn ledger_pass(
-    ctx: &egui::Context,
-    rect: Rect,
-    events: Vec<egui::Event>,
-    state: &mut GlobalNetworkState,
-) {
-    let mut output = ctx.run_ui(
-        egui::RawInput {
-            screen_rect: Some(rect),
-            events,
-            ..Default::default()
-        },
-        |ui| {
-            let child = egui::Ui::new(
-                ui.ctx().clone(),
-                egui::Id::unique("nc9_ledger_probe"),
-                egui::UiBuilder::new().max_rect(rect),
-            );
-            ledger::paint_ledger(&child, rect, state);
-        },
-    );
-    output.textures_delta.clear();
-}
-
 #[test]
 fn ledger_row_bands_write_the_hover_state() {
     let rect = Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(700.0, 300.0));
@@ -394,6 +285,69 @@ fn ledger_hover_highlights_the_map_destination() {
     );
     assert_eq!(
         ring_ink(&cleared, c_at),
+        Some(ARC_SOFT),
+        "cleared: the ring tier returns"
+    );
+}
+
+/// F4b: hovering an ISOLATED single-city row still opens the focus floor —
+/// the destination carries no `focus` (the single-target grammar keeps the
+/// bloom / roster away), but the row hover steps every other resting ink
+/// down to the [`map_2d::halo::FOCUS_DIM_INK`] floor: the row's trunk pops
+/// PRIMARY 2.4, its marker locks, the metro cluster's trunk / hub ring /
+/// micro-pinpoint dim, and clearing the hover restores the rest frame
+/// exactly.
+#[test]
+fn ledger_hover_isolated_row_opens_the_focus_floor() {
+    let rect = Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(800.0, 500.0));
+    let mut state = cluster_fixture();
+    let body = map_2d::lens_body(rect);
+    let proj = map_2d::Projection::with_view(body, map_2d::Map2DView::default());
+    let a_at = proj.project(-70.0, 43.0).expect("in crop");
+    let b_at = proj.project(-67.0, 43.0).expect("in crop");
+    let c_at = proj.project(139.7, 35.7).expect("in crop");
+
+    // The rest frame: the isolated destination keeps its resting ring tier.
+    let rest = lens_pass(&hud_ctx(), rect, vec![], false, &mut state);
+    assert_eq!(
+        ring_ink(&rest, c_at),
+        Some(ARC_SOFT),
+        "rest: the soft-white ring tier"
+    );
+
+    // Hover row 2 (Tokyo — the far ISOLATED destination): its trunk + marker
+    // pop, and the metro cluster's resting ink steps down to the floor.
+    state.set_ledger_hover(Some(2));
+    let hot = lens_pass(&hud_ctx(), rect, vec![], false, &mut state);
+    assert!(
+        paths_with(&hot, theme::PRIMARY, 2.4) > 0,
+        "the isolated row's trunk pops PRIMARY 2.4"
+    );
+    assert!(
+        has_circle(&hot, c_at, 5.5, theme::PRIMARY),
+        "the isolated marker locks"
+    );
+    assert_eq!(
+        ring_ink(&hot, a_at),
+        Some(map_2d::halo::FOCUS_DIM_INK),
+        "the cluster hub dims to the focus floor"
+    );
+    assert_eq!(
+        dot_fill(&hot, b_at, clusters::MICRO_R),
+        Some(map_2d::halo::FOCUS_DIM_INK),
+        "the cluster's micro-pinpoint dims with it"
+    );
+    assert_eq!(
+        paths_with(&hot, map_2d::halo::FOCUS_DIM_INK, 1.0),
+        1,
+        "exactly the cluster's trunk rides the floor ink"
+    );
+
+    // Clearing the hover restores the rest frame exactly.
+    state.set_ledger_hover(None);
+    let cleared = lens_pass(&hud_ctx(), rect, vec![], false, &mut state);
+    assert_eq!(
+        ring_ink(&cleared, a_at),
         Some(ARC_SOFT),
         "cleared: the ring tier returns"
     );

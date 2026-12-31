@@ -1,5 +1,6 @@
 //! M3: macOS default-route resolution — BSD routing-table dump →
-//! interface index → interface name (zero shell, zero new crates).
+//! interface index (+ the F6b `RTA_GATEWAY` IPv4) → interface name
+//! (zero shell, zero new crates).
 //!
 //! `sysinfo`'s [`Networks`](sysinfo::Networks) lists interfaces but never
 //! says which one carries the default route; on macOS the kernel routing
@@ -46,6 +47,8 @@
 // `battery/macos.rs` pattern).
 #![cfg_attr(not(target_os = "macos"), allow(dead_code))]
 
+use std::net::Ipv4Addr;
+
 /// `rtm_msglen`, `u16` LE at offset 0 — the total message length.
 const OFF_MSGLEN: usize = 0;
 /// `rtm_type`, `u8` at offset 3 — the message type.
@@ -69,12 +72,14 @@ const RTA_DST: u32 = 0x1;
 /// `AF_INET` (2) (`bsd/sys/socket.h`).
 const AF_INET: u8 = 2;
 
-/// Interface index of the IPv4 default route in a `NET_RT_DUMP` byte
-/// stream, or `None` when the dump holds no usable default route (empty
-/// table, garbage tail, or only non-default / down routes). First match
-/// wins — the same policy as the Linux `/proc/net/route` parser. Pure
-/// over the bytes; see the module docs for the verified wire format.
-pub(super) fn parse_default_route_index(dump: &[u8]) -> Option<u16> {
+/// `(interface index, IPv4 gateway)` of the IPv4 default route in a
+/// `NET_RT_DUMP` byte stream, or `None` when the dump holds no usable
+/// default route (empty table, garbage tail, or only non-default / down
+/// routes). F6b §4.9: the gateway half reads the `RTA_GATEWAY` sockaddr
+/// when the message carries one — `None` for on-link / unreadable rows.
+/// First match wins — the same policy as the Linux `/proc/net/route`
+/// parser. Pure over the bytes; see the module docs for the wire format.
+pub(super) fn parse_default_route_index(dump: &[u8]) -> Option<(u16, Option<Ipv4Addr>)> {
     let mut off = 0usize;
     while off + RT_MSGHDR_LEN <= dump.len() {
         let msglen = le_u16(dump, off + OFF_MSGLEN) as usize;
@@ -92,8 +97,8 @@ pub(super) fn parse_default_route_index(dump: &[u8]) -> Option<u16> {
         if addrs & RTA_DST == 0 {
             continue;
         }
-        if let Some(index) = default_route_in_msg(msg, addrs) {
-            return Some(index);
+        if let Some(found) = default_route_in_msg(msg, addrs) {
+            return Some(found);
         }
     }
     None
@@ -110,17 +115,20 @@ fn le_u32(b: &[u8], off: usize) -> u32 {
     u32::from_le_bytes([b[off], b[off + 1], b[off + 2], b[off + 3]])
 }
 
-/// `Some(index)` when one message carries the IPv4 default route: an
-/// `AF_INET` `0.0.0.0` destination whose netmask (when present) is zero
-/// or empty — netstat's `default` predicate, minus 0.0.0.0/1 overrides.
-fn default_route_in_msg(msg: &[u8], addrs: u32) -> Option<u16> {
+/// `(index, gateway)` when one message carries the IPv4 default route:
+/// an `AF_INET` `0.0.0.0` destination whose netmask (when present) is
+/// zero or empty — netstat's `default` predicate, minus 0.0.0.0/1
+/// overrides. F6b §4.9: the `RTA_GATEWAY` slot (bit 1) is now read into
+/// the gateway half (the old walk only stepped past it).
+fn default_route_in_msg(msg: &[u8], addrs: u32) -> Option<(u16, Option<Ipv4Addr>)> {
     let mut pos = RT_MSGHDR_LEN;
     let mut dst_seen = false;
     let mut dst_default = false;
     // No netmask slot in the message == a zero mask (the default route).
     let mut mask_default = true;
-    // Bits 0/1/2 = RTA_DST / RTA_GATEWAY / RTA_NETMASK (XNU route.h);
-    // the gateway slot only has to be walked past, never read.
+    // F6b §4.9: the gateway half — `None` until bit 1 reads a valid slot.
+    let mut gateway = None;
+    // Bits 0/1/2 = RTA_DST / RTA_GATEWAY / RTA_NETMASK (XNU route.h).
     for bit in 0..3u32 {
         if addrs & (1 << bit) == 0 {
             continue;
@@ -134,6 +142,8 @@ fn default_route_in_msg(msg: &[u8], addrs: u32) -> Option<u16> {
         if bit == 0 {
             dst_seen = true;
             dst_default = is_zero_v4(msg, pos, sa_len, family);
+        } else if bit == 1 {
+            gateway = v4_at(msg, pos, sa_len, family);
         } else if bit == 2 {
             mask_default = sa_len == 0 || is_zero_v4(msg, pos, sa_len, family);
         }
@@ -146,7 +156,7 @@ fn default_route_in_msg(msg: &[u8], addrs: u32) -> Option<u16> {
         }
     }
     if dst_seen && dst_default && mask_default {
-        Some(le_u16(msg, OFF_INDEX))
+        Some((le_u16(msg, OFF_INDEX), gateway))
     } else {
         None
     }
@@ -161,13 +171,29 @@ fn is_zero_v4(msg: &[u8], pos: usize, sa_len: usize, family: u8) -> bool {
         && msg[pos + 4..pos + 8] == [0, 0, 0, 0]
 }
 
+/// F6b §4.9: the `AF_INET` `sin_addr` of the sockaddr at `pos` (same
+/// layout as [`is_zero_v4`]: `sa_len >= 8`, address bytes at offset 4);
+/// any other family/shape degrades to `None` (the gateway half).
+fn v4_at(msg: &[u8], pos: usize, sa_len: usize, family: u8) -> Option<Ipv4Addr> {
+    if family == AF_INET && sa_len >= 8 && pos + 8 <= msg.len() {
+        Some(Ipv4Addr::new(
+            msg[pos + 4],
+            msg[pos + 5],
+            msg[pos + 6],
+            msg[pos + 7],
+        ))
+    } else {
+        None
+    }
+}
+
 /// The interface carrying the IPv4 default route, or `None` when the
 /// routing table is unreadable, empty, or names an interface that no
 /// longer resolves — the caller degrades to the fallback picker.
 #[cfg(target_os = "macos")]
 pub(super) fn default_route_interface() -> Option<String> {
     let dump = route_table_dump()?;
-    let index = parse_default_route_index(&dump)?;
+    let index = parse_default_route_index(&dump)?.0;
     interface_name(index)
 }
 
@@ -175,8 +201,10 @@ pub(super) fn default_route_interface() -> Option<String> {
 /// routing table as a stream of `rt_msghdr` messages. Two-pass (size,
 /// then fill) with retries when the table grows between the calls (the
 /// kernel answers `ENOMEM`; the pattern Apple's `netstat` uses).
+/// F6b §4.9: `pub(super)` — the sibling gateway collector reads the
+/// same dump for its `RTA_GATEWAY` half.
 #[cfg(target_os = "macos")]
-fn route_table_dump() -> Option<Vec<u8>> {
+pub(super) fn route_table_dump() -> Option<Vec<u8>> {
     let mib: [libc::c_int; 6] = [
         libc::CTL_NET,
         libc::PF_ROUTE,

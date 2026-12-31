@@ -9,8 +9,11 @@ use crate::battery::{BatteryProvider, BatterySnapshot, MockBatteryProvider};
 use crate::gpu::GpuSnapshot;
 use crate::network::NetworkSnapshot;
 use crate::process::ProcessInstance;
-use crate::sysinfo_snapshot::{DiskSummary, SystemInfoSnapshot};
 use crate::telemetry::{CpuSnapshot, MemorySnapshot, SystemSnapshot, TempReading};
+
+// F6b §8.2: the deterministic mock `SystemInfoSnapshot` literal lives in
+// the sibling split (this file keeps the 500-line budget).
+mod sysinfo_mock;
 
 /// 16 GiB of fake RAM, 4 GiB of fake swap.
 const MOCK_TOTAL_BYTES: u64 = 16 * 1024 * 1024 * 1024;
@@ -295,55 +298,6 @@ impl MockTelemetryProvider {
             core_clock_mhz: Some(1500 + (1000.0 * wave(f, 305)) as u32),
             fan_percent: Some((30.0 + 45.0 * wave(f, 306)) as u8),
         })
-    }
-
-    /// S2: deterministic, realistic one-shot system identity snapshot for
-    /// tests and `--demo`. Static — reading it does not advance frames —
-    /// and mirrors the fake machine implied by the other mock constants:
-    /// an 8-core `OTT Mock Processor` at the rated 3.6 GHz, 16 GiB RAM +
-    /// 4 GiB swap, an 8 GiB mock GPU, and the same two-disk inventory as
-    /// [`mock_disk_partitions`]. SI1 adds the content-spec §7 Tier B
-    /// identity rows (DESKTOP/BOOT/BOARD/BIOS/GPU DRIVER/DISPLAY/LOCAL IP)
-    /// matching the Alt 3 reference panel; M6 adds the `ott` user name the
-    /// hero badge pairs into its Fastfetch-style `ott@ott-demo` banner.
-    pub fn system_info(&self) -> SystemInfoSnapshot {
-        SystemInfoSnapshot {
-            os_name: Some("Ott Linux".to_string()),
-            os_version: Some("rolling (mock)".to_string()),
-            kernel_version: Some("6.9.0-ott-mock".to_string()),
-            hostname: Some("ott-demo".to_string()),
-            username: Some("ott".to_string()),
-            uptime_secs: Some(MOCK_UPTIME_SECS),
-            desktop_session: Some("GNOME · WAYLAND".to_string()),
-            boot_mode: Some("UEFI".to_string()),
-            board_vendor_model: Some("ASUS PRIME X670E-P WIFI".to_string()),
-            bios_version: Some("N3A06APS · 2024-03-12".to_string()),
-            cpu_brand: Some("OTT Mock Processor @ 3.60GHz".to_string()),
-            cpu_arch: Some("x86_64".to_string()),
-            physical_cores: Some(MOCK_PHYSICAL_CORES),
-            logical_cores: Some(MOCK_CORES),
-            max_freq_ghz: Some(MOCK_MAX_FREQ_GHZ),
-            total_ram_bytes: MOCK_TOTAL_BYTES,
-            total_swap_bytes: MOCK_SWAP_TOTAL_BYTES,
-            gpu_model: Some("OTT Mock GPU 8G".to_string()),
-            gpu_driver: Some("NVIDIA 550.54".to_string()),
-            display_res: Some("2560 × 1440".to_string()),
-            local_ip: Some("192.168.1.42".to_string()),
-            disks: vec![
-                DiskSummary {
-                    name: "sdb2".to_string(),
-                    total_bytes: 2_000_000_000_000,
-                    fs_type: "fuseblk".to_string(),
-                    kind: Some("HDD".to_string()),
-                },
-                DiskSummary {
-                    name: "nvme0n1p6".to_string(),
-                    total_bytes: 800_581_903_974,
-                    fs_type: "ext4".to_string(),
-                    kind: Some("SSD".to_string()),
-                },
-            ],
-        }
     }
 
     /// Current frame counter (number of snapshots produced so far).

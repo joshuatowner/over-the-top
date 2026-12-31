@@ -80,8 +80,11 @@ pub fn micro_ink(crisp: bool, hot: bool) -> Color32 {
 /// NC9: the ledger's hovered row ([`super::hover_dest_key`] → the plan
 /// entry) rides the same hot gate as the pointer — its destination's arc +
 /// marker light up (the whole tight cluster, W2) and everything else steps
-/// down to the [`halo::FOCUS_DIM_INK`] focus floor. The pointer-position
-/// tooltip stays pointer-only (the ledger row carries the readout).
+/// down to the [`halo::FOCUS_DIM_INK`] focus floor. F4b: the floor opens
+/// for ANY plottable row — an isolated single-city destination carries no
+/// `focus`, but the resting ink still steps down so the row pops
+/// unmistakably. The pointer-position tooltip stays pointer-only (the
+/// ledger row carries the readout).
 pub(super) fn paint_world(
     ui: &mut egui::Ui,
     proj: &Projection,
@@ -140,10 +143,13 @@ pub(super) fn paint_world(
     // trunks only (`drawn`), so the hit region rides the sweep pixel-for-pixel.
     let pointer_hover: Option<(usize, Pos2)> =
         pointer.and_then(|p| hit_test_drawn(p, &plan, home, proj, &drawn).map(|h| (h.index(), p)));
-    // NC9: the ledger's hovered row resolves to its destination's plan entry
-    // — a synthetic hover (the pointer stays on the ledger; the pointer hover
-    // wins when both are live). The row's whole cluster lights + the focus
-    // floor dims the rest: exactly the pointer-hover grammar below.
+    // NC9 + F4b: the ledger's hovered row resolves to its destination's plan
+    // entry — a synthetic hover (the pointer stays on the ledger; the pointer
+    // hover wins when both are live). The row's whole cluster lights + the
+    // floor dims the rest: exactly the pointer-hover grammar below — and F4b
+    // opens the floor for ANY plottable row, an isolated single-city
+    // destination included (it carries no `focus`, but the resting ink still
+    // steps down so the row's arc + marker pop unmistakably).
     let ledger_hot = hover_dest_key(state)
         .and_then(|(cc, city)| plan.iter().position(|a| a.cc == cc && a.city == city));
     let hot_idx = pointer_hover.map(|(h, _)| h).or(ledger_hot);
@@ -154,17 +160,21 @@ pub(super) fn paint_world(
     // AB3: the focus gate (multi-city hovers only — an isolated marker keeps
     // the single-target grammar) + the idle weighted-halo entries (one
     // √-weighted ring per *other* multi-city hub, the focused hub's ring
-    // yielding to its bloom), drawn under the trunks; under focus the
-    // resting rings step down to the focus floor with everything else.
+    // yielding to its bloom), drawn under the trunks.
     let (focus, halo_entries) = halo::focus_and_idle_halos(&dense, hot_idx, |i| plan[i].at);
-    halo::paint_idle_halos(&painter, &halo_entries, focus.is_some());
+    // F4b: the focus floor opens under a multi-city cluster focus OR any
+    // plottable ledger row hover — every non-hot trunk / marker / halo ring /
+    // label steps down to the quiet [`halo::FOCUS_DIM_INK`] tier together,
+    // so the hovered destination pops without any color.
+    let floor = focus.is_some() || ledger_hot.is_some();
+    halo::paint_idle_halos(&painter, &halo_entries, floor);
     for (i, arc) in plan.iter().enumerate() {
         if !drawn[i] {
             continue;
         }
-        // AB3: under a cluster focus every non-hot trunk steps down to the
-        // quiet background ink, so the hovered hub pops without any color.
-        let (ink, w) = if focus.is_some() && !hot_of(i) {
+        // AB3 + F4b: under an open floor every non-hot trunk steps down to
+        // the quiet background ink, so the hovered destination pops.
+        let (ink, w) = if floor && !hot_of(i) {
             (halo::FOCUS_DIM_INK, 1.0)
         } else {
             arc_style(trunk_crisp[dense.cluster(i)], hot_of(i))
@@ -181,17 +191,8 @@ pub(super) fn paint_world(
     }
     // Markers in plan order (the hover indices stay plan-locked), then the
     // cc labels in tally-priority order (QW8a-H2).
-    paint_marker_rings(&painter, &plan, &dense, &hot_of, focus.is_some());
-    labels::place_cc_labels(
-        ui,
-        proj.body,
-        &plan,
-        home,
-        state,
-        &hot_of,
-        &dense,
-        focus.is_some(),
-    );
+    paint_marker_rings(&painter, &plan, &dense, &hot_of, floor);
+    labels::place_cc_labels(ui, proj.body, &plan, home, state, &hot_of, &dense, floor);
     paint_home_marker(&painter, ui.ctx(), home, state.host(), proj.body);
     // NM2: the quiet `N.N× · RESET` pill rides the lens chrome (the hit
     // region resolves geometrically on the body allocation — no overlapping
@@ -299,20 +300,21 @@ fn hover_tooltip(plan: &[ArcPlan], dense: &clusters::DenseGroups, idx: usize) ->
 /// plan-locked) — the r2 marker grammar (1px sweep + 1.2px core) with the
 /// QW5d lock ring on the hovered entry. W2: the micro-pinpoints (a tight
 /// cluster's secondary cities) drop to a clean r1.5 filled dot — no
-/// competing outer ring — so overlapping metro cities stay legible. AB3:
-/// `focus` steps every non-hot marker down to the quiet [`halo::FOCUS_DIM_INK`]
-/// background tier while a multi-city cluster owns the pointer (dim-not-hide
-/// preserved — the hovered cluster keeps its full grammar).
+/// competing outer ring — so overlapping metro cities stay legible. AB3 +
+/// F4b: `floor` steps every non-hot marker down to the quiet
+/// [`halo::FOCUS_DIM_INK`] background tier while the focus floor is open (a
+/// multi-city cluster owns the pointer, OR a plottable ledger row is hovered
+/// — dim-not-hide preserved, the hovered cluster keeps its full grammar).
 fn paint_marker_rings(
     painter: &egui::Painter,
     plan: &[ArcPlan],
     dense: &clusters::DenseGroups,
     hot_of: &dyn Fn(usize) -> bool,
-    focus: bool,
+    floor: bool,
 ) {
     for (i, arc) in plan.iter().enumerate() {
         let hot = hot_of(i);
-        let dim = focus && !hot;
+        let dim = floor && !hot;
         if dense.role(i) == clusters::MarkerRole::Micro {
             let ink = if dim {
                 halo::FOCUS_DIM_INK

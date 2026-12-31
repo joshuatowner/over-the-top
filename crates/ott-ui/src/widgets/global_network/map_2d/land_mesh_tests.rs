@@ -24,15 +24,17 @@ use super::{
 /// A production-ish pop-out lens body at an off-origin position (fractional
 /// pixel rounding must match too — the memory O2 test's stance). The 778px
 /// width keeps the 2° pitch at ~4.3px, so the identity test pins the DENSE
-/// lattice; the compact lens's coarse matrix is pinned below.
-fn test_body() -> Rect {
+/// lattice; the compact lens's coarse matrix is pinned below. Shared with
+/// [`super::land_mesh_lod_tests`] (the F3 split).
+pub(super) fn test_body() -> Rect {
     Rect::from_min_size(Pos2::new(24.0, 18.0), Vec2::new(778.0, 551.0))
 }
 
 /// The production embedded lens body (the 384×140 widget at 1440×900: the
 /// 12px side inset + the 16px identity band + the 6px foot — the opt-1
-/// study's 360×118 geometry at an off-origin position).
-fn embedded_body() -> Rect {
+/// study's 360×118 geometry at an off-origin position). Shared with
+/// [`super::land_mesh_lod_tests`] (the F3 split).
+pub(super) fn embedded_body() -> Rect {
     Rect::from_min_size(Pos2::new(12.0, 16.0), Vec2::new(360.0, 118.0))
 }
 
@@ -351,8 +353,11 @@ fn degenerate_body_caches_an_empty_mesh() {
 
 /// NM2: the zoomed rebuild tessellates only the visible window — every dot
 /// centre of an 8×-zoomed emission sits within the cull margin of the body
-/// (no off-window dot rides the mesh), and the emission is far sparser than
-/// the full-extent one (the window covers 1/64 of the map area).
+/// (no off-window dot rides the mesh), and the emission is bounded by the
+/// nested lattice's window slots (the F3 skip rules keep the three tiers'
+/// slots disjoint on the 4× grid, so the windowed set can never exceed the
+/// 4× grid's slots inside the cull window — the 366k-cell grid never fully
+/// loads).
 #[test]
 fn zoomed_land_mesh_culls_off_window_dots() {
     let body = test_body();
@@ -361,20 +366,28 @@ fn zoomed_land_mesh_culls_off_window_dots() {
     let zoomed_view = Map2DView::at(8.0, Vec2::new(0.161, 0.298));
     let zoomed = land_mesh::dot_shapes(body, zoomed_view);
     assert!(!zoomed.is_empty(), "the zoomed window still plots land");
-    // NM2 + NC3: the windowed 3-tier emission stays far below the full-extent
-    // 2° lattice, and the 0.5° grid (86k cells) never fully loads.
+    let cull = body.expand(DOT_R + 1.0);
+    // F3: the windowed nested emission rides at most the 4× grid's slots
+    // inside the cull window (the tiers' slots are disjoint there), and
+    // the 0.5° mask's full land budget (86k dots) never loads either.
+    let rows0 = ((body.height() / (body.width() / mask::COLS as f32))
+        .round()
+        .max(1.0)) as usize;
+    let span_x = (cull.width() / (body.width() * zoomed_view.zoom)).min(1.0);
+    let span_y = (cull.height() / (body.height() * zoomed_view.zoom)).min(1.0);
+    let slot_cap = ((span_x * 4.0 * mask::COLS as f32).ceil() as usize + 2)
+        * ((span_y * 4.0 * rows0 as f32).ceil() as usize + 2);
     assert!(
-        zoomed.len() * 4 < identity.len(),
-        "the 8× window ({}) stays sparse vs the full extent ({})",
+        zoomed.len() <= slot_cap,
+        "the 8× window ({}) rides at most the 4× grid's {} window slots",
         zoomed.len(),
-        identity.len()
+        slot_cap
     );
     assert!(
         zoomed.len() < mask_halfdeg::land_dots(),
         "the 0.5° grid never fully loads into the window: {}",
         zoomed.len()
     );
-    let cull = body.expand(DOT_R + 1.0);
     for shape in &zoomed {
         let egui::Shape::Circle(c) = shape else {
             panic!("land dots are circle_filled");
@@ -395,21 +408,23 @@ fn zoomed_land_mesh_culls_off_window_dots() {
     }
 }
 
-/// NM2 + NC3: the zoomed emission is exactly the frozen lattice re-projected
-/// through the view and culled to the window — a test-side copy of the
-/// builder's loop (the `legacy_shapes` pattern) re-derives every dot's
-/// transformed centre, and the two sets must match exactly (order-insensitive).
-/// At 3.0× the 1° tier's band is fully open, so the re-derivation covers the
-/// 2° base **and** the 1° sublayer (the 0.5° tier is still below its band).
+/// NM2 + F3: the zoomed emission is exactly the frozen base lattice
+/// re-projected through the view + the nested power-of-2 LOD refinement —
+/// a test-side copy of the builder's math (the `legacy_shapes` pattern)
+/// re-derives every dot's transformed centre under the nested skip rules,
+/// and the two sets must match exactly (order-insensitive). At 3.0× the
+/// 1° band is fully open and the 0.5° band is still dark, so the
+/// re-derivation covers the 2° base **and** the 1° nested tier.
 #[test]
 fn zoomed_land_dots_ride_the_view_transform() {
     let body = test_body();
     let view = Map2DView::at(3.0, Vec2::new(0.161, 0.298));
+    let cull = body.expand(DOT_R + 1.0);
+    let mut expected: Vec<Pos2> = Vec::new();
+    // Tier 0: the frozen 2° base lattice (the verbatim legacy derivation).
     let pitch = body.width() / mask::COLS as f32;
     let rows = ((body.height() / pitch).round().max(1.0)) as usize;
     let dlat = (LAT_TOP - LAT_BOT) / rows as f32;
-    let cull = body.expand(DOT_R + 1.0);
-    let mut expected: Vec<Pos2> = Vec::new();
     for row in 0..rows {
         let lat = LAT_TOP - (row as f32 + 0.5) * dlat;
         let mrow = (((90.0 - lat) / mask::STEP) as usize).min(mask::ROWS - 1);
@@ -425,18 +440,26 @@ fn zoomed_land_dots_ride_the_view_transform() {
             }
         }
     }
-    // NC3: the 1° tier at full alpha under the same view + crop + cull —
-    // the windowed builder set equals this full-grid set under the cull.
-    for row in 0..mask_1deg::ROWS {
-        let lat = 90.0 - (row as f32 + 0.5) * mask_1deg::STEP;
-        if lat > LAT_TOP || lat < LAT_BOT {
-            continue;
-        }
-        for col in 0..mask_1deg::COLS {
-            if !mask_1deg::is_land(col, row) {
+    // F3: the 1° nested tier at full alpha under the same view + crop +
+    // cull — the 2× lattice's slots minus the base-occupied odd/odd ones,
+    // sampling `mask_1deg` at each slot's (lon, lat); the full-grid set
+    // equals the windowed builder set under the cull.
+    let cols1 = 2 * mask::COLS;
+    let rows1 = 2 * rows;
+    let dlat1 = (LAT_TOP - LAT_BOT) / rows1 as f32;
+    for row in 0..rows1 {
+        let lat = LAT_TOP - row as f32 * dlat1;
+        let mrow = ((90.0 - lat) / mask_1deg::STEP) as usize;
+        for col in 0..cols1 {
+            // The nested skip rule: the odd/odd slots are the base dots'
+            // exact positions — Tier 0 paints them, Tier 1 never doubles.
+            if col % 2 == 1 && row % 2 == 1 {
                 continue;
             }
-            let lon = -180.0 + (col as f32 + 0.5) * mask_1deg::STEP;
+            if !mask_1deg::is_land(col, mrow) {
+                continue;
+            }
+            let lon = -180.0 + col as f32 * mask_1deg::STEP;
             let m = Vec2::new((lon + 180.0) / 360.0, (LAT_TOP - lat) / (LAT_TOP - LAT_BOT));
             let p_z = view::map_to_screen(m, body, &view);
             if cull.contains(p_z) {
@@ -450,51 +473,6 @@ fn zoomed_land_dots_ride_the_view_transform() {
     assert!(!expected.is_empty(), "the window must carry dots");
     assert_eq!(
         actual, expected,
-        "the zoomed emission must be the frozen lattice under the view"
+        "the zoomed emission must be the nested lattice under the view"
     );
-}
-
-/// NC3: the dynamic dot density crossfades instead of popping — `tier_alpha`
-/// ramps 0→1 across each band (zero at/below the start, one at/above the end,
-/// no hard LOD switch anywhere); the identity frame emits the frozen 2° ink
-/// only (no sublayer rides it); and at the 1° band's midpoint the base lattice
-/// stays full-ink while the sublayer rides exactly the ramped-alpha ink.
-#[test]
-fn lod_tiers_crossfade_without_popping() {
-    let d1 = land_mesh::DEG1_BAND;
-    assert_eq!(land_mesh::tier_alpha(1.0, d1), 0.0);
-    assert_eq!(land_mesh::tier_alpha(1.75, d1), 0.0);
-    assert_eq!(land_mesh::tier_alpha(2.0, d1), 0.5);
-    assert_eq!(land_mesh::tier_alpha(2.25, d1), 1.0);
-    assert_eq!(land_mesh::tier_alpha(8.0, d1), 1.0);
-    let h = land_mesh::HALFDEG_BAND;
-    assert_eq!(land_mesh::tier_alpha(3.4, h), 0.0);
-    assert_eq!(land_mesh::tier_alpha(4.0, h), 0.5);
-    assert_eq!(land_mesh::tier_alpha(4.5, h), 1.0);
-
-    // The identity frame: every dot rides the frozen LAND_INK verbatim.
-    let body = test_body();
-    let ident = land_mesh::dot_shapes(body, Map2DView::default());
-    assert!(!ident.is_empty());
-    for shape in &ident {
-        let egui::Shape::Circle(c) = shape else {
-            panic!("land dots are circle_filled");
-        };
-        assert_eq!(c.fill, LAND_INK, "the identity frame stays verbatim");
-    }
-
-    // The 1° band's midpoint (2.0×): base dots stay full-ink, the sublayer
-    // rides exactly the half-alpha ink, and nothing else (the 0.5° tier is
-    // still below its 3.5× band) — the fade, readable in the vertex colors.
-    let mid = land_mesh::dot_shapes(body, Map2DView::at(2.0, Vec2::splat(0.5)));
-    let ramped = land_mesh::tier_ink(0.5);
-    let mut sub = 0;
-    for shape in &mid {
-        let egui::Shape::Circle(c) = shape else {
-            panic!("land dots are circle_filled");
-        };
-        assert!(c.fill == LAND_INK || c.fill == ramped);
-        sub += (c.fill == ramped) as usize;
-    }
-    assert!(sub > 100, "the 1° tier must fade in at the midpoint: {sub}");
 }

@@ -69,18 +69,49 @@ fn speed_ticks_light_white_up_to_the_speed_fraction() {
     assert_eq!(ticks.iter().filter(|t| t.active).count(), 38);
     assert!(!ticks.last().unwrap().active);
 
-    // Full speed lights every tick; zero (and clamped-negative) speed
-    // lights only the start tick; over-range clamps to all-active.
+    // Full speed lights every tick; zero (and clamped-negative) fraction
+    // keeps the ENTIRE arc dark (F2 — no lone tick-0 at "unknown speed");
+    // over-range clamps to all-active.
     assert!(speed_ticks(100.0, 1.0).iter().all(|t| t.active));
     assert_eq!(
         speed_ticks(100.0, 0.0).iter().filter(|t| t.active).count(),
-        1
+        0
     );
     assert!(speed_ticks(100.0, 2.0).iter().all(|t| t.active));
     assert_eq!(
         speed_ticks(100.0, -1.0).iter().filter(|t| t.active).count(),
-        1
+        0
     );
+}
+
+/// F2: the zero-fraction arc stays COMPLETELY dark. `0.0 <= 0.0` used to
+/// light tick 0 whenever the live clock was unknown (the macOS static-clock
+/// degrade: `speed_fraction(None, Some(max)) == 0.0`), a lone white tick
+/// reading as a measured 0% speed instead of "unknown". Any positive
+/// fraction still lights its exact prefix as before.
+#[test]
+fn speed_ticks_stay_completely_dark_at_zero_fraction() {
+    // The DF7 static-clock state end to end: no live avg + an honest rated
+    // max → fraction 0.0 → all 76 ticks dark.
+    let fraction = speed_fraction(None, Some(3.2));
+    assert_eq!(fraction, 0.0);
+    let ticks = speed_ticks(100.0, fraction);
+    assert_eq!(ticks.len(), SPEED_TICKS);
+    assert!(
+        !ticks.iter().any(|t| t.active),
+        "zero fraction lights nothing"
+    );
+
+    // A directly-supplied zero and a clamped-negative fraction stay dark.
+    assert!(!speed_ticks(100.0, 0.0).iter().any(|t| t.active));
+    assert!(!speed_ticks(100.0, -1.0).iter().any(|t| t.active));
+
+    // Normal behavior for any positive fraction: the smallest representable
+    // step (1/75) covers exactly ticks 0 and 1 — the prefix grammar is
+    // unchanged, only the zero case went dark.
+    let ticks = speed_ticks(100.0, 1.0 / SPEED_SEGMENTS as f32);
+    assert_eq!(ticks.iter().filter(|t| t.active).count(), 2);
+    assert!(ticks[0].active && ticks[1].active && !ticks[2].active);
 }
 
 #[test]

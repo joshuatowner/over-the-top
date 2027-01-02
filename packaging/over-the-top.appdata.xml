@@ -26,6 +26,11 @@
   <url type="homepage">https://github.com/joshuatowner/over-the-top</url>
   <launchable type="desktop-id">over-the-top.desktop</launchable>
   <releases>
+    <release version="0.13.10" date="2027-01-01">
+      <description>
+        <p>Top Bar Option C redesign (44 px band, user@hostname, local 12-h clock default + Settings 12H/24H toggle, borderless harmonized 1.4 px Nested Micro-Triangle Alert / Gear 4 hex-bolt / Tuck 4 mitered apex, retired battery/LINK/SESSION), Alerts Var 4B floating Event Feed card (CRIT/WARN/ACKED badges, symmetric row spacing, RECENTLY CLEARED log, zero Quick Rules/sink plumbing, 98% default disk alert), Ports Tab Option 1 ultra-clean sortable table, Diag Opt 3 Symmetric Split Fork with first-party 24×24 Circle-in-Circle DNS node + 5-ping inline ± jitter &amp; packet loss, Holocron dm-crypt capacity/usage fix + clean partition inspector, smooth direct-mesh 2D map zoom (zero 0.05× snap jitter), embedded mini-map cluster parity, System Info spacing polish, 11.7× Linux Process CPU inflation fix (dedicated proc_system), and Linux memory MemTotal − MemAvailable parity.</p>
+      </description>
+    </release>
     <release version="0.13.9" date="2027-01-01">
       <description>
         <p>macOS Disk Deep-Dive getfsstat byte-size fix &amp; APFS synthesized container fallback, dark CPU speed arc at 0.0 fraction (macOS static clock), nested power-of-2 square 2D map dot zoom (zero moiré/phase shift), Endpoint Ledger &amp; Ports modal layer_id hover fix + #2E2E2E row hover lift + single-city map focus dimming, System Info declutter (removed DESKTOP VARIANT note, tightened COMPACT/ROOMY spacing), and 10 new unprivileged cross-platform System Info fields (SYSTEM MODEL, CACHE, BATTERY, TIMEZONE, SHELL, TERMINAL, VRAM TOTAL, INTERFACE, GATEWAY, MAC).</p>

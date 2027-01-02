@@ -89,7 +89,7 @@ impl OverTheTopApp {
             Some(widgets::header::reopen_chip_rect(
                 ui.ctx(),
                 ui.max_rect(),
-                self.visible_active_alerts().len(),
+                self.alert_engine.active_alerts().len(),
             ))
         };
         // The tag-rule arms share one shorthand: the section title + live

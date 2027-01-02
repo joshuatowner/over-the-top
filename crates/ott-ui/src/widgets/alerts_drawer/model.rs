@@ -1,63 +1,58 @@
-//! AL5/T9: the alerts drawer's per-frame model — the app owns every string
-//! (the E19 §12 text grammar, like [`super::super::header`]); this
-//! module only defines the shapes the painter lays out and hits.
+//! P3 (v0.13.10 Part 2): the alerts drawer's per-frame model — the floating
+//! Var 4B event feed card. The app owns every string (the E19 §12 text
+//! grammar, like [`super::super::header`]); this module only defines the
+//! shapes the painter lays out and hits.
+//!
+//! The Var 4B surface is a pure event feed: firing rows pinned on top
+//! (severity badge + duration + inline ACK) over a hairline, then the
+//! `RECENTLY CLEARED` log (or the `ALL QUIET — NOTHING FIRING` empty row)
+//! and one quiet `CONFIGURE RULES →` footer link. The Quick Rules column,
+//! the action buttons and the sink/engine plumbing are retired — rules live
+//! in Settings only.
 
-/// One ACTIVE-column row's ink treatment — the refined bar tones plus the
+/// One firing row's ink treatment — the refined bar tones plus the
 /// acknowledged de-escalation (E19 §12 red discipline: only firing crit is
 /// red; an ACK'd instance stops demanding attention until it resolves).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ActiveKind {
-    /// Firing crit — the red card (`#c40606` frame + LED + left bar):
-    /// the only red in the drawer.
+    /// Firing crit — the red LED + the filled `#c40606` `CRIT` badge: the
+    /// only red in the drawer.
     FiringCrit,
-    /// Firing warn — quiet `#4D4D4D` frame + `#9A9A9A` LED (warn is never
-    /// red).
+    /// Firing warn — the sub LED + the crisp bordered `WARN` badge (warn is
+    /// never red).
     FiringWarn,
-    /// Firing + acknowledged — quiet frame, sub LED, dim `ACKD` chip.
+    /// Firing + acknowledged — dim LED/title + the dim muted `ACKED` badge;
+    /// the inline ACK chip drops away (nothing left to acknowledge).
     FiringAcked,
-    /// T9: snoozed — the instance still fires in the engine but the user
-    /// suppressed it for the window: quiet row + `SNOOZED m:ss` readout.
-    Snoozed,
-    /// Cooldown — hollow white LED row + re-fire suppression readout.
-    Cooldown,
-    /// Dormant — dim row, "never fires" story (sensorless metric).
-    Dormant,
 }
 
 impl ActiveKind {
-    /// `true` for the three firing variants (they carry the ACK button).
-    pub fn is_firing(self) -> bool {
-        matches!(
-            self,
-            ActiveKind::FiringCrit | ActiveKind::FiringWarn | ActiveKind::FiringAcked
-        )
+    /// `true` while the row still carries the inline ACK chip (the
+    /// acknowledged instance's badge speaks for it).
+    pub fn wants_ack(self) -> bool {
+        matches!(self, ActiveKind::FiringCrit | ActiveKind::FiringWarn)
     }
 }
 
-/// One ACTIVE-column row: firing (with ack state), cooldown or dormant —
-/// every line pre-formatted by the app.
+/// One firing row: rule title, live detail readout, firing duration — every
+/// line pre-formatted by the app.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ActiveRow {
     /// The row's ink treatment.
     pub kind: ActiveKind,
-    /// The rule id, upper-case micro-caps (`DISK_USAGE_HIGH`).
+    /// The rule id, upper-case micro-caps (`DISK_USAGE_CRITICAL`).
     pub title: String,
-    /// The detail line (`SDB2 · 93.9% ≥ 90%` / `1.1.1.1 · RESOLVED 22S AGO`
-    /// / `NO SENSOR · METRIC UNAVAILABLE`).
+    /// The detail line (`SDB2 · 98.4% ≥ 98%`).
     pub detail: String,
-    /// The status line (`FIRING 04:12` / `COOLDOWN 4:38 · RE-FIRE
-    /// SUPPRESSED` / `STATE DORMANT — NEVER FIRES`).
-    pub status: String,
-    /// The dim meta after the status on firing rows (`· FOR 60S · CRIT`);
-    /// empty elsewhere.
-    pub status_meta: String,
+    /// The firing duration, `MM:SS` (right-anchored on the title line).
+    pub duration: String,
 }
 
-/// One RECENT HISTORY glyph — a sharp 4px square (the P0.1 vector grammar;
-/// Exo lacks `●○`), never a font glyph.
+/// One cleared-history glyph — a sharp 4px square (the P0.1 vector grammar;
+/// Exo lacks `●○`), monochrome: history never goes red.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HistoryGlyph {
-    /// Fired crit — filled `#c40606` square.
+    /// Fired crit — filled `#FFFFFF` square.
     FiredCrit,
     /// Fired warn — filled `#9A9A9A` square.
     FiredWarn,
@@ -65,7 +60,7 @@ pub enum HistoryGlyph {
     Resolved,
 }
 
-/// One RECENT HISTORY row: a `HH:MM:SS` UTC stamp + glyph + event text
+/// One RECENTLY CLEARED row: a `HH:MM:SS` UTC stamp + glyph + event text
 /// (newest first — the app reverses the engine ring).
 #[derive(Debug, Clone, PartialEq)]
 pub struct HistoryRow {
@@ -73,67 +68,32 @@ pub struct HistoryRow {
     pub time: String,
     /// The event glyph.
     pub glyph: HistoryGlyph,
-    /// The event text (`FIRED · DISK_USAGE_HIGH` / `RESOLVED · NETWORK_DOWN`).
+    /// The event text (`FIRED · DISK_USAGE_CRITICAL` /
+    /// `RESOLVED · NETWORK_DOWN`).
     pub text: String,
 }
 
-/// One QUICK RULES row: the live rule ledger entry (the app derives it
-/// from [`ott_core::alerts::RuleView`]).
-#[derive(Debug, Clone, PartialEq)]
-pub struct RuleRow {
-    /// The rule id, upper-case micro-caps.
-    pub id: String,
-    /// The condition line (`≥ 90% · 60s · WARN · DISK`).
-    pub condition: String,
-    /// The rule's enabled state (the sharp toggle's position).
-    pub enabled: bool,
-}
-
-/// One frame of drawer data (the app builds it per frame from the engine
-/// + notifier; the widget lays out, paints and reports hits).
+/// One frame of drawer data (the app builds it per frame from the engine;
+/// the widget lays out, paints and reports hits).
 #[derive(Debug, Clone)]
 pub struct DrawerFrame<'a> {
-    /// T9: the visible (non-snoozed) firing count — the header's count box.
+    /// The visible firing count — the header's count chip.
     pub count: usize,
-    /// The header right meta (`ENGINE OK · 5 RULES · SINK: NONE`).
-    pub engine_meta: &'a str,
-    /// ACTIVE rows: firing (crit first) → cooldown → dormant.
+    /// The firing rows (crit first), each carrying its badge treatment.
     pub active: &'a [ActiveRow],
-    /// The ACTIVE column bottom note (sink state + notify policy).
-    pub active_note: &'a str,
-    /// RECENT HISTORY rows, newest first.
+    /// The RECENTLY CLEARED rows, newest first.
     pub history: &'a [HistoryRow],
-    /// The history footnote (`NEWEST FIRST · CAPPED 200 · TIMES UTC`).
-    pub history_note: &'a str,
-    /// QUICK RULES rows (engine order).
-    pub rules: &'a [RuleRow],
-    /// The quick-rules footnote — or the action feedback (test/reload
-    /// results land here, next to their buttons).
-    pub rules_note: &'a str,
-    /// The footer right readout: history events held.
-    pub history_count: usize,
-    /// The footer right readout: the ring capacity.
-    pub history_cap: usize,
 }
 
-/// A drawer hit — the app dispatches these (ack bookkeeping, engine
-/// toggles/reload, the sink test, the Settings rule editor).
+/// A drawer hit — the app dispatches these (ack bookkeeping, the Settings
+/// rule-editor hand-off).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DrawerHit {
     /// The header `×` — close the drawer.
     Close,
-    /// An ACK button on firing row `i` (index into [`DrawerFrame::active`]).
+    /// The ACK chip on firing row `i` (index into [`DrawerFrame::active`]).
     Ack(usize),
-    /// T9: the SNOOZE chip on firing row `i` — the app suppresses the
-    /// instance for its window (the chip count + the firing stack yield).
-    Snooze(usize),
-    /// The on/off toggle on quick-rule row `i` (index into
-    /// [`DrawerFrame::rules`]) — instant `set_enabled`.
-    RuleToggle(usize),
-    /// `SEND TEST ALERT` — the whole-pipeline sink verification (E19 §7).
-    TestAlert,
-    /// `RELOAD RULES` — re-merge the user `alerts.toml` (E19 §3.2).
-    ReloadRules,
-    /// The footer editor link — open the Settings rule editor section.
+    /// The quiet `CONFIGURE RULES →` footer link — open the Settings rule
+    /// editor section.
     OpenEditor,
 }

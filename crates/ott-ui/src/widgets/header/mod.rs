@@ -105,9 +105,9 @@ pub fn title_text(username: &str, hostname: &str) -> String {
 
 // ── Model ──────────────────────────────────────────────────────────────────
 
-/// The alert group's honest state — derived from the visible (non-snoozed)
-/// firing stack: **quiet** reads the hollow dim triangle + dim `0`,
-/// **firing** (any visible instance) owns the only red on the bar.
+/// The alert group's honest state — derived from the firing stack:
+/// **quiet** reads the hollow dim triangle + dim `0`, **firing** (any
+/// instance) owns the only red on the bar.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AlertState {
     /// Zero visible alerts — the hollow dim triangle, the dim `0`.
@@ -141,7 +141,7 @@ impl AlertState {
 /// grammar; the widget lays out and paints).
 #[derive(Debug, Clone, Default)]
 pub struct HeaderFrame<'a> {
-    /// The visible (non-snoozed) firing-alert count.
+    /// The firing-alert count.
     pub count: usize,
     /// The local wall-clock readout (the W1a 12/24-hour formatter).
     pub clock: &'a str,

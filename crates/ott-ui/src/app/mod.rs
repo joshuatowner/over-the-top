@@ -192,15 +192,10 @@ pub struct OverTheTopApp {
     /// AL5: the alerts drawer open/closed — the bar's count chip toggles
     /// it; it self-heals shut when a shell opens or the bar turns off.
     alerts_drawer_open: bool,
-    /// AL5: acknowledged firing instances ((rule, scope) keys) — the drawer's
-    /// quiet `ACKD` treatment; pruned each frame against `active_alerts()`.
+    /// AL5: acknowledged firing instances ((rule, scope) keys) — the
+    /// drawer's dim `ACKED` badge treatment; pruned each frame against
+    /// `active_alerts()`.
     acked_alerts: std::collections::HashSet<(String, Option<String>)>,
-    /// T9: snoozed firing instances ((rule, scope) → expiry) — the drawer's
-    /// `SNOOZE` control; snoozed instances leave the chip count, then re-join.
-    snoozed_alerts: std::collections::HashMap<(String, Option<String>), std::time::SystemTime>,
-    /// AL5: the drawer's quick-rules note slot — transient action feedback
-    /// (test/reload results) painted over the static merge footnote.
-    drawer_rule_note: Option<String>,
     /// Monotonic reference for the cadence clocks (elapsed since assembly).
     started: Instant,
     /// `Some(interval)` in `--demo` mode: each frame re-arms a timed repaint
@@ -394,8 +389,6 @@ impl OverTheTopApp {
             notifier: Self::build_notifier(),
             alerts_drawer_open: false,
             acked_alerts: std::collections::HashSet::new(),
-            snoozed_alerts: std::collections::HashMap::new(),
-            drawer_rule_note: None,
             started: Instant::now(),
             config,
             provider,
@@ -452,7 +445,7 @@ impl eframe::App for OverTheTopApp {
         // T9: the unified title bar (or the OFF-state reopen chip) — firing
         // alerts live strictly inside the chip/drawer; the drawer paints after.
         self.paint_title_bar(ui);
-        self.paint_alerts_drawer(ui, &rects);
+        self.paint_alerts_drawer(ui);
 
         // S3: System Info detail shell (`i` toggles) under the T35 modal.
         self.paint_sysinfo_shell(ui, screen_rect);

@@ -1,14 +1,14 @@
 //! T9/AL4: the alerts wiring for the dashboard — the per-frame engine tick
 //! and sink dispatch, the [`MetricSnapshot`] construction (E19 §2.1), the
-//! unified title bar's alert state + local clock readout, the snooze
-//! bookkeeping and the `Alt+A` toggle + best-effort persistence. The
+//! unified title bar's alert state + local clock readout and the `Alt+A`
+//! toggle + best-effort persistence. The
 //! title-bar widget lives in [`crate::widgets::header`]; this module is the
 //! app-side glue between the frame telemetry and the engine. Red
 //! discipline: `#c40606` fires strictly inside the alert group's firing
 //! state and the drawer's firing indicators — dashboard panels stay
 //! borderless.
 
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use eframe::egui;
 
@@ -17,12 +17,7 @@ use super::OverTheTopApp;
 use crate::layout;
 use crate::widgets::header;
 use crate::widgets::net_status::BadgeOutcome;
-use ott_core::alerts::{ActiveAlert, AlertEngine, AlertEvent, Metric, MetricSnapshot, MetricValue};
-
-/// T9: the snooze window — a snoozed instance leaves the chip count and the
-/// drawer's firing stack for 10 minutes (the re-fire suppression readout),
-/// then re-joins honestly.
-pub(super) const SNOOZE_SECS: u64 = 600;
+use ott_core::alerts::{AlertEngine, AlertEvent, Metric, MetricSnapshot, MetricValue};
 
 impl OverTheTopApp {
     /// AL4: the startup engine — the bundled defaults merged with the user
@@ -200,7 +195,7 @@ impl OverTheTopApp {
         MetricValue::F(up.max(down) * 8.0 / (mbps as f64 * 1e6) * 100.0)
     }
 
-    // ── T9/W1b: the title bar's local clock + snooze bookkeeping ───────────
+    // ── T9/W1b: the title bar's local clock ────────────────────────────────
 
     /// W1b: the right rail's local wall-clock readout — the W1a formatter
     /// (`h:mm AM/PM` / `HH:MM` per the persisted `clock_24h` gate) over the
@@ -243,60 +238,6 @@ impl OverTheTopApp {
                 self.overlays.host_username = Some(info.username.unwrap_or_default());
             }
         }
-    }
-
-    /// T9: the snooze prune — expired suppressions drop, so a snoozed
-    /// instance re-joins the chip count + the drawer's firing stack
-    /// honestly once its window closes.
-    pub(super) fn prune_snoozed(&mut self) {
-        let now = SystemTime::now();
-        self.snoozed_alerts.retain(|_, until| *until > now);
-    }
-
-    /// T9: `true` while `key`'s snooze window is still open.
-    fn snoozed(&self, key: &(String, Option<String>), now: SystemTime) -> bool {
-        self.snoozed_alerts
-            .get(key)
-            .is_some_and(|until| *until > now)
-    }
-
-    /// T9: the visible (non-snoozed) firing stack — the chip count and the
-    /// crit flag read it, so a snoozed instance never demands attention.
-    pub(super) fn visible_active_alerts(&self) -> Vec<ActiveAlert> {
-        let now = SystemTime::now();
-        self.alert_engine
-            .active_alerts()
-            .into_iter()
-            .filter(|a| !self.snoozed(&(a.rule_id.clone(), a.scope.clone()), now))
-            .collect()
-    }
-
-    /// T9: the snoozed firing stack (still active in the engine, suppressed
-    /// for the drawer's quiet rows).
-    pub(super) fn snoozed_active_alerts(&self) -> Vec<ActiveAlert> {
-        let now = SystemTime::now();
-        self.alert_engine
-            .active_alerts()
-            .into_iter()
-            .filter(|a| self.snoozed(&(a.rule_id.clone(), a.scope.clone()), now))
-            .collect()
-    }
-
-    /// T9: snooze one firing instance for [`SNOOZE_SECS`] — the drawer's
-    /// per-row control (the app owns the window; the engine stays pure).
-    pub(super) fn snooze_alert(&mut self, key: &(String, Option<String>)) {
-        let until = SystemTime::now() + Duration::from_secs(SNOOZE_SECS);
-        self.snoozed_alerts.insert(key.clone(), until);
-    }
-
-    /// T9: the snooze countdown's `m:ss` readout for a (rule, scope) key.
-    pub(super) fn snooze_remaining(&self, key: &(String, Option<String>)) -> String {
-        let now = SystemTime::now();
-        let Some(until) = self.snoozed_alerts.get(key) else {
-            return "0:00".to_owned();
-        };
-        let secs = until.duration_since(now).map(|d| d.as_secs()).unwrap_or(0);
-        format!("{}:{:02}", secs / 60, secs % 60)
     }
 
     // ── Toggle + persistence + seams ──────────────────────────────────────
@@ -362,8 +303,7 @@ impl OverTheTopApp {
             self.toggle_alerts_bar();
             self.persist_alerts_bar();
         }
-        self.prune_snoozed();
-        let visible = self.visible_active_alerts();
+        let visible = self.alert_engine.active_alerts();
         let hit = if self.config.alerts_bar_enabled {
             let hostname = self.host_hostname();
             let username = self.host_username();

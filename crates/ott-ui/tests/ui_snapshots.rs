@@ -2379,6 +2379,10 @@ fn alerts_chip_expands_the_drawer_and_esc_closes() {
         "the count chip expands the drawer"
     );
 
+    // P3 (Var 4B): the floating card geometry end-to-end (the probe lives
+    // in the helper below — the test stays inside the line lint).
+    assert_var4b_card_floats(&mut harness, &ctx);
+
     // `Esc` closes it (no shell owns the slot — the drawer's own binding).
     key_tap(&mut harness, egui::Key::Escape);
     harness.step();
@@ -2390,6 +2394,49 @@ fn alerts_chip_expands_the_drawer_and_esc_closes() {
     assert!(
         harness.state().alerts_bar_enabled(),
         "the bar survives the drawer's close"
+    );
+}
+
+/// P3 (Var 4B): the floating card's pixel probe — the 8px gap band below
+/// the bar must stay clean air (zero stem line) and the crisp 1px
+/// `#4D4D4D` top border must seat exactly 8px under the bar band, right
+/// edge under the alert group.
+fn assert_var4b_card_floats(harness: &mut Harness<OverTheTopApp>, ctx: &egui::Context) {
+    let img: image::RgbImage = harness.render().expect("render").convert();
+    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1440.0, 900.0));
+    let anchor = ott_ui::widgets::header::alerts_rect(ctx, screen, 0);
+    let right = anchor
+        .max
+        .x
+        .min(1440.0 - ott_ui::widgets::alerts_drawer::MARGIN);
+    let left = (right - ott_ui::widgets::alerts_drawer::FEED_W)
+        .max(ott_ui::widgets::alerts_drawer::MARGIN);
+    let near_border = |p: &image::Rgb<u8>| {
+        p.0[0].abs_diff(0x4D) <= 2 && p.0[1].abs_diff(0x4D) <= 2 && p.0[2].abs_diff(0x4D) <= 2
+    };
+    let (x0, x1) = ((left as u32) + 8, (right as u32) - 8);
+    let mut gap_stem = 0;
+    for y in 45u32..52 {
+        for x in x0..x1 {
+            if near_border(img.get_pixel(x, y)) {
+                gap_stem += 1;
+            }
+        }
+    }
+    assert_eq!(
+        gap_stem, 0,
+        "the 8px gap below the bar must stay clean air (zero stem)"
+    );
+    let mut border_px = 0;
+    for x in x0..x1 {
+        if near_border(img.get_pixel(x, 52)) {
+            border_px += 1;
+        }
+    }
+    assert!(
+        border_px >= (x1 - x0) - 4,
+        "the crisp 1px #4D4D4D top border must seat at y=52, got {border_px} of {}",
+        x1 - x0
     );
 }
 

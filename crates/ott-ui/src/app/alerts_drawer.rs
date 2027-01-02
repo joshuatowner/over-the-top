@@ -1,54 +1,40 @@
-//! AL5/T9: the alerts drawer's app-side glue — the per-frame frame
-//! derivation (the E19 §12 text grammar, the row builders in
-//! [`super::alerts_rows`]), the ACK + snooze bookkeeping, the
-//! [`alerts_drawer::DrawerHit`] dispatch and the Settings rule-editor
-//! hand-off. The drawer widget itself lives in
-//! [`crate::widgets::alerts_drawer`]; this module owns every string it
-//! paints and every side effect its hits trigger.
+//! P3 (v0.13.10 Part 2): the alerts drawer's app-side glue — the per-frame
+//! event-feed derivation (the E19 §12 text grammar, the row builders in
+//! [`super::alerts_rows`]), the ACK bookkeeping and the
+//! [`alerts_drawer::DrawerHit`] dispatch. The drawer widget itself lives in
+//! [`crate::widgets::alerts_drawer`] (the floating Var 4B card); this module
+//! owns every string it paints and every side effect its hits trigger.
+//!
+//! Var 4B retires the Quick Rules column, the action buttons and the
+//! sink/engine plumbing from the drawer — rules live in Settings only (the
+//! `CONFIGURE RULES →` link hands off).
 
-use std::time::{Duration, SystemTime};
+use std::time::SystemTime;
 
 use eframe::egui::{self, Pos2, Rect};
 
-use super::alerts_pills::{fmt_pill_value, pill_subject};
 use super::alerts_rows::{build_history_rows, firing_detail};
 use super::OverTheTopApp;
 use crate::{layout, widgets::alerts_drawer};
-use alerts_drawer::{ActiveKind, ActiveRow, DrawerHit, HistoryRow, RuleRow};
-use ott_core::alerts::{AlertEvent, MetricValue, Severity};
+use alerts_drawer::{ActiveKind, ActiveRow, DrawerHit, HistoryRow};
+use ott_core::alerts::Severity;
 
 /// The drawer's per-frame owned data — the widget's [`DrawerFrame`] borrows
-/// it for the paint pass; the hit dispatch reads the parallel key/id lists
-/// back out of it (the frame carries display strings only). The derived
+/// it for the paint pass; the hit dispatch reads the parallel key list back
+/// out of it (the frame carries display strings only). The derived
 /// `Default` doubles as the test seam for the dispatch paths that never
-/// read the frame data (test/reload/close/open-editor).
+/// read the frame data (close / open-editor).
 #[derive(Debug, Default)]
 pub(super) struct DrawerData {
-    /// T9: the visible (non-snoozed) firing count — the header's count box.
+    /// The visible firing count — the header's count chip.
     pub(super) count: usize,
-    /// The header right meta (`ENGINE OK · 4 RULES · SINK: NONE`).
-    pub(super) engine_meta: String,
-    /// The ACTIVE rows (firing crit first → cooldown → dormant).
+    /// The firing rows (crit first → warn), each carrying its badge kind.
     pub(super) active: Vec<ActiveRow>,
     /// Per ACTIVE row: the (rule id, scope) key — the ACK dispatch indexes
     /// into it (the row titles are display upper-case).
     pub(super) active_keys: Vec<(String, Option<String>)>,
-    /// The ACTIVE column's bottom note (sink state + notify policy).
-    pub(super) active_note: String,
-    /// The RECENT HISTORY rows, newest first.
+    /// The RECENTLY CLEARED rows, newest first.
     pub(super) history: Vec<HistoryRow>,
-    /// The history footnote (cap + UTC honesty).
-    pub(super) history_note: String,
-    /// The QUICK RULES rows (engine order).
-    pub(super) rules: Vec<RuleRow>,
-    /// Per QUICK RULES row: the rule's real (lower-case) id — the toggle
-    /// dispatch feeds `set_enabled`.
-    pub(super) rule_ids: Vec<String>,
-    /// The quick-rules footnote — or the transient action feedback.
-    pub(super) rules_note: String,
-    /// The footer readout: history events held / ring capacity.
-    pub(super) history_count: usize,
-    pub(super) history_cap: usize,
 }
 
 impl OverTheTopApp {
@@ -63,18 +49,13 @@ impl OverTheTopApp {
             || self.overlays.disk_detail.is_some()
     }
 
-    /// AL5: the alerts drawer surface — painted right after the bar. The
+    /// P3: the alerts drawer surface — painted right after the bar. The
     /// open drawer allocates a click-away absorber from the bar band's
     /// bottom edge to the screen bottom (no dimming — the bar band stays
-    /// interactive), then paints the [`alerts_drawer`] widget and dispatches
-    /// its hits. Self-heal: any open shell or the bar turning off closes it.
-    /// `panels` is the live layout's panel rects — the drawer's left edge
-    /// seats on their nearest boundary (AD-4).
-    pub(super) fn paint_alerts_drawer(
-        &mut self,
-        ui: &mut egui::Ui,
-        panels: &[(layout::Panel, Rect)],
-    ) {
+    /// interactive), then paints the [`alerts_drawer`] card and dispatches
+    /// its hits. Self-heal: any open shell or the bar turning off closes
+    /// it.
+    pub(super) fn paint_alerts_drawer(&mut self, ui: &mut egui::Ui) {
         if self.alerts_drawer_open && (!self.config.alerts_bar_enabled || self.any_shell_open()) {
             self.alerts_drawer_open = false;
         }
@@ -98,41 +79,12 @@ impl OverTheTopApp {
         let data = self.build_drawer_data();
         let frame = alerts_drawer::DrawerFrame {
             count: data.count,
-            engine_meta: &data.engine_meta,
             active: &data.active,
-            active_note: &data.active_note,
             history: &data.history,
-            history_note: &data.history_note,
-            rules: &data.rules,
-            rules_note: &data.rules_note,
-            history_count: data.history_count,
-            history_cap: data.history_cap,
         };
-        if let Some(hit) = alerts_drawer::paint_drawer(ui, &frame, panels) {
+        if let Some(hit) = alerts_drawer::paint_drawer(ui, &frame) {
             self.dispatch_drawer_hit(hit, &data);
         }
-    }
-
-    /// T9: the snoozed rows — instances the engine still fires but the user
-    /// suppressed for the window: quiet rows carrying the countdown + the
-    /// re-fire suppression story (the chip count already yielded them).
-    fn build_snoozed_rows(&self) -> Vec<ActiveRow> {
-        self.snoozed_active_alerts()
-            .into_iter()
-            .map(|alert| {
-                let key = (alert.rule_id.clone(), alert.scope.clone());
-                ActiveRow {
-                    kind: ActiveKind::Snoozed,
-                    title: alert.rule_id.to_uppercase(),
-                    detail: firing_detail(&alert),
-                    status: format!(
-                        "SNOOZED {} · RE-FIRE SUPPRESSED",
-                        self.snooze_remaining(&key)
-                    ),
-                    status_meta: String::new(),
-                }
-            })
-            .collect()
     }
 
     /// AL5: the ACK bookkeeping prune — keys whose instance resolved (or
@@ -147,75 +99,31 @@ impl OverTheTopApp {
         self.acked_alerts.retain(|key| active.contains(key));
     }
 
-    /// AL5: the drawer frame derivation (E19 §12 grammar) — firing (crit
-    /// first, ACK'd instances de-escalated), cooldown, dormant; the history
-    /// ring newest-first with UTC stamps; the live rule ledger.
+    /// P3: the drawer frame derivation (E19 §12 grammar) — firing (crit
+    /// first, ACK'd instances de-escalated to the dim badge) over the
+    /// newest-first history ring. The Quick Rules / cooldown / dormant
+    /// stories are retired from the drawer (Settings owns the rules).
     pub(super) fn build_drawer_data(&self) -> DrawerData {
         let now = SystemTime::now();
         let engine = &self.alert_engine;
-        // T9: the firing stack reads the visible (non-snoozed) instances —
-        // a snoozed instance rides its own quiet row below.
-        let firing = self.visible_active_alerts();
-        let history = engine.recent_history();
-        let (mut active, active_keys) = self.build_firing_rows(&firing, now);
-        active.extend(self.build_snoozed_rows());
-        let (cooldown_rows, cooldown_ids) = self.build_cooldown_rows(&firing, &history, now);
-        active.extend(cooldown_rows);
-        active.extend(self.build_dormant_rows(engine, &cooldown_ids));
-        let history_rows = build_history_rows(&history);
-        let rule_ids: Vec<String> = engine.rules_view().iter().map(|v| v.id.clone()).collect();
-        let rules: Vec<RuleRow> = engine
-            .rules_view()
-            .iter()
-            .map(|view| RuleRow {
-                id: view.id.to_uppercase(),
-                condition: view.condition_text(),
-                enabled: view.enabled,
-            })
-            .collect();
-        let sink_ready = self.notifier.available();
-        const DEFAULT_NOTE: &str = "USER FILE MERGES BY ID ·\nTOGGLES SAVE INSTANTLY";
-        let rules_note = self.drawer_rule_note.clone();
+        let firing = engine.active_alerts();
+        let (active, active_keys) = self.build_firing_rows(&firing, now);
         DrawerData {
             count: firing.len(),
-            engine_meta: format!(
-                "ENGINE {} · {} RULES · SINK: {}",
-                if engine.warnings().is_empty() {
-                    "OK"
-                } else {
-                    "DEGRADED"
-                },
-                rules.len(),
-                if sink_ready { "XDG DBUS" } else { "NONE" },
-            ),
             active,
             active_keys,
-            active_note: format!(
-                "DESKTOP SINK: {} — {}\n1 NOTIFICATION PER FIRE · NO REPEATS",
-                if sink_ready { "XDG DBUS" } else { "NONE" },
-                if sink_ready { "READY" } else { "IN-APP ONLY" },
-            ),
-            history: history_rows,
-            history_note: format!(
-                "NEWEST FIRST · CAPPED {} · TIMES UTC\nIN-MEMORY — RESETS ON RESTART",
-                engine.history_cap()
-            ),
-            rules,
-            rule_ids,
-            rules_note: rules_note.unwrap_or_else(|| DEFAULT_NOTE.into()),
-            history_count: history.len(),
-            history_cap: engine.history_cap(),
+            history: build_history_rows(&engine.recent_history()),
         }
     }
 
     /// The firing rows (crit first → warn; ACK'd instances de-escalate to
-    /// the quiet `FiringAcked` kind) + their (rule, scope) ACK keys.
+    /// the dim `FiringAcked` kind) + their (rule, scope) ACK keys, each row
+    /// carrying its `MM:SS` firing duration.
     fn build_firing_rows(
         &self,
         firing: &[ott_core::alerts::ActiveAlert],
         now: SystemTime,
     ) -> (Vec<ActiveRow>, Vec<(String, Option<String>)>) {
-        let engine = &self.alert_engine;
         let (mut active, mut keys) = (Vec::new(), Vec::new());
         for severity in [Severity::Crit, Severity::Warn] {
             for alert in firing.iter().filter(|a| a.severity == severity) {
@@ -229,24 +137,12 @@ impl OverTheTopApp {
                 } else {
                     ActiveKind::FiringWarn
                 };
-                let detail = firing_detail(alert);
                 let age = now.duration_since(alert.started_at).unwrap_or_default();
-                let status_meta = engine
-                    .rule(&alert.rule_id)
-                    .map(|rule| {
-                        format!(
-                            "· FOR {}S · {}",
-                            fmt_pill_value(rule.for_seconds),
-                            severity.as_str().to_uppercase()
-                        )
-                    })
-                    .unwrap_or_default();
                 active.push(ActiveRow {
                     kind,
                     title: alert.rule_id.to_uppercase(),
-                    detail,
-                    status: format!("FIRING {:02}:{:02}", age.as_secs() / 60, age.as_secs() % 60),
-                    status_meta,
+                    detail: firing_detail(alert),
+                    duration: format!("{:02}:{:02}", age.as_secs() / 60, age.as_secs() % 60),
                 });
                 keys.push((alert.rule_id.clone(), alert.scope.clone()));
             }
@@ -254,110 +150,9 @@ impl OverTheTopApp {
         (active, keys)
     }
 
-    /// The cooldown rows: the latest `Resolved` per (rule, scope) while its
-    /// suppression window is still open and it has not fired again (the
-    /// bar's cooldown grammar, per-instance) + the rows' rule ids (the
-    /// dormant pass skips them).
-    fn build_cooldown_rows<'a>(
-        &self,
-        firing: &[ott_core::alerts::ActiveAlert],
-        history: &'a [AlertEvent],
-        now: SystemTime,
-    ) -> (Vec<ActiveRow>, Vec<&'a str>) {
-        let engine = &self.alert_engine;
-        let mut latest: Vec<(&str, Option<&str>, SystemTime)> = Vec::new();
-        for event in history {
-            let AlertEvent::Resolved {
-                rule_id, scope, at, ..
-            } = event
-            else {
-                continue;
-            };
-            match latest
-                .iter_mut()
-                .find(|(id, sc, _)| *id == rule_id && *sc == scope.as_deref())
-            {
-                Some(entry) => entry.2 = *at,
-                None => latest.push((rule_id, scope.as_deref(), *at)),
-            }
-        }
-        let mut rows = Vec::new();
-        let mut ids = Vec::new();
-        for (rule_id, scope, at) in latest {
-            let Some(rule) = engine.rule(rule_id) else {
-                continue;
-            };
-            if firing
-                .iter()
-                .any(|a| a.rule_id == rule_id && a.scope.as_deref() == scope)
-            {
-                continue;
-            }
-            let until = at + Duration::from_secs_f64(rule.cooldown_seconds.max(0.0));
-            let Some(remaining) = until.duration_since(now).ok() else {
-                continue;
-            };
-            let secs = remaining.as_secs();
-            let resolved_ago = now.duration_since(at).unwrap_or_default().as_secs();
-            rows.push(ActiveRow {
-                kind: ActiveKind::Cooldown,
-                title: rule_id.to_uppercase(),
-                detail: format!(
-                    "{} · RESOLVED {resolved_ago}S AGO",
-                    pill_subject(scope, rule.metric)
-                ),
-                status: format!(
-                    "COOLDOWN {}:{:02} · RE-FIRE SUPPRESSED",
-                    secs / 60,
-                    secs % 60
-                ),
-                status_meta: String::new(),
-            });
-            ids.push(rule_id);
-        }
-        (rows, ids)
-    }
-
-    /// The dormant rows: enabled global rules whose metric reads
-    /// Unavailable in the last built snapshot (the bar's dormant story,
-    /// per-row; scoped rules with no live instance simply carry no row —
-    /// honesty).
-    fn build_dormant_rows(
-        &self,
-        engine: &ott_core::alerts::AlertEngine,
-        cooldown_ids: &[&str],
-    ) -> Vec<ActiveRow> {
-        let Some(snapshot) = self.last_metric_snapshot.as_ref() else {
-            return Vec::new();
-        };
-        let mut rows = Vec::new();
-        for view in engine.rules_view() {
-            if view.scope != ott_core::alerts::Scope::Global
-                || !view.enabled
-                || view.firing
-                || cooldown_ids.contains(&view.id.as_str())
-            {
-                continue;
-            }
-            let dormant = snapshot
-                .get(view.metric, None)
-                .is_some_and(|value| *value == MetricValue::Unavailable);
-            if dormant {
-                rows.push(ActiveRow {
-                    kind: ActiveKind::Dormant,
-                    title: view.id.to_uppercase(),
-                    detail: format!("{} · METRIC UNAVAILABLE", pill_subject(None, view.metric)),
-                    status: "STATE DORMANT — NEVER FIRES".to_owned(),
-                    status_meta: String::new(),
-                });
-            }
-        }
-        rows
-    }
-
-    /// AL5: the drawer hit dispatch — ACK bookkeeping, instant engine
-    /// toggles, the sink test + the rules reload (with honest feedback in
-    /// the quick-rules note slot) and the Settings rule-editor hand-off.
+    /// P3: the drawer hit dispatch — the ACK bookkeeping and the Settings
+    /// rule-editor hand-off (the Quick Rules / sink / reload plumbing died
+    /// with Var 4B; Settings owns those actions).
     pub(super) fn dispatch_drawer_hit(&mut self, hit: DrawerHit, data: &DrawerData) {
         match hit {
             DrawerHit::Close => self.alerts_drawer_open = false,
@@ -365,24 +160,6 @@ impl OverTheTopApp {
                 if let Some(key) = data.active_keys.get(i) {
                     self.acked_alerts.insert(key.clone());
                 }
-            }
-            DrawerHit::Snooze(i) => {
-                // T9: the suppress control — the instance leaves the chip
-                // count + the firing stack for the snooze window.
-                if let Some(key) = data.active_keys.get(i) {
-                    self.snooze_alert(key);
-                }
-            }
-            DrawerHit::RuleToggle(i) => {
-                if let (Some(row), Some(id)) = (data.rules.get(i), data.rule_ids.get(i)) {
-                    self.alert_engine.set_enabled(id, !row.enabled);
-                }
-            }
-            DrawerHit::TestAlert => {
-                self.drawer_rule_note = Some(self.run_test_alert());
-            }
-            DrawerHit::ReloadRules => {
-                self.drawer_rule_note = Some(self.run_reload_rules());
             }
             DrawerHit::OpenEditor => {
                 // The footer link hands off to the Settings rule-editor
@@ -396,8 +173,8 @@ impl OverTheTopApp {
     }
 
     /// AL5: the whole-pipeline sink verification (E19 §7 — iStat-style):
-    /// the drawer's `SEND TEST ALERT` and the Settings rule editor share
-    /// it; the returned line lands in the caller's feedback slot.
+    /// the Settings rule editor's test action shares it; the returned line
+    /// lands in the caller's feedback slot.
     pub(super) fn run_test_alert(&self) -> String {
         if !self.notifier.available() {
             return "NO DESKTOP SINK · TEST ALERT NOT DELIVERED".to_owned();
@@ -410,7 +187,7 @@ impl OverTheTopApp {
 
     /// AL5: the rules reload (E19 §3.2 — re-merge the user `alerts.toml`
     /// over the bundled defaults, live instances rehomed): shared by the
-    /// drawer's `RELOAD RULES` and the Settings rule editor.
+    /// Settings rule editor.
     pub(super) fn run_reload_rules(&mut self) -> String {
         let user =
             ott_core::alerts::user_rules_path().and_then(|path| std::fs::read_to_string(path).ok());

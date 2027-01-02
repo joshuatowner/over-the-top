@@ -38,6 +38,14 @@ metric = "battery_soc_pct"
 op = "<="
 threshold = 20.0
 severity = "warn"
+
+[[rule]]
+id = "disk_visual"
+metric = "disk_used_pct"
+op = ">="
+threshold = 90.0
+severity = "crit"
+for_seconds = 0.0
 "#;
 
 /// T9 target builder: the production dashboard with the title-bar chrome

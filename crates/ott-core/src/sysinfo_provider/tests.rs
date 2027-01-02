@@ -390,3 +390,81 @@ fn sample_updates_overall_and_per_core_every_tick_under_load() {
         "the spinners must saturate at least one core, got {busiest}"
     );
 }
+
+/// P1 regression: rapid `sample()` ticks between two process walks must not
+/// inflate the process CPU readings. sysinfo 0.40 divides each process's
+/// utime/stime delta (spanning the full process interval) by the global
+/// raw-time delta — with one `System` shared between the 256ms tick and the
+/// 3s walk the denominator collapsed to the tick's window (~11.7x
+/// inflation on Linux). The dedicated `proc_system` refreshes its own CPU
+/// baseline on the exact process cadence. The ticked walk is compared
+/// against a tick-free control provider over the SAME window — parallel
+/// test load rides both sides and cancels in the ratio.
+#[test]
+fn process_cpu_not_inflated_by_fast_system_ticks() {
+    let config = Config {
+        process_poll_interval_ms: 1_500,
+        ..Config::default()
+    };
+    let mut ticked_provider = SysinfoProvider::with_config(&config);
+    let mut control = SysinfoProvider::with_config(&config);
+    let mut guard = SpinnerGuard::default();
+    guard.add_spinner();
+
+    // Both walks start on the same window (back-to-back).
+    ticked_provider.sample_processes();
+    control.sample_processes();
+    let proc_usage = |p: &SysinfoProvider| -> Option<f32> {
+        p.proc_system.as_ref().ok().map(|s| s.global_cpu_usage())
+    };
+    let baseline = proc_usage(&ticked_provider);
+
+    // The rapid system ticks in between — the production 256ms CPU cadence:
+    // each `sample()` refreshes the fast `system`'s CPU baseline, and (pre-
+    // fix) the shared System made that tick window the walk's denominator.
+    // Seven ticks (~1.8s) clear the 1.5s walk gate.
+    for _ in 0..7 {
+        std::thread::sleep(Duration::from_millis(
+            crate::config::DEFAULT_POLL_INTERVAL_MS,
+        ));
+        ticked_provider.sample();
+    }
+    // Structural pin: the fast tick must never touch the proc baseline.
+    let after = proc_usage(&ticked_provider);
+    assert!(
+        match (baseline, after) {
+            (Some(a), Some(b)) => (a - b).abs() < f32::EPSILON,
+            (None, None) => true,
+            _ => false,
+        },
+        "the fast tick moved the proc System's CPU baseline ({baseline:?} -> {after:?})"
+    );
+
+    // Second walks (past the 1.5s gate): the ticked window vs the
+    // tick-free control window — same span, same process.
+    let ticked = own_group_cpu(&ticked_provider.sample_processes());
+    let quiet = own_group_cpu(&control.sample_processes());
+    drop(guard);
+
+    // Non-vacuity: the cached first-walk baseline is exactly 0% — a live
+    // walk must see the spinner's load.
+    assert!(quiet > 0.0, "the control walk must see load, got {quiet}");
+    // Plausible bound: the ticked walk may not read far above the
+    // tick-free control over the same window — the 11.7x-class bug lands
+    // at ~7x here; scheduling noise keeps the honest ratio near 1.
+    assert!(
+        ticked <= quiet * 2.5 + 0.5,
+        "process CPU inflated by the fast ticks: {ticked}% ticked vs {quiet}% tick-free control"
+    );
+}
+
+/// P1 helper: this test binary's own group CPU% — the process every
+/// parallel test thread rides (the ratio test cancels that load out).
+fn own_group_cpu(groups: &[ProcessGroup]) -> f32 {
+    let me = std::process::id();
+    groups
+        .iter()
+        .find(|g| g.processes.iter().any(|p| p.pid == me))
+        .map(|g| g.cpu)
+        .unwrap_or(0.0)
+}

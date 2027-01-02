@@ -175,8 +175,11 @@ pub struct MemorySnapshot {
     pub used: u64,
     /// Available physical RAM in bytes (free + reclaimable).
     pub available: u64,
-    /// Active RAM in bytes (in-use, not counting buffers/cache). Off Linux
-    /// (no `/proc/meminfo`) it mirrors [`used`](Self::used) — the honest
+    /// Active (in-use) RAM in bytes. Linux: `MemTotal - MemAvailable`
+    /// (P2 — the `free -h` / `btop` used reading; the old
+    /// `Active(anon) + Active(file)` sum ignored `Inactive(anon)`
+    /// resident memory and under-reported). Off Linux (no
+    /// `/proc/meminfo`) it mirrors [`used`](Self::used) — the honest
     /// Activity Monitor / Task Manager semantics (M1).
     pub active: u64,
     /// Buffer/cache RAM in bytes.

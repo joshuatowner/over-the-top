@@ -9,8 +9,7 @@ use crate::widgets::alerts_drawer::{HistoryGlyph, HistoryRow};
 use ott_core::alerts::AlertEvent;
 
 /// T9: the firing row's detail line — subject (scope uppercased, else the
-/// metric's short name) + the live readout (bool metrics carry no value);
-/// shared by the firing and the snoozed rows.
+/// metric's short name) + the live readout (bool metrics carry no value).
 pub(super) fn firing_detail(alert: &ott_core::alerts::ActiveAlert) -> String {
     let subject = pill_subject(alert.scope.as_deref(), alert.metric);
     if alert.metric.is_bool() {

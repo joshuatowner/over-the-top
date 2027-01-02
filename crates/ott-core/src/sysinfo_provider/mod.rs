@@ -8,16 +8,16 @@
 use std::ffi::OsStr;
 use std::time::{Duration, Instant};
 
-use sysinfo::{
-    CpuRefreshKind, Disks, MemoryRefreshKind, Networks, ProcessRefreshKind, ProcessesToUpdate,
-    RefreshKind, System, UpdateKind,
-};
+use sysinfo::{CpuRefreshKind, Disks, MemoryRefreshKind, Networks, RefreshKind, System};
 
 mod hwmon;
 mod macos;
 /// SA4 line-budget split: the memory detail fill (`/proc/meminfo` on Linux,
 /// the M1 `used`-mirror fallback off it).
 mod meminfo;
+/// P1 line-budget split: the process-list sampler (the `sample_processes`
+/// inherent impl) walking the dedicated `proc_system`.
+mod proc_sample;
 /// GN6: the socket-table sampler (the `sample_socket_table` inherent impl).
 mod socket_table;
 /// T38/SA4: the per-mount statvfs sample (free bytes + inode counts).
@@ -33,9 +33,7 @@ use crate::gpu::{GpuSnapshot, GpuSource};
 use crate::network::{
     oper_state_label, resolve_default_interface, NetworkRateTracker, NetworkSnapshot,
 };
-use crate::process::{
-    normalize_process_cpu, reduce_by_name, ProcStatusCounts, ProcessGroup, ProcessInstance,
-};
+use crate::process::{ProcStatusCounts, ProcessGroup};
 use crate::sysinfo_provider::hwmon::read_cpu_temp;
 // S2: the rated-max-freq reader is shared with the `sysinfo_snapshot` module.
 pub(crate) use crate::sysinfo_provider::hwmon::read_rated_max_freq_khz;
@@ -48,6 +46,15 @@ pub struct SysinfoProvider {
     // sibling `sysinfo_snapshot` module can build the cached one-shot
     // snapshot from them; still crate-internal (only via `new`/`with_config`).
     pub(crate) system: Result<System, sysinfo::Error>,
+    /// P1: a **dedicated** `System` reserved for the process walk, so the
+    /// fast 256ms [`sample`](Self::sample) CPU tick never shares the global
+    /// CPU raw-time baseline the per-process deltas are divided by. Sharing
+    /// one `System` let the tick's ~256ms window become the denominator of a
+    /// 3s process numerator (~11.7x inflation on Linux); `sample_processes`
+    /// refreshes this System's CPU usage on the exact process cadence so
+    /// numerator and denominator always span the same window. Initialized
+    /// bare here; its CPU baseline is primed lazily by the first walk.
+    proc_system: Result<System, sysinfo::Error>,
     last_cpu_sample: Instant,
     /// T22: cadence state for [`sample_processes`](Self::sample_processes)
     /// (`None` until the first call, which always refreshes).
@@ -118,8 +125,14 @@ impl SysinfoProvider {
         if let Ok(ref mut sys) = system {
             sys.refresh_cpu_usage();
         }
+        // P1: the dedicated process-sampling System starts bare (no extra
+        // boot I/O); its CPU baseline is primed lazily by the first
+        // `sample_processes()` walk, which refreshes CPU usage on the exact
+        // process cadence right before reading the table.
+        let proc_system = System::new_with_specifics(RefreshKind::nothing());
         Self {
             system,
+            proc_system,
             last_cpu_sample: Instant::now(),
             last_process_sample: None,
             process_groups: Vec::new(),
@@ -183,9 +196,10 @@ impl SysinfoProvider {
                 swap_total: system.total_swap(),
                 swap_used: system.used_swap(),
             };
-            // Unconditional: Linux fills active/buffcache from
-            // `/proc/meminfo`; off Linux (M1) `active` mirrors the `used`
-            // reading instead of staying a permanent `0`. The `&mut`
+            // Unconditional: Linux derives `active` as `total - available`
+            // (P2, the `free`/`btop` used reading) and fills `buffcache`
+            // from `/proc/meminfo`; off Linux (M1) `active` mirrors the
+            // `used` reading instead of staying a permanent `0`. The `&mut`
             // reborrow keeps the binding's mutability honest on every OS
             // (no `unused_mut` allow needed — PK4).
             meminfo::fill_meminfo_detail(&mut mem);
@@ -282,76 +296,6 @@ impl SysinfoProvider {
             });
         self.last_speed = (avg_freq_ghz, max_freq_ghz);
         self.last_speed
-    }
-
-    /// T22: grouped, read-only process list, refreshed at most once per
-    /// configured `process_poll_interval_ms` (v1's 3s process
-    /// `updateInterval`); the cached list is returned between refreshes. CPU
-    /// percentages need two refreshes to be accurate (sysinfo diff
-    /// semantics), so the very first call may report 0% usage.
-    ///
-    /// F6: sysinfo's per-core readings are normalized by the logical core
-    /// count ([`normalize_process_cpu`]), so every CPU value here — list
-    /// rows, tints, sorts and the detail modal alike — is a % of **total**
-    /// system CPU on the 0.0–100.0 scale.
-    pub fn sample_processes(&mut self) -> Vec<ProcessGroup> {
-        let now = Instant::now();
-        if !process_refresh_due(self.last_process_sample, now, self.process_interval) {
-            return self.process_groups.clone();
-        }
-        self.last_process_sample = Some(now);
-
-        let Ok(system) = self.system.as_mut() else {
-            return Vec::new();
-        };
-        // Only cpu + memory + cmd: tasks/exe/disk-IO would be wasted work for
-        // the read-only list (and `nothing()` still pulls tasks on Linux).
-        system.refresh_processes_specifics(
-            ProcessesToUpdate::All,
-            true,
-            ProcessRefreshKind::nothing()
-                .with_cpu()
-                .with_memory()
-                .with_cmd(UpdateKind::OnlyIfNotSet)
-                .without_tasks(),
-        );
-
-        let cores = logical_core_count(system);
-        // SA4: count Z/D states while the table is hot — zero extra I/O
-        // (sysinfo parses /proc/<pid>/stat for every refreshed process
-        // anyway); Linux-only, off-Linux the cache stays None (the
-        // honest degrade — the alert rules stay dormant).
-        #[cfg(target_os = "linux")]
-        {
-            use sysinfo::ProcessStatus;
-            let mut counts = ProcStatusCounts::default();
-            for p in system.processes().values() {
-                match p.status() {
-                    ProcessStatus::Zombie => counts.zombie += 1,
-                    ProcessStatus::UninterruptibleDiskSleep => counts.d_state += 1,
-                    _ => {}
-                }
-            }
-            self.proc_status = Some(counts);
-        }
-        let instances: Vec<ProcessInstance> = system
-            .processes()
-            .iter()
-            .map(|(pid, p)| ProcessInstance {
-                pid: pid.as_u32(),
-                name: p.name().to_string_lossy().into_owned(),
-                command: p
-                    .cmd()
-                    .iter()
-                    .map(|arg| arg.to_string_lossy())
-                    .collect::<Vec<_>>()
-                    .join(" "),
-                cpu: normalize_process_cpu(p.cpu_usage(), cores),
-                mem: p.memory(),
-            })
-            .collect();
-        self.process_groups = reduce_by_name(&instances);
-        self.process_groups.clone()
     }
 
     /// SA4: the zombie (Z) + uninterruptible-sleep (D) counts cached from

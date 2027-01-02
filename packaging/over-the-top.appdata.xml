@@ -26,6 +26,11 @@
   <url type="homepage">https://github.com/joshuatowner/over-the-top</url>
   <launchable type="desktop-id">over-the-top.desktop</launchable>
   <releases>
+    <release version="0.13.9" date="2027-01-01">
+      <description>
+        <p>macOS Disk Deep-Dive getfsstat byte-size fix &amp; APFS synthesized container fallback, dark CPU speed arc at 0.0 fraction (macOS static clock), nested power-of-2 square 2D map dot zoom (zero moiré/phase shift), Endpoint Ledger &amp; Ports modal layer_id hover fix + #2E2E2E row hover lift + single-city map focus dimming, System Info declutter (removed DESKTOP VARIANT note, tightened COMPACT/ROOMY spacing), and 10 new unprivileged cross-platform System Info fields (SYSTEM MODEL, CACHE, BATTERY, TIMEZONE, SHELL, TERMINAL, VRAM TOTAL, INTERFACE, GATEWAY, MAC).</p>
+      </description>
+    </release>
     <release version="0.13.8" date="2026-12-31">
       <description>
         <p>HomeLocator GeoIP-ready restart (resolving real city instead of NYC default), end-to-end Endpoint Ledger hover→map/globe highlight, smooth ≥16-segment 3D globe short hops, final Network Hub declutter (removed CHURN/GEO/OWNERSHIP footnotes, PARTIAL-OWNERSHIP/GEO LOADED tags, and footer bar), Disk Deep-Dive selected-tab border alignment, stripped mapper/ prefix + live FILE USAGE on mounted encrypted drives, vertically centered ∼ tildes, File Usage Sunburst OTHER aggregate wedge for sub-4px slices, per-directory top direct large files + other-files tail across Ledger/Sunburst/Treemap, and high-res 512×512 OS icon masks.</p>

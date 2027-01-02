@@ -1,13 +1,16 @@
-//! UN5 / v01310 D1+DF2: the DIAG hero chain — three 24x24px sharp-bordered
-//! framed glyph nodes (`LOCAL` host monitor, `ROUTER` dual-antenna box,
-//! `INTERNET` globe) at 1.4px vector strokes, EXACTLY vertically centred on
-//! the horizontal bus line, joined by V2 balanced inline bridges (crisp
-//! 1.5px lines with a modest 11px RTT seated in a small gap ON the line).
+//! UN5 / v01310 D1+DF2 → v01311 N1 (Diag Option C): the hero topology —
+//! three 28x28px sharp-bordered framed glyph nodes (`LOCAL` host
+//! monitor, `ROUTER` dual-antenna box, `INTERNET` globe) at 1.4px vector
+//! strokes, EXACTLY vertically centred on the horizontal bus line, joined
+//! by balanced inline bridges (crisp 1.5px lines with a modest 11px RTT
+//! seated in a small gap ON the line).
 //!
-//! DF2: each bridge also seats the quieter ± jitter run right beside the
-//! crisp RTT (`0.9 MS ±0.2`) whenever the 5-ping burst has two or more
-//! replies, and carries a quiet `#c40606` `<n>% LOSS` tag under the line
-//! ONLY when the burst dropped a ping (completely hidden at 0% loss).
+//! Option C: the topology seats horizontally centred with comfortable top
+//! breathing room and the outer-node span clamped to [`MAX_SPAN`] (920px)
+//! so the wires never stretch across ultrawide/1080p bodies; each bridge
+//! keeps the DF2 grammar — crisp RTT + quieter ± jitter run + a quiet
+//! `#c40606` `<n>% LOSS` tag under the line ONLY when the burst dropped a
+//! ping (completely hidden at 0% loss).
 //!
 //! Monochrome discipline: `#c40606` fires ONLY on a broken/unreachable hop
 //! (dashed red link + red node + red `NO REPLY`) or a lossy burst; every
@@ -24,8 +27,8 @@ use crate::{
 
 use super::diag_data::{bridge_token, is_broken, BridgeLabel, DiagData, Tone};
 
-/// The framed glyph node box edge (24px; `HALF = 12`).
-pub const NODE: f32 = 24.0;
+/// The framed glyph node box edge (28px; `HALF = 14`).
+pub const NODE: f32 = 28.0;
 /// Half the node box edge.
 pub const NODE_HALF: f32 = NODE / 2.0;
 /// The minimal vector HUD glyph stroke (1.4px).
@@ -33,21 +36,24 @@ pub const GLYPH_W: f32 = 1.4;
 /// The inline bridge connecting-line stroke (1.5px).
 pub const BRIDGE_W: f32 = 1.5;
 /// Gap between the node box edge and the bridge line start.
-pub const BRIDGE_GAP: f32 = 6.0;
+pub const BRIDGE_GAP: f32 = 8.0;
 /// Extra clearance around the seated RTT label on the line.
 pub const LABEL_CLEAR: f32 = 8.0;
 /// Gap between the crisp RTT run and the quieter ± jitter run.
 pub const RUN_GAP: f32 = 3.0;
 /// The `<n>% LOSS` tag's offset under the bridge line.
 pub const LOSS_DY: f32 = 12.0;
-/// Bus line offset below the body top.
-pub const BUS_DY: f32 = 22.0;
-/// Node-centre edge margin inside the body.
-pub const NODE_MARGIN: f32 = 64.0;
+/// Bus line offset below the body top (comfortable top breathing room).
+pub const BUS_DY: f32 = 30.0;
+/// Max span between the outer node centres — the wires never stretch
+/// past it (ultrawide/1080p clamp).
+pub const MAX_SPAN: f32 = 920.0;
+/// Edge padding the centred topology keeps inside the body.
+pub const EDGE_PAD: f32 = 24.0;
 /// Title baseline offset below the bus line.
-pub const TITLE_DY: f32 = 24.0;
+pub const TITLE_DY: f32 = 25.0;
 /// Sub (IP/host) baseline offset below the bus line.
-pub const SUB_DY: f32 = 37.0;
+pub const SUB_DY: f32 = 38.0;
 
 /// Maps a [`Tone`] to its monochrome HUD ink. `Broken` is the only red.
 pub fn tone_color(tone: Tone) -> Color32 {
@@ -59,10 +65,14 @@ pub fn tone_color(tone: Tone) -> Color32 {
     }
 }
 
-/// Pure chain layout: the three node centres across `[x0, xr]` with
-/// generous edge margins (the mock's `chain_xs`).
-pub fn chain_xs(x0: f32, xr: f32) -> [f32; 3] {
-    [x0 + NODE_MARGIN, (x0 + xr) / 2.0, xr - NODE_MARGIN]
+/// Pure Option C chain layout: the three node centres across the body,
+/// horizontally centred with the outer-node span clamped to [`MAX_SPAN`]
+/// (the wires never stretch across ultrawide screens) and [`EDGE_PAD`] of
+/// edge breathing room.
+pub fn chain_xs(rect: Rect) -> [f32; 3] {
+    let span = (rect.width() - 2.0 * EDGE_PAD).clamp(0.0, MAX_SPAN);
+    let cx = rect.center().x;
+    [cx - span / 2.0, cx, cx + span / 2.0]
 }
 
 /// Renders the hero chain into `rect` (the bus line sits [`BUS_DY`] below
@@ -71,9 +81,9 @@ pub fn paint_chain(ui: &mut egui::Ui, rect: Rect, data: &DiagData) {
     let ctx = ui.ctx();
     let painter = ui.painter();
     let cy = rect.min.y + BUS_DY;
-    let xs = chain_xs(rect.min.x, rect.max.x);
+    let xs = chain_xs(rect);
 
-    // V2 balanced inline bridges (LOCAL→ROUTER, ROUTER→INTERNET), each
+    // Balanced inline bridges (LOCAL→ROUTER, ROUTER→INTERNET), each
     // seating its burst label (crisp RTT + ± jitter + loss tag).
     let gw_broken = is_broken(data.gateway_rtt.as_ref());
     let in_live = matches!(data.internet_rtt, Some(BurstReading::Measured { .. }));
@@ -82,7 +92,7 @@ pub fn paint_chain(ui: &mut egui::Ui, rect: Rect, data: &DiagData) {
     paint_bridge(ui, xs[0], xs[1], cy, &gw_label);
     paint_bridge(ui, xs[1], xs[2], cy, &wan_label);
 
-    // 24px framed glyph nodes — box + inner glyph centred on the bus line.
+    // 28px framed glyph nodes — box + inner glyph centred on the bus line.
     let in_broken = is_broken(data.internet_rtt.as_ref());
     let node_tones = [
         Tone::Ink,
@@ -109,7 +119,7 @@ pub fn paint_chain(ui: &mut egui::Ui, rect: Rect, data: &DiagData) {
         glyphs[i](painter, gx, cy, col);
     }
 
-    // Aligned titles (bold) + IP/host subs (dim) beneath each node.
+    // Aligned bold 11px titles + 10px IP/host subs beneath each node.
     let titles = ["LOCAL", "ROUTER", "INTERNET"];
     let title_tones = [Tone::Ink, Tone::Ink, node_tones[2]];
     for (i, &gx) in xs.iter().enumerate() {
@@ -119,7 +129,7 @@ pub fn paint_chain(ui: &mut egui::Ui, rect: Rect, data: &DiagData) {
             Pos2::new(gx, cy + TITLE_DY),
             Align2::CENTER_CENTER,
             t,
-            theme::exo_bold(10.0),
+            theme::exo_bold(theme::TAG_SIZE),
             tone_color(title_tones[i]),
         );
     }
@@ -148,7 +158,7 @@ pub fn paint_chain(ui: &mut egui::Ui, rect: Rect, data: &DiagData) {
             Pos2::new(gx, cy + SUB_DY),
             Align2::CENTER_CENTER,
             s,
-            theme::exo(9.0),
+            theme::exo(theme::MICRO_SIZE),
             tone_color(sub_tones[i]),
         );
     }
@@ -234,37 +244,37 @@ fn dashed_h(painter: &egui::Painter, x1: f32, y: f32, x2: f32, stroke: Stroke) {
     ));
 }
 
-/// `LOCAL` glyph — monitor + neck + base (extent `cy-5 .. cy+5`).
+/// `LOCAL` glyph — monitor + neck + base (extent `cy-5.5 .. cy+5.5`).
 fn paint_host(painter: &egui::Painter, gx: f32, cy: f32, col: Color32) {
     let s = Stroke::new(GLYPH_W, col);
     painter.rect_stroke(
-        Rect::from_min_size(Pos2::new(gx - 6.0, cy - 5.0), Vec2::new(12.0, 7.0)),
+        Rect::from_min_size(Pos2::new(gx - 6.5, cy - 5.5), Vec2::new(13.0, 8.0)),
         theme::RADIUS_SHARP,
         s,
         egui::StrokeKind::Middle,
     );
-    painter.vline(gx, (cy + 2.0)..=(cy + 5.0), s);
-    painter.hline((gx - 4.0)..=(gx + 4.0), cy + 5.0, s);
+    painter.vline(gx, (cy + 2.5)..=(cy + 5.5), s);
+    painter.hline((gx - 4.5)..=(gx + 4.5), cy + 5.5, s);
 }
 
-/// `ROUTER` glyph — body + two antennas (extent `cy-5 .. cy+5`).
+/// `ROUTER` glyph — body + two antennas (extent `cy-5.5 .. cy+6`).
 fn paint_router(painter: &egui::Painter, gx: f32, cy: f32, col: Color32) {
     let s = Stroke::new(GLYPH_W, col);
     painter.rect_stroke(
-        Rect::from_min_size(Pos2::new(gx - 7.0, cy), Vec2::new(14.0, 5.0)),
+        Rect::from_min_size(Pos2::new(gx - 8.0, cy), Vec2::new(16.0, 6.0)),
         theme::RADIUS_SHARP,
         s,
         egui::StrokeKind::Middle,
     );
-    painter.vline(gx - 4.0, (cy - 5.0)..=cy, s);
-    painter.vline(gx + 4.0, (cy - 5.0)..=cy, s);
+    painter.vline(gx - 4.5, (cy - 5.5)..=cy, s);
+    painter.vline(gx + 4.5, (cy - 5.5)..=cy, s);
 }
 
 /// `INTERNET` glyph — globe: circle + equator + meridian (extent
-/// `cy-6.5 .. cy+6.5`).
+/// `cy-7.5 .. cy+7.5`).
 fn paint_internet(painter: &egui::Painter, gx: f32, cy: f32, col: Color32) {
     let s = Stroke::new(GLYPH_W, col);
-    let r = 6.5;
+    let r = 7.5;
     painter.circle(Pos2::new(gx, cy), r, Color32::TRANSPARENT, s);
     painter.hline((gx - r)..=(gx + r), cy, s);
     painter.vline(gx, (cy - r)..=(cy + r), s);

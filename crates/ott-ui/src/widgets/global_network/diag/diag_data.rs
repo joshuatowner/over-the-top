@@ -163,6 +163,71 @@ pub fn dns_node_addr(timings: &[DnsTiming]) -> (String, Tone, bool) {
     (server.to_string(), Tone::Sub, is_stub_resolver(server))
 }
 
+/// N1: the LINK & ROUTE `RESOLVERS` row token — the deduped resolver IPs
+/// (order preserved), each loopback server carrying the quiet ` (STUB)`
+/// cue; the honest dim diagnosis when nothing was sampled or no resolver
+/// is configured. Pure — unit-testable without a context.
+pub fn resolvers_token(timings: &[DnsTiming]) -> (String, Tone) {
+    let mut servers: Vec<String> = Vec::new();
+    for timing in timings {
+        let Some(server) = timing.server else {
+            continue;
+        };
+        let token = if is_stub_resolver(server) {
+            format!("{server} (STUB)")
+        } else {
+            server.to_string()
+        };
+        if !servers.contains(&token) {
+            servers.push(token);
+        }
+    }
+    if servers.is_empty() {
+        return if timings.is_empty() {
+            ("NOT RUN".to_owned(), Tone::Dim)
+        } else {
+            ("NO RESOLVER".to_owned(), Tone::Dim)
+        };
+    }
+    (servers.join(" · "), Tone::Sub)
+}
+
+/// N1: the PATH HOPS micro header — `PATH TO <target> · <N> HOPS` over a
+/// ran trace (the trace's own destination + its honest hop count); the
+/// lane's target alone before the first run / on an unsupported platform
+/// (never a fabricated hop count).
+pub fn path_header(trace: Option<&TraceReport>, target: &str) -> String {
+    let target = match trace {
+        Some(TraceReport::Ran { target, .. }) => target.to_string(),
+        _ => {
+            if target.is_empty() {
+                "—".to_owned()
+            } else {
+                target.to_owned()
+            }
+        }
+    };
+    match trace {
+        Some(TraceReport::Ran { hops, .. }) if !hops.is_empty() => {
+            format!("PATH TO {target} · {} HOPS", hops.len())
+        }
+        _ => format!("PATH TO {target}"),
+    }
+}
+
+/// N1: the honest dim state for the PATH HOPS body when no ladder can
+/// render — `NOT RUN` before the first probe (and an empty ladder),
+/// `UNAVAILABLE` on the off-platform degrade; `None` when a ran trace
+/// with hops gives the ladder its rows.
+pub fn path_state_token(trace: Option<&TraceReport>) -> Option<&'static str> {
+    match trace {
+        None => Some("NOT RUN"),
+        Some(TraceReport::Unsupported { .. }) => Some("UNAVAILABLE"),
+        Some(TraceReport::Ran { hops, .. }) if hops.is_empty() => Some("NOT RUN"),
+        Some(TraceReport::Ran { .. }) => None,
+    }
+}
+
 /// The DNS fork bridge's inline value token + tone — the exact same
 /// grammar as the chain bridges: a clean `NOERROR` resolves to `X.X MS`
 /// at [`Tone::Sub`]; `TIMEOUT` / `SERVFAIL` / `REFUSED` / `NO RESOLVER`

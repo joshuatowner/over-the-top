@@ -9,16 +9,17 @@
 //!   socket rows — this painter adds no I/O of its own.
 //! - **OPT 1 declutter:** the census strip, the bind-scope / IANA-class
 //!   chips, the `STATE` column, the `SEARCH` card and the pinned
-//!   reachability footnote are retired — one sortable table, one inline
-//!   filter box in the header row, zero editorial prose.
+//!   reachability footnote are retired — one sortable table, one dedicated
+//!   toolbar filter strip above the column headers, zero editorial prose.
 //! - **BIND honesty:** the bind column states the bind address itself —
 //!   exposed (`0.0.0.0` / `::`) bright white, loopback (`127.0.0.1` /
 //!   `::1`) dim — never a reachability verdict (firewall state is
 //!   unreadable unprivileged).
 //! - **Ownership honesty:** unresolved rows degrade to the platform's
-//!   `— (uid …)` / `—` tokens — never a fabricated process name.
+//!   `root (uid 0)` / `uid <n>` / `—` tokens — never a fabricated process
+//!   name.
 //! - **Sort + filter:** the PORT header toggles ascending/descending
-//!   (painted caret); the inline filter matches port / process / address,
+//!   (painted caret); the toolbar filter matches port / process / address,
 //!   case-insensitive; an empty result is the honest `NO LISTENER` zero.
 //! - **Display-only:** zero kill / elevation affordances (E15 §4);
 //!   monochrome discipline — `#c40606` never fires in this lane.
@@ -35,8 +36,11 @@ use crate::{
     },
 };
 
+/// N2: the dedicated toolbar strip above the column headers — the filter
+/// box rides it, vertically centred, with its own crisp 1px frame.
+pub const TOOLBAR_H: f32 = 30.0;
 /// Ledger column-header row height (OPT 1: `PORT ▲ · PROTO · BIND ·
-/// PROCESS … PID` + the inline filter box ride inside it).
+/// PROCESS … PID`).
 pub const COLS_H: f32 = 26.0;
 /// Group-row pitch.
 pub const ROW_PITCH: f32 = 28.0;
@@ -50,11 +54,12 @@ const ROW_PAD_X: f32 = 12.0;
 const COL_PROTO: f32 = 110.0;
 const COL_BIND: f32 = 200.0;
 const COL_PROC: f32 = 360.0;
-/// Inline filter box (header row, right-anchored ahead of the PID zone).
+/// Toolbar filter box (N2: right-anchored in its own strip).
 const FILTER_W: f32 = 200.0;
 const FILTER_H: f32 = 22.0;
-/// Gap between the filter box's right edge and the PID header.
-const FILTER_PID_GAP: f32 = 16.0;
+/// Minimum breathing room between the filter box and the toolbar's left
+/// edge on a narrow body (degrade, never overlap).
+const FILTER_MIN_X: f32 = 8.0;
 
 /// The transport token (`TCP` / `UDP`).
 pub fn proto_label(proto: Proto) -> &'static str {
@@ -82,20 +87,35 @@ pub fn bind_ink(exposure: &Exposure) -> Color32 {
 }
 
 /// The PROCESS cell: the first member's process name, or the honest
-/// platform-shaped degrade (`— (uid …)` / `—`); a multiplicity group
-/// carries its `+N` extra-socket suffix — never silently deduped.
+/// platform-shaped degrade — a root-owned system daemon whose pid the
+/// unprivileged walk hides reads `root (uid 0)`, any other unresolved
+/// owner `uid <n>`, nothing at all the bare `—` (N2: never a fabricated
+/// process name); a multiplicity group carries its `+N` extra-socket
+/// suffix — never silently deduped.
 pub fn process_cell(group: &PortGroup) -> String {
     let row = &group.members[0].row;
     let base = match row.proc_name.as_deref() {
         Some(name) => name.to_owned(),
         None => match row.uid {
-            Some(uid) => format!("— (uid {uid})"),
+            Some(0) => "root (uid 0)".to_owned(),
+            Some(uid) => format!("uid {uid}"),
             None => "—".to_owned(),
         },
     };
     match group.members.len() {
         1 => base,
         n => format!("{base} +{}", n - 1),
+    }
+}
+
+/// The PROCESS cell's ink: the resolved process name rides primary white;
+/// every unresolved owner degrade (`root (uid 0)` / `uid <n>` / `—`)
+/// rides dim ink so the caveat reads at a glance (N2).
+pub fn process_ink(group: &PortGroup) -> Color32 {
+    if group.members[0].row.proc_name.is_some() {
+        theme::INK_PRIMARY
+    } else {
+        theme::INK_DIM
     }
 }
 
@@ -164,36 +184,41 @@ pub fn port_sort_hit_rect(header: Rect, x0: f32, port_w: f32) -> Rect {
     )
 }
 
-/// The inline filter box's rect on the header row, right-anchored ahead of
-/// the PID zone; `None` when the row is too narrow to host it without
-/// crowding the PROCESS header (degrade, never overlap).
-pub fn filter_box_rect(header: Rect, pid_w: f32) -> Option<Rect> {
-    let right = header.max.x - ROW_PAD_X - pid_w - FILTER_PID_GAP;
-    let x = right - FILTER_W;
-    if x < header.min.x + ROW_PAD_X + COL_PROC + 60.0 {
+/// N2: the toolbar filter box's rect — right-anchored in its dedicated
+/// strip, vertically centred; `None` when the body is too narrow to host
+/// it without clipping (degrade, never overlap).
+pub fn filter_box_rect(toolbar: Rect) -> Option<Rect> {
+    let x = toolbar.max.x - ROW_PAD_X - FILTER_W;
+    if x < toolbar.min.x + FILTER_MIN_X {
         return None;
     }
     Some(Rect::from_min_size(
-        Pos2::new(x, header.center().y - FILTER_H / 2.0),
+        Pos2::new(x, toolbar.center().y - FILTER_H / 2.0),
         Vec2::new(FILTER_W, FILTER_H),
     ))
 }
 
-/// Renders the PORTS tab body into `rect`: the pinned OPT 1 header row
-/// (sortable PORT + inline filter) → the grouped rows in a real vertical
-/// scroll viewport (or the honest `NO LISTENER` zero). `view` is the
-/// per-frame [`PortsView`](ott_core::net_ports::PortsView); the query and
-/// the sort direction ride the shared [`GlobalNetworkState`].
+/// Renders the PORTS tab body into `rect`: the dedicated toolbar filter
+/// strip (N2) → the pinned OPT 1 header row (sortable PORT) → the grouped
+/// rows in a real vertical scroll viewport (or the honest `NO LISTENER`
+/// zero). `view` is the per-frame [`PortsView`](ott_core::net_ports::PortsView);
+/// the query and the sort direction ride the shared
+/// [`GlobalNetworkState`].
 pub fn render_ports_tab(
     ui: &mut egui::Ui,
     rect: Rect,
     state: &mut GlobalNetworkState,
     view: &PortsView,
 ) {
-    if rect.width() <= 0.0 || rect.height() < COLS_H + ROW_PITCH {
+    if rect.width() <= 0.0 || rect.height() < TOOLBAR_H + COLS_H + ROW_PITCH {
         return;
     }
-    let header = Rect::from_min_size(rect.min, Vec2::new(rect.width(), COLS_H));
+    let toolbar = Rect::from_min_size(rect.min, Vec2::new(rect.width(), TOOLBAR_H));
+    paint_toolbar(ui, toolbar, state);
+    let header = Rect::from_min_size(
+        Pos2::new(rect.min.x, toolbar.max.y),
+        Vec2::new(rect.width(), COLS_H),
+    );
     paint_header(ui, header, state);
     let body = Rect::from_min_max(
         Pos2::new(rect.min.x, header.max.y),
@@ -206,7 +231,8 @@ pub fn render_ports_tab(
 
 /// The pinned header row: bold white `PORT` + the painted sort caret
 /// (click = toggle direction) · dim `PROTO` / `BIND` / `PROCESS` · dim
-/// right-aligned `PID` · the caption-free inline filter box.
+/// right-aligned `PID` (N2: the filter box moved up to its own toolbar
+/// strip — the header row is pure column chrome).
 fn paint_header(ui: &mut egui::Ui, header: Rect, state: &mut GlobalNetworkState) {
     // Owned clones: the click response below needs `&mut ui` while the
     // painted runs keep using their handles.
@@ -255,7 +281,6 @@ fn paint_header(ui: &mut egui::Ui, header: Rect, state: &mut GlobalNetworkState)
         );
     }
     let pid_font = theme::exo(theme::MICRO_SIZE);
-    let pid_w = processes::measure(ctx, pid_font.clone(), "PID");
     label_node(ctx, "PID");
     painter.text(
         Pos2::new(header.max.x - ROW_PAD_X, cy),
@@ -264,7 +289,6 @@ fn paint_header(ui: &mut egui::Ui, header: Rect, state: &mut GlobalNetworkState)
         pid_font,
         theme::INK_DIM,
     );
-    paint_filter_box(ui, header, pid_w, state);
     painter.hline(
         (header.min.x)..=(header.max.x),
         header.max.y,
@@ -272,21 +296,18 @@ fn paint_header(ui: &mut egui::Ui, header: Rect, state: &mut GlobalNetworkState)
     );
 }
 
-/// The caption-free inline filter box: 1px `#4D4D4D` frame, painted
-/// magnifier at the inner left, the real [`egui::TextEdit`] query riding
-/// the remaining width (F4a: the child rides the host's layer).
-fn paint_filter_box(ui: &mut egui::Ui, header: Rect, pid_w: f32, state: &mut GlobalNetworkState) {
-    let Some(box_rect) = filter_box_rect(header, pid_w) else {
+/// N2: the dedicated toolbar strip — the caption-free filter box,
+/// right-anchored and vertically centred. The real [`egui::TextEdit`]
+/// rides frameless with every egui stroke cleared inside the child Ui
+/// (selecting the filter never shows a double bounding box); our own
+/// crisp 1px frame paints around it — `#4D4D4D` idle, `#FFFFFF` focused.
+fn paint_toolbar(ui: &mut egui::Ui, toolbar: Rect, state: &mut GlobalNetworkState) {
+    let Some(box_rect) = filter_box_rect(toolbar) else {
         return;
     };
-    let layer = ui.layer_id();
+    let layer = ui.layer_id(); // F4a: the child rides the host's layer.
     let cy = box_rect.center().y;
-    ui.painter().rect_stroke(
-        box_rect,
-        theme::RADIUS_SHARP,
-        Stroke::new(1.0, theme::GUIDE_PRIMARY),
-        eframe::egui::StrokeKind::Middle,
-    );
+    // The painted magnifier at the inner left (dim, quiet chrome).
     let mag = Pos2::new(box_rect.min.x + 14.0, cy);
     ui.painter().circle(
         mag,
@@ -309,10 +330,27 @@ fn paint_filter_box(ui: &mut egui::Ui, header: Rect, pid_w: f32, state: &mut Glo
     );
     child.visuals_mut().widgets.inactive.bg_fill = theme::BG;
     child.visuals_mut().widgets.inactive.bg_stroke = Stroke::NONE;
-    child.add(
+    child.visuals_mut().widgets.active.bg_stroke = Stroke::NONE;
+    child.visuals_mut().widgets.hovered.bg_stroke = Stroke::NONE;
+    child.visuals_mut().selection.stroke = Stroke::NONE;
+    let resp = child.add(
         egui::TextEdit::singleline(state.ports_query_mut())
             .font(theme::exo(theme::MICRO_SIZE))
-            .hint_text("FILTER"),
+            .hint_text("FILTER")
+            .frame(egui::Frame::NONE),
+    );
+    // Our own crisp 1px frame — white ONLY on focus (the monochrome
+    // discipline: never an accent color, just the ink ramp).
+    let frame_col = if resp.has_focus() {
+        theme::INK_PRIMARY
+    } else {
+        theme::GUIDE_PRIMARY
+    };
+    ui.painter().rect_stroke(
+        box_rect,
+        theme::RADIUS_SHARP,
+        Stroke::new(1.0, frame_col),
+        eframe::egui::StrokeKind::Middle,
     );
 }
 
@@ -363,8 +401,9 @@ fn paint_rows(ui: &mut egui::Ui, body: Rect, rows: &[&PortGroup]) {
     body_ui.spacing_mut().item_spacing = prev_spacing;
 }
 
-/// One ledger row: bold white PORT · dim PROTO · ink-graded BIND ·
-/// PROCESS (truncated to the PID zone) · right-aligned dim PID.
+/// One ledger row: crisp 12px-medium white PORT · dim PROTO · ink-graded
+/// BIND · PROCESS (truncated to the PID zone; unresolved owners ride dim
+/// ink — N2) · right-aligned dim PID.
 fn paint_row(ui: &mut egui::Ui, body: Rect, y: f32, group: &PortGroup) {
     let ctx = ui.ctx();
     let painter = ui.painter();
@@ -376,7 +415,7 @@ fn paint_row(ui: &mut egui::Ui, body: Rect, y: f32, group: &PortGroup) {
         Pos2::new(x0, cy),
         Align2::LEFT_CENTER,
         group.lport.to_string(),
-        theme::exo_bold(theme::VALUE_SIZE),
+        theme::exo_medium(theme::LABEL_SIZE),
         theme::INK_PRIMARY,
     );
     let proto = proto_label(group.proto);
@@ -416,7 +455,7 @@ fn paint_row(ui: &mut egui::Ui, body: Rect, y: f32, group: &PortGroup) {
         Align2::LEFT_CENTER,
         proc,
         proc_font,
-        theme::INK_PRIMARY,
+        process_ink(group),
     );
     let pid = pid_cell(group);
     label_node(ctx, &pid);

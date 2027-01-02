@@ -11,7 +11,7 @@ use ott_core::{
 
 use super::ports::{
     bind_ink, bind_token, caret_points, filter_box_rect, group_matches, pid_cell,
-    port_sort_hit_rect, process_cell, proto_label, sorted_groups,
+    port_sort_hit_rect, process_cell, process_ink, proto_label, sorted_groups, TOOLBAR_H,
 };
 use crate::theme;
 use eframe::egui::{self, Rect};
@@ -101,9 +101,10 @@ fn bind_ink_bright_for_exposed_dim_for_loopback() {
     assert_eq!(bind_ink(&Exposure::Other), theme::INK_SUB);
 }
 
-/// The PROCESS / PID cells: the name (or the honest `— (uid …)` / `—`
-/// degrade) + the `+N` multiplicity suffix; the pid rides its own
-/// right-aligned cell, `—` when the platform gave none.
+/// The PROCESS / PID cells: the name (or the honest N2 degrade —
+/// `root (uid 0)` / `uid <n>` / `—`, dim ink) + the `+N` multiplicity
+/// suffix; the pid rides its own right-aligned cell, `—` when the
+/// platform gave none.
 #[test]
 fn process_and_pid_cells_carry_multiplicity_and_honest_degrade() {
     let rows = vec![
@@ -114,17 +115,42 @@ fn process_and_pid_cells_carry_multiplicity_and_honest_degrade() {
     let group = view.groups.iter().find(|g| g.lport == 22).expect("22");
     assert_eq!(process_cell(group), "sshd +1");
     assert_eq!(pid_cell(group), "42");
+    assert_eq!(
+        process_ink(group),
+        theme::INK_PRIMARY,
+        "a resolved process rides primary white"
+    );
     let single = build_ports_view(
         &[listen("127.0.0.1".parse().unwrap(), 8080, Some("python"))],
         &[],
     );
     assert_eq!(process_cell(&single.groups[0]), "python");
-    // Unresolved: uid known → `— (uid …)`; nothing at all → bare `—`.
+    // Unresolved: uid 0 → `root (uid 0)` (the root-owned daemon whose pid
+    // the unprivileged walk hides); any other uid → `uid <n>`; nothing at
+    // all → bare `—`. Every degrade rides dim ink.
     let unowned = build_ports_view(&[udp("0.0.0.0".parse().unwrap(), 5353)], &[]);
-    assert_eq!(process_cell(&unowned.groups[0]), "— (uid 0)");
+    assert_eq!(process_cell(&unowned.groups[0]), "root (uid 0)");
+    assert_eq!(process_ink(&unowned.groups[0]), theme::INK_DIM);
     assert_eq!(pid_cell(&unowned.groups[0]), "—");
+    let user_owned = build_ports_view(
+        &[SocketRow {
+            proto: Proto::Tcp,
+            laddr: "0.0.0.0".parse().unwrap(),
+            lport: 8081,
+            raddr: None,
+            rport: None,
+            state: SocketState::Listen,
+            uid: Some(1001),
+            pid: None,
+            proc_name: None,
+        }],
+        &[],
+    );
+    assert_eq!(process_cell(&user_owned.groups[0]), "uid 1001");
+    assert_eq!(process_ink(&user_owned.groups[0]), theme::INK_DIM);
     let nothing = build_ports_view(&[bare("0.0.0.0".parse().unwrap(), 9999)], &[]);
     assert_eq!(process_cell(&nothing.groups[0]), "—");
+    assert_eq!(process_ink(&nothing.groups[0]), theme::INK_DIM);
     assert_eq!(pid_cell(&nothing.groups[0]), "—");
 }
 
@@ -200,8 +226,9 @@ fn caret_points_flip_with_the_direction() {
 }
 
 /// The header-row geometry: the clickable PORT hit rect spans label +
-/// caret + quiet pad; the inline filter box reserves the PID zone on a
-/// wide row and degrades to nothing on a narrow one (never overlap).
+/// caret + quiet pad; the N2 toolbar filter box reserves the strip's right
+/// edge, vertically centred, and degrades to nothing on a body too narrow
+/// to host it (never overlap).
 #[test]
 fn header_hit_and_filter_box_grammar() {
     let header = Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(1160.0, 26.0));
@@ -209,12 +236,14 @@ fn header_hit_and_filter_box_grammar() {
     assert_eq!(hit.min, egui::pos2(8.0, 0.0));
     assert_eq!(hit.max.x, (12.0 - 4.0) + 30.0 + 6.0 + 6.0 + 8.0);
     assert_eq!(hit.height(), 26.0);
-    let box_rect = filter_box_rect(header, 20.0).expect("the wide row hosts the box");
+    let toolbar = Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(1160.0, TOOLBAR_H));
+    let box_rect = filter_box_rect(toolbar).expect("the wide strip hosts the box");
     assert_eq!(box_rect.width(), 200.0);
     assert_eq!(box_rect.height(), 22.0);
-    assert!(box_rect.max.x <= header.max.x - 12.0 - 20.0 - 16.0);
-    let narrow = Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(500.0, 26.0));
-    assert!(filter_box_rect(narrow, 20.0).is_none());
+    assert!(box_rect.max.x <= toolbar.max.x - 12.0);
+    assert_eq!(box_rect.center().y, TOOLBAR_H / 2.0, "vertically centred");
+    let narrow = Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(120.0, TOOLBAR_H));
+    assert!(filter_box_rect(narrow).is_none());
 }
 
 /// The census counts the lens rows (sockets, not groups) and carries the

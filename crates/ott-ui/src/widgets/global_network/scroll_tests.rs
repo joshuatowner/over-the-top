@@ -252,8 +252,9 @@ fn ports_paints_every_group_inside_the_scroll_viewport() {
             "the {head:?} header must paint: {all:?}"
         );
     }
-    // Every group's cells paint inside the body band (below the header).
-    let body_top = ports::COLS_H;
+    // Every group's cells paint inside the body band (below the N2
+    // toolbar strip + the pinned header).
+    let body_top = ports::TOOLBAR_H + ports::COLS_H;
     for group in &view.groups {
         let port = group.lport.to_string();
         let proto = ports::proto_label(group.proto).to_owned();

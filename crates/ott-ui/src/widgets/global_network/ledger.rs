@@ -14,7 +14,7 @@ use ott_core::SocketRow;
 
 use crate::{theme, widgets::processes};
 
-use super::{label_node, GlobalNetworkState, UNRESOLVED};
+use super::{label_node, GlobalNetworkState, LOCAL, UNRESOLVED};
 
 // UN5 line-budget split (the `tokens.rs` precedent): the ledger vocabulary
 // moved here out of `mod.rs` verbatim — re-exported from there so every
@@ -46,6 +46,14 @@ impl LedgerRow {
     /// The process-group name (the r2 PROC column / pill vocabulary).
     pub fn proc_group(&self) -> &str {
         self.row.proc_name.as_deref().unwrap_or(UNRESOLVED)
+    }
+
+    /// N3: true when the row's endpoint is LOCAL — the geo LOCAL
+    /// short-circuit (RFC1918/broadcast) or no remote endpoint at all (the
+    /// listener / unconnected-UDP rows). LOCAL rows and LOCAL-only groups
+    /// sort to the bottom of the ledger.
+    pub fn is_local(&self) -> bool {
+        self.cc == LOCAL || self.row.raddr.is_none()
     }
 
     /// The city-qualified place label (`Mountain View, US`) when the City
@@ -285,20 +293,24 @@ pub fn ledger_viewport(rect: Rect, row_count: usize) -> LedgerViewport {
 }
 
 /// Caption strip: `ENDPOINT LEDGER · process-grouped [· filter: …]` left,
-/// the `N of M rows` / `M rows · 1 Hz` meta right, over a hairline.
+/// the `N of M rows` / `M rows · 1 Hz` meta right, over a hairline. N3:
+/// the caption rides the crisp 11px-medium quiet scale (matching the
+/// `LENS · 2D EQUIRECTANGULAR` grammar) instead of the oversized 14px
+/// bold title.
 fn paint_caption(ui: &egui::Ui, rect: Rect, state: &GlobalNetworkState) {
     let ctx = ui.ctx();
     let painter = ui.painter();
     let cy = rect.min.y + CAP_H / 2.0;
+    let cap_font = theme::exo_medium(theme::TAG_SIZE);
     label_node(ctx, LEDGER_CAP);
     painter.text(
         Pos2::new(rect.min.x + ROW_PAD_X, cy),
         Align2::LEFT_CENTER,
         LEDGER_CAP,
-        theme::exo_bold(theme::TITLE_SIZE),
-        theme::PRIMARY,
+        cap_font.clone(),
+        theme::INK_PRIMARY,
     );
-    let cap_w = processes::measure(ctx, theme::exo_bold(theme::TITLE_SIZE), LEDGER_CAP);
+    let cap_w = processes::measure(ctx, cap_font, LEDGER_CAP);
     let mut x = rect.min.x + ROW_PAD_X + cap_w + 8.0;
     for tail in [Some(PROCESS_GROUPED.to_owned()), state.filters().describe()]
         .into_iter()

@@ -21,11 +21,14 @@
 //!   (no critical net state in this feature).
 //!
 //! Grouping rule (documented, deterministic): rows gather into per-process
-//! groups; groups order by row-count descending with first-appearance
-//! tiebreak, and the unresolved `—` group always sorts last; within a group
-//! rows order by state rank (EST first, TIME_WAIT churn and LISTEN/UDP
-//! tails after — the r2 ledger grammar), stable within a rank. Red never
-//! fires; dim tones carry the caveat states (TIME_WAIT / unresolved pid).
+//! groups; groups carrying at least one remote endpoint ride ahead of the
+//! local-only groups (N3), count-desc with first-appearance tiebreak within
+//! each tier, and the unresolved `—` group always sorts last; within a
+//! group remote rows ride ahead of the LOCAL tail (`cc == LOCAL` or no
+//! remote endpoint — N3), state rank (EST first, TIME_WAIT churn and
+//! LISTEN/UDP tails after — the r2 ledger grammar) inside each partition,
+//! stable within a rank. Red never fires; dim tones carry the caveat
+//! states (TIME_WAIT / unresolved pid).
 
 pub mod chrome;
 /// W2: the dense nearby-city Option 4 grouping — the screen-space proximity
@@ -71,6 +74,9 @@ mod clusters_tests;
 mod diag_tests;
 #[cfg(test)]
 mod embedded_tests;
+/// N3: the ledger grouping's LOCAL-sinks-to-bottom sort pins.
+#[cfg(test)]
+mod group_sort_tests;
 #[cfg(test)]
 mod hub_tests;
 #[cfg(test)]
@@ -350,8 +356,11 @@ impl GlobalNetworkState {
         self.geo = geo;
     }
 
-    /// The process groups in ledger order (count-desc, first-appearance
-    /// tiebreak, unresolved last; sample order within each group).
+    /// The process groups in ledger order: groups with at least one
+    /// remote endpoint ride ahead of local-only groups, count-desc with
+    /// first-appearance tiebreak within each tier, the unresolved `—`
+    /// group always last; within each group remote rows ride ahead of the
+    /// LOCAL tail (N3), state-rank sorted inside each partition.
     pub fn groups(&self) -> Vec<ProcessGroup> {
         let mut groups: Vec<ProcessGroup> = Vec::new();
         for (idx, row) in self.rows.iter().enumerate() {
@@ -364,20 +373,29 @@ impl GlobalNetworkState {
                 }),
             }
         }
-        // Within-group order: a group's EST rows sit above its LISTEN /
-        // T-WAIT / UDP tail (the r2 ledger grammar); stable = sample order
-        // inside a rank.
+        // Within-group order (N3): the remote rows ride above the LOCAL
+        // tail (`cc == LOCAL` or no remote endpoint); inside each
+        // partition the r2 state rank holds (EST first, T-WAIT churn and
+        // LISTEN/UDP tails after) — stable = sample order inside a rank.
         for group in &mut groups {
-            group
-                .rows
-                .sort_by_key(|&idx| state_rank(self.rows[idx].row.state));
+            group.rows.sort_by_key(|&idx| {
+                (
+                    self.rows[idx].is_local(),
+                    state_rank(self.rows[idx].row.state),
+                )
+            });
         }
-        // Count-desc (stable sort → first-appearance breaks ties); `—` last.
+        // Count-desc (stable sort → first-appearance breaks ties); groups
+        // carrying at least one remote endpoint ride ahead of the
+        // local-only groups (N3); `—` last.
+        groups.sort_by_key(|g| {
+            let has_remote = g.rows.iter().any(|&idx| !self.rows[idx].is_local());
+            (!has_remote, std::cmp::Reverse(g.rows.len()))
+        });
         let unresolved = groups
             .iter()
             .position(|g| g.name == UNRESOLVED)
             .map(|p| groups.remove(p));
-        groups.sort_by_key(|g| std::cmp::Reverse(g.rows.len()));
         groups.extend(unresolved);
         groups
     }

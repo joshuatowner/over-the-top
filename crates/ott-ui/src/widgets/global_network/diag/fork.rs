@@ -1,18 +1,19 @@
-//! UN5 / v01310 DF2: the first-party DNS node on the Opt 3 symmetric
-//! split fork. DNS gets the exact chrome of the chain's framed glyph
-//! nodes — a 24x24px sharp-bordered box, the Circle-in-Circle beacon
-//! glyph (outer ring `r=6.2` + inner hollow ring `r=2.6`, one 1.4px pen,
-//! mathematically centered) — with a bold `DNS` title and the dim
-//! resolver IP beneath (the quiet `STUB` cue on a loopback resolver).
+//! UN5 / v01310 DF2 → v01311 N1 (Diag Option C): the first-party DNS node
+//! on the symmetric Opt 3 split fork. DNS gets the exact chrome of the
+//! chain's framed glyph nodes — a 28x28px sharp-bordered box, the
+//! Circle-in-Circle beacon glyph (outer ring `r=6.2` + inner hollow ring
+//! `r=2.6`, one 1.4px pen, mathematically centered) — with a bold 11px
+//! `DNS` title and the 10px resolver IP sub-line beneath (the quiet
+//! `STUB` cue on a loopback resolver).
 //!
-//! Fork grammar (approved Opt 3 mock): the owning node splits into the
-//! upper branch (the physical chain, SOLID WHITE in every state) and a
-//! mirrored lower orthogonal bus into the DNS node — the drop starts
-//! below the owner's sub-line (never piercing text), and the DNS latency
-//! seats on the exact same horizontal inline-bridge grammar as the chain
-//! (`── 11.2 MS ──`). The fork owner is honest: a stub resolver forks
-//! from LOCAL, a router-hosted or public resolver from ROUTER (so public
-//! DNS runs parallel to INTERNET with zero additive-RTT confusion).
+//! Option C fork grammar: the DNS node seats DIRECTLY under the next
+//! chain node (under INTERNET when forked from ROUTER, under ROUTER when
+//! forked from the LOCAL stub) so the fork bridge mirrors the chain
+//! bridge's length; the orthogonal drop starts cleanly below the owner's
+//! IP sub-line (~50px under the bus) down to the DNS row (~118px under
+//! the bus), and [`BRIDGE_GAP`] keeps the line off the DNS box border.
+//! DNS keeps a single honest RTT (no jitter) on the exact inline-bridge
+//! grammar (`── 11.2 MS ──`).
 //!
 //! Monochrome discipline: `#c40606` fires ONLY on the failed DNS
 //! (`TIMEOUT` / `SERVFAIL` / `REFUSED` / `NO RESOLVER`) — the fork line,
@@ -27,17 +28,15 @@ use crate::{
 };
 
 use super::chain::{
-    chain_xs, tone_color, BRIDGE_W, BUS_DY, GLYPH_W, NODE, NODE_HALF, SUB_DY, TITLE_DY,
+    chain_xs, tone_color, BRIDGE_GAP, BRIDGE_W, BUS_DY, GLYPH_W, NODE, NODE_HALF, SUB_DY, TITLE_DY,
 };
 use super::diag_data::{dns_bridge_token, dns_fork_owner, dns_node_addr, DiagData, Tone};
 
-/// The orthogonal drop's start below the bus line (clears the owner's
-/// sub-line — the bridge never pierces text).
-pub const FORK_DROP_DY: f32 = 44.0;
-/// The fork bus line (the DNS node's row) below the bus line.
-pub const FORK_DY: f32 = 76.0;
-/// The lower fork's horizontal step into the next span.
-pub const FORK_DX: f32 = 120.0;
+/// The orthogonal drop's start below the bus line — cleanly below the
+/// owner's IP sub-line (the bridge never pierces text).
+pub const FORK_DROP_DY: f32 = 50.0;
+/// The fork bus line (the DNS node's row) below the bus line (~115-125px).
+pub const FORK_DY: f32 = 118.0;
 /// Circle-in-Circle glyph: the outer ring radius.
 pub const DNS_RING_R: f32 = 6.2;
 /// Circle-in-Circle glyph: the inner hollow ring radius.
@@ -47,21 +46,22 @@ const VALUE_CLEAR: f32 = 8.0;
 /// Gap between the resolver IP and the quiet `STUB` cue.
 const STUB_GAP: f32 = 4.0;
 
-/// Renders the DNS fork + first-party node into the tab body `rect`
-/// (the chain geometry is shared: the bus line sits [`BUS_DY`] below the
-/// body top, the node centres ride [`chain_xs`]).
+/// Renders the symmetric DNS fork + first-party node into the tab body
+/// `rect` (the chain geometry is shared: the bus line sits [`BUS_DY`]
+/// below the body top, the node centres ride [`chain_xs`], and the DNS
+/// node seats under the owner's NEXT chain node).
 pub fn paint_fork(ui: &mut egui::Ui, rect: Rect, data: &DiagData) {
     let ctx = ui.ctx();
     let painter = ui.painter();
     let cy = rect.min.y + BUS_DY;
-    let xs = chain_xs(rect.min.x, rect.max.x);
+    let xs = chain_xs(rect);
     // The fork owner: stub → LOCAL, router/public → ROUTER (the default).
-    let ox = xs[dns_fork_owner(&data.dns)];
+    let owner = dns_fork_owner(&data.dns);
+    let ox = xs[owner];
+    // Symmetric Opt 3: DNS seats directly under the NEXT chain node, so
+    // the fork bridge mirrors the chain bridge's length.
+    let dx = xs[owner + 1];
     let by = cy + FORK_DY;
-    // The node steps into the next span, clamped inside the body.
-    let dx = (ox + FORK_DX)
-        .clamp(rect.min.x + NODE_HALF, rect.max.x - NODE_HALF)
-        .max(ox + NODE_HALF);
 
     // The value + tone: the chain bridge's exact inline grammar.
     let (value, tone) = dns_bridge_token(&data.dns);
@@ -75,8 +75,9 @@ pub fn paint_fork(ui: &mut egui::Ui, rect: Rect, data: &DiagData) {
     let stroke = Stroke::new(BRIDGE_W, fork_col);
     // The orthogonal drop: below the owner's sub-line, never piercing it.
     painter.vline(ox, (cy + FORK_DROP_DY)..=by, stroke);
-    // The horizontal run with the value seated in a clean gap ON the line.
-    let b = dx - NODE_HALF;
+    // The horizontal run with the value seated in a clean gap ON the
+    // line — `BRIDGE_GAP` keeps the line off the DNS box border.
+    let b = dx - NODE_HALF - BRIDGE_GAP;
     if b > ox {
         let mid = (ox + b) / 2.0;
         let font = theme::exo_medium(11.0);
@@ -94,7 +95,7 @@ pub fn paint_fork(ui: &mut egui::Ui, rect: Rect, data: &DiagData) {
         );
     }
 
-    // The 24px framed Circle-in-Circle DNS node — the chain's chrome.
+    // The 28px framed Circle-in-Circle DNS node — the chain's chrome.
     let box_rect =
         Rect::from_min_size(Pos2::new(dx - NODE_HALF, by - NODE_HALF), Vec2::splat(NODE));
     painter.rect_stroke(
@@ -107,13 +108,13 @@ pub fn paint_fork(ui: &mut egui::Ui, rect: Rect, data: &DiagData) {
     painter.circle(Pos2::new(dx, by), DNS_RING_R, Color32::TRANSPARENT, glyph);
     painter.circle(Pos2::new(dx, by), DNS_CORE_R, Color32::TRANSPARENT, glyph);
 
-    // Bold `DNS` title + the dim resolver sub-line beneath the node.
+    // Bold `DNS` title + the resolver sub-line beneath the node.
     label_node(ctx, "DNS");
     painter.text(
         Pos2::new(dx, by + TITLE_DY),
         Align2::CENTER_CENTER,
         "DNS",
-        theme::exo_bold(10.0),
+        theme::exo_bold(theme::TAG_SIZE),
         theme::INK_PRIMARY,
     );
     paint_sub(ctx, painter, dx, by + SUB_DY, data);
@@ -123,7 +124,7 @@ pub fn paint_fork(ui: &mut egui::Ui, rect: Rect, data: &DiagData) {
 /// `STUB` cue on a loopback resolver, or the honest dim diagnosis state.
 fn paint_sub(ctx: &egui::Context, painter: &egui::Painter, cx: f32, cy: f32, data: &DiagData) {
     let (addr, addr_tone, stub) = dns_node_addr(&data.dns);
-    let font = theme::exo(9.0);
+    let font = theme::exo(theme::MICRO_SIZE);
     if !stub {
         label_node(ctx, &addr);
         painter.text(

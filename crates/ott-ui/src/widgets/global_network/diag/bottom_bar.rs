@@ -1,11 +1,13 @@
-//! UN5 / v01310 DF2: the DIAG bottom bar — quiet `IPv6 <addr or NONE>`
-//! left and a crisp `RE-TEST` right (`RUNNING...` while a sweep is in
-//! flight). DF2 promoted the DNS lane out of this bar into the first-party
-//! Circle-in-Circle fork node ([`fork`](super::fork)); the bar keeps only
-//! the quiet IPv6 state + the prominent re-test control. Zero slop: no
-//! cards, no disclaimers.
+//! UN5 / v01310 DF2 → v01311 N1 (Diag Option C): the DIAG bottom bar —
+//! a crisp `RE-TEST` right (`RUNNING...` while a sweep is in flight) and
+//! the quiet `LAST RUN <age> AGO` left when a trace has landed. N1 moved
+//! the IPv6 state up into the LINK & ROUTE column ([`lower`](super::lower))
+//! — the bar keeps the re-test control + the run age only. DF2 had already
+//! promoted the DNS lane out of this bar into the first-party Circle-in-
+//! Circle fork node ([`fork`](super::fork)). Zero slop: no cards, no
+//! disclaimers.
 
-use eframe::egui::{self, Align2, Color32, Pos2, Rect, Stroke, Vec2};
+use eframe::egui::{self, Align2, Pos2, Rect, Stroke, Vec2};
 
 use crate::{
     theme,
@@ -18,33 +20,6 @@ use super::diag_data::DiagData;
 pub const BAR_H: f32 = 22.0;
 /// RE-TEST button side padding.
 const BTN_PAD_X: f32 = 14.0;
-/// Gap between the IPv6 caption and its value.
-const VALUE_GAP: f32 = 8.0;
-
-/// A left-to-right text pen for the bottom bar (measure-then-place).
-struct Pen<'a> {
-    ctx: &'a egui::Context,
-    painter: &'a egui::Painter,
-    x: f32,
-    cy: f32,
-}
-
-impl<'a> Pen<'a> {
-    fn text(&mut self, s: &str, font: egui::FontId, col: Color32) {
-        label_node(self.ctx, s);
-        self.painter.text(
-            Pos2::new(self.x, self.cy),
-            Align2::LEFT_CENTER,
-            s,
-            font.clone(),
-            col,
-        );
-        self.x += processes::measure(self.ctx, font, s);
-    }
-    fn gap(&mut self, w: f32) {
-        self.x += w;
-    }
-}
 
 /// Renders the bottom bar into `rect` (vertically centred). Returns
 /// nothing; the `RE-TEST` click sets [`DiagData::run_requested`].
@@ -83,27 +58,17 @@ pub fn paint_bottom_bar(ui: &mut egui::Ui, rect: Rect, data: &mut DiagData) {
         data.run_requested = true;
     }
 
-    // Left IPv6 block, measured left-to-right, clamped before the button.
-    let v6 = data
-        .route_v6
-        .as_ref()
-        .map(|r| r.next_hop.to_string())
-        .unwrap_or_else(|| "NONE".to_owned());
-    let mut pen = Pen {
-        ctx: &ctx,
-        painter: ui.painter(),
-        x: rect.min.x,
-        cy,
-    };
-    pen.text("IPv6", theme::exo(9.0), theme::INK_SUB);
-    pen.gap(VALUE_GAP);
-    pen.text(
-        &v6,
-        theme::exo_medium(10.0),
-        if data.route_v6.is_some() {
-            theme::INK_SUB
-        } else {
-            theme::INK_DIM
-        },
-    );
+    // Left quiet run age — `LAST RUN 4 MIN AGO` once a trace has landed
+    // (N1: the IPv6 state lives in LINK & ROUTE now; never a fake zero).
+    if let Some(age) = &data.trace_age {
+        let token = format!("LAST RUN {age} AGO");
+        label_node(&ctx, &token);
+        ui.painter().text(
+            Pos2::new(rect.min.x, cy),
+            Align2::LEFT_CENTER,
+            &token,
+            theme::exo(theme::MICRO_SIZE),
+            theme::INK_DIM,
+        );
+    }
 }

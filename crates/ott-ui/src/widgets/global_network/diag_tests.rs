@@ -1,16 +1,24 @@
-//! UN5 / v01310 DF2 DIAG-tab honesty tests: the 5-ping burst bridge chain
-//! (a fully silent hop is never `0 ms`, an unavailable probe is never a
-//! latency, the ± jitter run is a sample detail and the `<n>% LOSS` tag
-//! fires ONLY above 0%), the Opt 3 fork-owner rule, the DNS node resolver
-//! sub-line, and the DNS fork value token+tone (the only `#c40606`
-//! triggers). Pure data — no probes, no host.
+//! UN5 / v01310 DF2 → v01311 N1 DIAG-tab honesty tests: the 5-ping burst
+//! bridge chain (a fully silent hop is never `0 ms`, an unavailable probe
+//! is never a latency, the ± jitter run is a sample detail and the
+//! `<n>% LOSS` tag fires ONLY above 0%), the Opt 3 fork-owner rule, the
+//! DNS node resolver sub-line, the DNS fork value token+tone (the only
+//! `#c40606` triggers), the N1 Option C geometry (the centered clamped
+//! topology + the 42/58 lower split) and the N1 row tokens (RESOLVERS /
+//! PATH HOPS header + honest degrade states). Pure data — no probes, no
+//! host.
 
+use std::net::Ipv4Addr;
 use std::time::Duration;
 
-use ott_core::net_diag::{BurstReading, DnsKind, DnsOutcome, DnsTiming};
+use eframe::egui::{self, Rect};
+use ott_core::net_diag::{
+    BurstReading, DnsKind, DnsOutcome, DnsTiming, HopOutcome, TraceHop, TraceReport,
+};
 
 use super::diag::{
-    bridge_token, dns_bridge_token, dns_fork_owner, dns_node_addr, is_broken, DiagData, Tone,
+    bridge_token, chain_xs, column_rects, dns_bridge_token, dns_fork_owner, dns_node_addr,
+    is_broken, path_header, path_state_token, resolvers_token, DiagData, Tone,
 };
 
 /// A one-query fixture: the given resolver + outcome.
@@ -210,4 +218,127 @@ fn default_data_is_the_honest_empty_state() {
     assert!(data.trace.is_none());
     assert!(!data.probing);
     assert!(!data.run_requested);
+}
+
+/// N1: the RESOLVERS row token — the deduped resolver IPs (order
+/// preserved) with the quiet ` (STUB)` cue on loopback servers; the
+/// honest dim diagnosis before the first probe / without a resolver.
+#[test]
+fn resolvers_token_dedupes_and_marks_stub() {
+    let stub = timing(Some("127.0.0.53"), DnsOutcome::Timeout);
+    assert_eq!(
+        resolvers_token(&[stub.clone(), stub.clone()]),
+        ("127.0.0.53 (STUB)".to_owned(), Tone::Sub),
+        "the deduped loopback resolver carries the STUB cue"
+    );
+    let a = timing(Some("8.8.8.8"), answered(0, 5));
+    let c = timing(Some("1.1.1.1"), answered(0, 5));
+    assert_eq!(
+        resolvers_token(&[a.clone(), a, c]),
+        ("8.8.8.8 · 1.1.1.1".to_owned(), Tone::Sub)
+    );
+    assert_eq!(resolvers_token(&[]), ("NOT RUN".to_owned(), Tone::Dim));
+    let none = timing(None, DnsOutcome::NoResolver);
+    assert_eq!(
+        resolvers_token(&[none]),
+        ("NO RESOLVER".to_owned(), Tone::Dim)
+    );
+}
+
+/// N1: the PATH HOPS micro header — `PATH TO <target> · <N> HOPS` over a
+/// ran trace (the trace's own destination + honest hop count); the lane's
+/// target alone before the first run / on the unsupported degrade.
+#[test]
+fn path_header_counts_only_a_ran_trace() {
+    let trace = TraceReport::Ran {
+        target: Ipv4Addr::new(8, 8, 8, 8),
+        hops: vec![
+            TraceHop {
+                ttl: 1,
+                outcome: HopOutcome::Silent,
+            },
+            TraceHop {
+                ttl: 2,
+                outcome: HopOutcome::Silent,
+            },
+        ],
+        reached: false,
+    };
+    assert_eq!(
+        path_header(Some(&trace), "fallback"),
+        "PATH TO 8.8.8.8 · 2 HOPS"
+    );
+    let unsupported = TraceReport::Unsupported {
+        reason: "off-platform",
+    };
+    assert_eq!(
+        path_header(Some(&unsupported), "8.8.8.8"),
+        "PATH TO 8.8.8.8"
+    );
+    assert_eq!(path_header(None, "8.8.8.8"), "PATH TO 8.8.8.8");
+    assert_eq!(path_header(None, ""), "PATH TO —");
+    let empty = TraceReport::Ran {
+        target: Ipv4Addr::new(1, 1, 1, 1),
+        hops: vec![],
+        reached: false,
+    };
+    assert_eq!(path_header(Some(&empty), ""), "PATH TO 1.1.1.1");
+}
+
+/// N1: the PATH HOPS body's honest degrade — `NOT RUN` before the first
+/// probe (and an empty ladder), `UNAVAILABLE` on the off-platform
+/// degrade; a ran trace with hops gives the ladder its rows (`None`).
+#[test]
+fn path_state_degrades_honestly() {
+    assert_eq!(path_state_token(None), Some("NOT RUN"));
+    let unsupported = TraceReport::Unsupported {
+        reason: "off-platform",
+    };
+    assert_eq!(path_state_token(Some(&unsupported)), Some("UNAVAILABLE"));
+    let empty = TraceReport::Ran {
+        target: Ipv4Addr::LOCALHOST,
+        hops: vec![],
+        reached: false,
+    };
+    assert_eq!(path_state_token(Some(&empty)), Some("NOT RUN"));
+    let ran = TraceReport::Ran {
+        target: Ipv4Addr::LOCALHOST,
+        hops: vec![TraceHop {
+            ttl: 1,
+            outcome: HopOutcome::Silent,
+        }],
+        reached: false,
+    };
+    assert_eq!(
+        path_state_token(Some(&ran)),
+        None,
+        "a ran ladder gives rows"
+    );
+}
+
+/// N1 Option C: the hero topology seats horizontally centred with the
+/// outer-node span clamped to 920px — ultrawide bodies never stretch the
+/// wires, narrow bodies keep the edge padding.
+#[test]
+fn chain_xs_centers_and_clamps_the_span() {
+    let wide = Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(2000.0, 600.0));
+    let xs = chain_xs(wide);
+    assert_eq!(xs, [540.0, 1000.0, 1460.0], "span clamped to 920px");
+    let narrow = Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(400.0, 600.0));
+    let xs = chain_xs(narrow);
+    assert_eq!(xs[1], 200.0, "the middle node stays centred");
+    assert_eq!(xs[0], 24.0, "span = width - 2 * EDGE_PAD");
+    assert_eq!(xs[2], 376.0);
+}
+
+/// N1: the compact lower split — 42% LINK & ROUTE / 58% PATH HOPS around
+/// the vertical hairline (the 16px column gap straddles the split).
+#[test]
+fn lower_columns_split_42_58() {
+    let body = Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(1000.0, 200.0));
+    let (left, right) = column_rects(body);
+    assert_eq!(left.min.x, 0.0);
+    assert_eq!(left.max.x, 412.0, "42% of the body minus the half gap");
+    assert_eq!(right.min.x, 428.0);
+    assert_eq!(right.max.x, 1000.0);
 }

@@ -1,8 +1,9 @@
-//! W1b widget tests: the Round 4 Option C grammar pinning — the quiet/firing
-//! alert ladder, the right-anchored rail flow (clock → alerts → gear → tuck
-//! at the uniform rhythm, zero overlap), the `user@hostname` title
-//! resolution, the hit dispatch + pointing-hand cursor and the harmonized
-//! one-pen icon geometry. The headless two-pass helpers from
+//! W1b → v01311 R6 widget tests: the Round 4 Option C grammar pinning — the
+//! quiet/firing alert ladder, the right-anchored rail flow (clock → alerts
+//! → gear → tuck at the uniform rhythm, zero overlap), the `user@hostname`
+//! title resolution + the S4 info square right of it, the C1 corner un-tuck
+//! in the lattice margin, the hit dispatch + pointing-hand cursor and the
+//! harmonized one-pen icon geometry. The headless two-pass helpers from
 //! [`crate::widgets::testutil`] stand in for the wgpu snapshot suite.
 
 use eframe::egui::{self, Pos2, Rect, Vec2};
@@ -72,15 +73,18 @@ fn rail_icons_are_right_anchored() {
 
 /// The full right-rail flow at the 1440×900 anchor (firing state): the
 /// elements read left → right in strict order with positive gaps — title
-/// clears the clock, the clock the alert group, the group the gear and the
-/// tuck, everything in-bounds (zero-overlap contract).
+/// clears the S4 square, the square the clock, the clock the alert group,
+/// the group the gear and the tuck, everything in-bounds (zero-overlap
+/// contract).
 #[test]
 fn rail_flow_is_ordered_and_overlap_free_at_1440() {
     let ctx = ctx();
     let frame = frame(1, "5:15 PM");
     let layout = title_bar_layout(&ctx, screen(1440.0), &frame);
     // Left → right ordering with a positive gap between neighbours.
-    assert!(layout.title.max.x < layout.clock.min.x);
+    assert!(layout.title.max.x < layout.info.min.x);
+    assert!((layout.info.min.x - layout.title.max.x - INFO_GAP).abs() < 0.01);
+    assert!(layout.info.max.x < layout.clock.min.x);
     assert!(layout.clock.max.x + RAIL_GAP <= layout.alerts.min.x + 0.01);
     assert!(layout.alerts.max.x + RAIL_GAP <= layout.gear.min.x + 0.01);
     assert!(layout.gear.max.x + RAIL_GAP <= layout.tuck.min.x + 0.01);
@@ -89,6 +93,7 @@ fn rail_flow_is_ordered_and_overlap_free_at_1440() {
     assert!(layout.tuck.max.x <= 1440.0);
     for rect in [
         layout.title,
+        layout.info,
         layout.clock,
         layout.alerts,
         layout.gear,
@@ -98,6 +103,21 @@ fn rail_flow_is_ordered_and_overlap_free_at_1440() {
     }
     // The alert group carries the glyph column + the count gap + digits.
     assert!(layout.alerts.width() > ICON_W + COUNT_GAP);
+}
+
+/// R6/S4: the info square seats 8px right of the resolved title box — a
+/// 12px sharp frame vertically centred on the band, clear of the clock rail
+/// (the shared SysInfo trigger's anchor).
+#[test]
+fn info_square_sits_right_of_the_title() {
+    let ctx = ctx();
+    let scr = screen(1440.0);
+    let layout = title_bar_layout(&ctx, scr, &frame(0, "5:15 PM"));
+    assert_eq!(layout.info.width(), INFO_BOX);
+    assert_eq!(layout.info.height(), INFO_BOX);
+    assert!((layout.info.min.x - layout.title.max.x - INFO_GAP).abs() < 0.01);
+    assert!((layout.info.center().y - BAR_HEIGHT / 2.0).abs() < 0.01);
+    assert!(layout.info.max.x < layout.clock.min.x);
 }
 
 /// The alignment contract: the bar's left title and right rail sit exactly
@@ -188,8 +208,9 @@ fn clock_and_alert_group_share_the_rail_rhythm() {
     assert!(one.clock.min.y >= 0.0 && one.clock.max.y <= BAR_HEIGHT);
 }
 
-/// The title bar's click contract: the title, the alert group, the gear and
-/// the tuck dispatch their hits; an off-rail click dispatches nothing.
+/// The title bar's click contract: the title, the S4 square (the shared
+/// SysInfo trigger), the alert group, the gear and the tuck dispatch their
+/// hits; an off-rail click dispatches nothing.
 #[test]
 fn title_bar_hits_dispatch_their_kinds() {
     let screen_band = Rect::from_min_size(Pos2::ZERO, Vec2::new(1440.0, BAR_HEIGHT));
@@ -197,6 +218,7 @@ fn title_bar_hits_dispatch_their_kinds() {
     let layout = title_bar_layout(&ctx(), screen_band, &frame);
     for (rect, want) in [
         (layout.title, HeaderHit::Hostname),
+        (layout.info, HeaderHit::Hostname),
         (layout.alerts, HeaderHit::Drawer),
         (layout.gear, HeaderHit::Gear),
         (layout.tuck, HeaderHit::Tuck),
@@ -242,7 +264,7 @@ fn hostname_title_click_emits_the_sysinfo_hit() {
     assert_eq!(hit, Some(HeaderHit::Hostname));
 }
 
-/// The OFF-state chip dispatches [`HeaderHit::Reopen`] on click.
+/// The OFF-state corner dispatches [`HeaderHit::Reopen`] on click.
 #[test]
 fn reopen_chip_dispatches_reopen() {
     let screen_band = Rect::from_min_size(Pos2::ZERO, Vec2::new(1440.0, 60.0));
@@ -255,14 +277,43 @@ fn reopen_chip_dispatches_reopen() {
     assert_eq!(hit, Some(HeaderHit::Reopen));
 }
 
-/// Every clickable rail element — the title included — asks for the
-/// pointing-hand cursor on hover.
+/// R6/C1: the corner un-tuck tucks into the top-right lattice margin —
+/// right-aligned at `screen.max.x - LATTICE_PADDING` (zero reserved strip,
+/// the old edge-hugging chip is retired), vertically centred inside the
+/// 25px top margin, and the width tracks the count's digits.
+#[test]
+fn reopen_corner_tucks_into_the_lattice_margin() {
+    let ctx = ctx();
+    let scr = screen(1440.0);
+    let quiet = reopen_chip_rect(&ctx, scr, 0);
+    let many = reopen_chip_rect(&ctx, scr, 123);
+    assert!((quiet.max.x - (1440.0 - layout::LATTICE_PADDING)).abs() < 0.01);
+    assert_eq!(quiet.height(), ICON_HIT);
+    assert!((quiet.center().y - CORNER_CY).abs() < 0.01);
+    assert!(quiet.min.y >= 0.0 && quiet.max.y <= layout::LATTICE_PADDING);
+    assert!(
+        many.width() > quiet.width(),
+        "the digits widen the corner group"
+    );
+    // The quiet corner carries the glyph column + the count gap + the C1
+    // gap + the inverted Tuck column.
+    assert!(quiet.width() > ICON_W + COUNT_GAP + CORNER_GAP + ICON_W);
+}
+
+/// Every clickable rail element — the title, the S4 square included — asks
+/// for the pointing-hand cursor on hover.
 #[test]
 fn rail_hits_show_the_pointing_hand() {
     let screen_band = Rect::from_min_size(Pos2::ZERO, Vec2::new(1440.0, BAR_HEIGHT));
     let frame = frame(0, "5:15 PM");
     let layout = title_bar_layout(&ctx(), screen_band, &frame);
-    for rect in [layout.title, layout.alerts, layout.gear, layout.tuck] {
+    for rect in [
+        layout.title,
+        layout.info,
+        layout.alerts,
+        layout.gear,
+        layout.tuck,
+    ] {
         let icon = cursor_icon_at(screen_band, rect.center(), |ui| {
             paint_title_bar(ui, &frame);
         });
@@ -284,6 +335,9 @@ struct PinnedGeometry {
     tuck_bar_span: f32,
     apex_clears_bar: bool,
     chevron_base_below_bar: bool,
+    info_box: f32,
+    info_gap: f32,
+    corner_gap: f32,
 }
 
 fn pinned_geometry() -> PinnedGeometry {
@@ -298,12 +352,17 @@ fn pinned_geometry() -> PinnedGeometry {
         tuck_bar_span: TUCK_SPAN * 2.0,
         apex_clears_bar: TUCK_APEX_DY > TUCK_BAR_DY,
         chevron_base_below_bar: TUCK_APEX_DY + TUCK_CH_H > TUCK_BAR_DY,
+        info_box: INFO_BOX,
+        info_gap: INFO_GAP,
+        corner_gap: CORNER_GAP,
     }
 }
 
 /// The harmonized one-pen geometry is pinned: the uniform stroke, the
-/// triangle/hex/tuck constants from the Round 4 mock, and the chevron's
-/// mitered apex sitting BELOW the top bar (the up-chevron reads up).
+/// triangle/hex/tuck constants from the Round 4 mock, the chevron's
+/// mitered apex sitting BELOW the top bar (the up-chevron reads up), and
+/// the R6 additions — the S4 12px square 8px right of the title, the C1
+/// 12px corner gap.
 #[test]
 fn icon_family_geometry_is_pinned() {
     let g = pinned_geometry();
@@ -320,4 +379,8 @@ fn icon_family_geometry_is_pinned() {
     assert_eq!(g.tuck_bar_span, 12.0, "the bar's span");
     assert!(g.apex_clears_bar);
     assert!(g.chevron_base_below_bar);
+    // R6: the S4 square + its title gap; the C1 corner gap.
+    assert_eq!(g.info_box, 12.0, "the S4 sharp frame");
+    assert_eq!(g.info_gap, 8.0, "the S4 title gap");
+    assert_eq!(g.corner_gap, 12.0, "the C1 corner gap");
 }

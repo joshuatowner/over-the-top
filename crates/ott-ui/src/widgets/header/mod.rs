@@ -11,8 +11,11 @@
 //! * **Right rail** (right → left, uniform 16px rhythm) — Tuck 4 (the
 //!   machined hide glyph replacing the old `×`), Gear 4 (hex-bolt settings),
 //!   the borderless alert group (triangle + count — the drawer trigger) and
-//!   the local 12/24-hour clock (the W1a formatter). Battery/wattage,
-//!   `LINK n%`, `SESSION h:mm` and the `i` chip are retired from the bar.
+//!   the local 12/24-hour clock (the W1a formatter). R6: the S4 sharp info
+//!   square seats 8px right of the `user@hostname` title (the shared
+//!   SysInfo trigger), every clickable icon flips crisp white on hover, and
+//!   Battery/wattage, `LINK n%` and `SESSION h:mm` stay retired from the
+//!   bar.
 //!
 //! The alert grammar is the harmonized Round 4 family — **one pen**: every
 //! stroked edge (triangle sides, hex outline, bore ring, chevron, tuck bar)
@@ -24,10 +27,14 @@
 //! active-firing indicator; zero outer box/border anywhere).
 //!
 //! The band fills with the exact [`theme::BG`] (merged into the canvas) and
-//! is delimited solely by a 1px [`theme::GUIDE_PRIMARY`] bottom hairline;
-//! the P0.2 [`layout::TOP_BAR_HEIGHT`] reservation keeps every panel below
-//! it (exactly 0px when the chrome gate is OFF — the OFF state leaves only
-//! the dim corner reopen chip, `ALERTS <n> · ALT+A`).
+//! is delimited solely by the D1 inset 1px [`theme::GUIDE_PRIMARY`] bottom
+//! hairline (inset by [`layout::LATTICE_PADDING`] on both edges — flush
+//! with the dashboard panel edges below); the P0.2
+//! [`layout::TOP_BAR_HEIGHT`] reservation keeps every panel below it
+//! (exactly 0px when the chrome gate is OFF — the OFF state leaves only
+//! the borderless C1 Minimal Corner Un-Tuck: the quiet alert triangle +
+//! count beside the inverted Tuck glyph, tucked inside the top-right
+//! lattice margin).
 
 mod paint;
 
@@ -74,18 +81,33 @@ const TUCK_CH_H: f32 = 5.2;
 /// The firing micro-triangle's scale about the glyph centroid.
 const MICRO_SCALE: f32 = 0.45;
 
+// ── R6: the S4 info square + the C1 corner un-tuck ──
+
+/// S4 info square: the sharp frame's side (the harmonized 12px box, one
+/// pen).
+pub const INFO_BOX: f32 = 12.0;
+/// The info square's gap right of the `user@hostname` title.
+pub const INFO_GAP: f32 = 8.0;
+/// The `i` glyph inside the frame: the dot's centre offset + radius and
+/// the stem's vertical span (dot above, stem below).
+const INFO_DOT_DY: f32 = -2.8;
+const INFO_DOT_R: f32 = 0.9;
+const INFO_STEM_TOP_DY: f32 = -0.9;
+const INFO_STEM_BOT_DY: f32 = 3.4;
+/// C1 corner un-tuck: the gap between the alert group and the inverted
+/// Tuck glyph.
+pub const CORNER_GAP: f32 = 12.0;
+/// The C1 corner group's vertical centre — the lattice's guaranteed 25px
+/// top margin's midpoint (zero reserved top-bar strip: the corner floats
+/// over the bar-free layout, so it clears the panels at any band height).
+const CORNER_CY: f32 = layout::LATTICE_PADDING / 2.0;
+
 /// The icon hit-box side (the 16px click target centered on each glyph).
 const ICON_HIT: f32 = 16.0;
 /// The uniform rail gap between groups (the Round 4 rhythm).
 const RAIL_GAP: f32 = 16.0;
 /// The gap between the alert glyph and its count.
 const COUNT_GAP: f32 = 6.0;
-/// Reopen-chip height (the OFF-state corner chip keeps the 18px chip).
-const CHIP_H: f32 = 18.0;
-/// The OFF-state reopen chip's vertical anchor: centred inside the lattice's
-/// guaranteed 25px top margin — the chip floats over the bar-free layout, so
-/// it clears the panels at any band height.
-const REOPEN_Y: f32 = (layout::LATTICE_PADDING - CHIP_H) / 2.0;
 
 /// The title-bar title text for `username`/`hostname`: the Fastfetch-matched
 /// `user@host` when both carry, the hostname alone when no username does,
@@ -197,6 +219,9 @@ pub struct TitleBarRects {
     /// The `user@hostname` title's box (left-anchored — the SysInfo-shell
     /// click trigger).
     pub title: Rect,
+    /// The S4 info square's box (R6: 8px right of the title — it shares
+    /// the SysInfo trigger + hover).
+    pub info: Rect,
     /// The local clock readout's box.
     pub clock: Rect,
     /// The alert group's box (triangle glyph + count — the drawer trigger).
@@ -276,34 +301,39 @@ pub fn title_rect(ctx: &egui::Context, screen: Rect, username: &str, hostname: &
     )
 }
 
-/// The OFF-state reopen chip's label (E19: the corner toggle doubles as the
-/// count hint).
-fn reopen_label(count: usize) -> String {
-    format!("ALERTS {count} · ALT+A")
+/// Pure S4 info-square layout: the 12px sharp frame [`INFO_GAP`] right of
+/// the resolved title box, vertically centred on the band — the square
+/// shares the title's SysInfo trigger (the click dispatches
+/// [`HeaderHit::Hostname`], the hover flips it crisp white).
+pub fn info_rect(ctx: &egui::Context, screen: Rect, frame: &HeaderFrame<'_>) -> Rect {
+    let title = title_rect(ctx, screen, frame.username, frame.hostname);
+    Rect::from_min_size(
+        Pos2::new(title.max.x + INFO_GAP, band_cy(screen) - INFO_BOX / 2.0),
+        Vec2::splat(INFO_BOX),
+    )
 }
 
-/// Pure reopen-chip layout: the rect for the OFF-state corner chip showing
-/// `count` active alerts, right-anchored at the **same horizontal inset as
-/// the ON-state rail** ([`outer_inset`] — AB-3: the toggle must not visibly
-/// shift between the two chrome states) and vertically centred in the
-/// lattice's top margin ([`REOPEN_Y`]) so it clears the panels at any band
-/// height.
+/// Pure C1 corner un-tuck layout: the borderless alert triangle + count +
+/// [`CORNER_GAP`] + the inverted Tuck glyph, right-aligned at the lattice
+/// margin (`screen.max.x - layout::LATTICE_PADDING` — zero reserved
+/// top-bar strip) and vertically centred in the lattice's 25px top margin
+/// ([`CORNER_CY`]). The click rect covers the whole quiet corner group.
 pub fn reopen_chip_rect(ctx: &egui::Context, screen: Rect, count: usize) -> Rect {
-    let label = reopen_label(count);
-    let text_w = processes::measure(ctx, theme::exo(theme::LABEL_SIZE), &label);
-    let w = 16.0 + text_w;
+    let text_w = processes::measure(ctx, count_font(), &count.to_string());
+    let w = ICON_W + COUNT_GAP + text_w + CORNER_GAP + ICON_W;
     Rect::from_min_size(
         Pos2::new(
-            screen.max.x - outer_inset(screen.width()) - w,
-            screen.min.y + REOPEN_Y,
+            screen.max.x - layout::LATTICE_PADDING - w,
+            screen.min.y + CORNER_CY - ICON_HIT / 2.0,
         ),
-        Vec2::new(w, CHIP_H),
+        Vec2::new(w, ICON_HIT),
     )
 }
 
 /// Resolve the full title-bar layout for `frame` on `screen`: the right rail
 /// anchors right-to-left (tuck → gear → alerts → clock) at the uniform
-/// [`RAIL_GAP`] rhythm, and the title anchors left at the outer inset.
+/// [`RAIL_GAP`] rhythm, the title anchors left at the outer inset, and the
+/// S4 info square rides 8px right of the title.
 pub fn title_bar_layout(
     ctx: &egui::Context,
     screen: Rect,
@@ -322,8 +352,10 @@ pub fn title_bar_layout(
         Vec2::new(clock_w, theme::LABEL_SIZE),
     );
     let title = title_rect(ctx, screen, frame.username, frame.hostname);
+    let info = info_rect(ctx, screen, frame);
     TitleBarRects {
         title,
+        info,
         clock,
         alerts,
         gear,

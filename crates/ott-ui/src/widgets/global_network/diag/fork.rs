@@ -37,6 +37,10 @@ use super::diag_data::{dns_bridge_token, dns_fork_owner, dns_node_addr, DiagData
 pub const FORK_DROP_DY: f32 = 50.0;
 /// The fork bus line (the DNS node's row) below the bus line (~115-125px).
 pub const FORK_DY: f32 = 118.0;
+/// The hero topology's extent BELOW the bus line (the DNS sub-line's
+/// bottom — half the 10px micro text under the `FORK_DY + SUB_DY` row):
+/// the tab root's stage-centring math seats the whole topology on it.
+pub const TOPO_DOWN: f32 = FORK_DY + SUB_DY + 6.0;
 /// Circle-in-Circle glyph: the outer ring radius.
 pub const DNS_RING_R: f32 = 6.2;
 /// Circle-in-Circle glyph: the inner hollow ring radius.

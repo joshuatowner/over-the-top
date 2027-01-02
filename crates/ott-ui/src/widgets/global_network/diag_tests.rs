@@ -18,7 +18,8 @@ use ott_core::net_diag::{
 
 use super::diag::{
     bridge_token, chain_xs, column_rects, dns_bridge_token, dns_fork_owner, dns_node_addr,
-    is_broken, path_header, path_state_token, resolvers_token, DiagData, Tone,
+    is_broken, path_header, path_state_token, resolvers_token, split_anchor, topology_bus_cy,
+    DiagData, Tone, LOWER_GAP, LOWER_H, LOWER_PAD, ROW_PITCH, TOPO_DOWN, TOPO_MARGIN, TOPO_UP,
 };
 
 /// A one-query fixture: the given resolver + outcome.
@@ -341,4 +342,73 @@ fn lower_columns_split_42_58() {
     assert_eq!(left.max.x, 412.0, "42% of the body minus the half gap");
     assert_eq!(right.min.x, 428.0);
     assert_eq!(right.max.x, 1000.0);
+}
+
+/// The T1 rhythm pins read through a runtime seam — a bare const assertion
+/// would be compile-time evaluated and trip clippy's
+/// `assertions_on_constants` (the header's `PinnedGeometry` pattern):
+/// (row pitch, breathing pad, topology extent).
+fn rhythm_pins() -> (f32, f32, f32) {
+    (ROW_PITCH, LOWER_PAD, TOPO_UP + TOPO_DOWN)
+}
+
+/// T1: the lower split anchors at the BODY FLOOR — `bar.min.y - LOWER_H -
+/// LOWER_GAP` — so the band seats directly above the bottom bar with the
+/// 14px moat; a body too short to host the band AND the centred topology
+/// degrades the split away (`None` — the topology wins, the hairline never
+/// overlaps the hero chain).
+#[test]
+fn lower_split_anchors_at_the_body_floor() {
+    let body = Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(1240.0, 630.0));
+    let bar = Rect::from_min_size(
+        egui::pos2(0.0, body.max.y - bottom_bar_h()),
+        egui::vec2(1240.0, bottom_bar_h()),
+    );
+    let split = split_anchor(body, bar).expect("the 630px body hosts the band");
+    assert!(
+        (split - (bar.min.y - LOWER_H - LOWER_GAP)).abs() < 0.01,
+        "the split rides the body-floor anchor formula"
+    );
+    // The band between the hairline and the moat is exactly the natural
+    // height: the 26px pitch ladder + the 12px breathings.
+    let band_h = bar.min.y - LOWER_GAP - split;
+    assert!((band_h - LOWER_H).abs() < 0.01);
+    let (pitch, pad, _) = rhythm_pins();
+    assert!(pitch >= 26.0, "the roomy row rhythm");
+    assert!(pad >= 12.0, "the top/bottom breathing room");
+    // A short body: the split degrades away instead of overlapping.
+    let short = Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(1240.0, 260.0));
+    let short_bar = Rect::from_min_size(egui::pos2(0.0, 238.0), egui::vec2(1240.0, 22.0));
+    assert_eq!(split_anchor(short, short_bar), None);
+}
+
+/// The DIAG bottom bar's height (the anchor fixture mirrors it).
+fn bottom_bar_h() -> f32 {
+    22.0
+}
+
+/// T1: the hero topology seats VERTICALLY CENTRED in the upper stage —
+/// the bus line rides so the node-box top above and the DNS sub-line
+/// bottom below keep EQUAL air (~180px topology in the stage above the
+/// split); a cramped stage clamps clear of the body top instead of
+/// clipping the chain.
+#[test]
+fn topology_centers_in_the_upper_stage() {
+    let body = Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(1240.0, 630.0));
+    let stage_bottom = 419.0;
+    let bus_cy = topology_bus_cy(body, stage_bottom);
+    let air_up = bus_cy - TOPO_UP;
+    let air_down = stage_bottom - (bus_cy + TOPO_DOWN);
+    assert!(
+        (air_up - air_down).abs() < 0.01,
+        "equal air above / below the topology"
+    );
+    let (_, _, topo_h) = rhythm_pins();
+    assert!(
+        (170.0..=190.0).contains(&topo_h),
+        "the ~180px topology extent"
+    );
+    // The clamp: a cramped stage never rides the topology above the body.
+    let cramped = topology_bus_cy(body, 120.0);
+    assert!(cramped >= TOPO_UP + TOPO_MARGIN - 0.01);
 }

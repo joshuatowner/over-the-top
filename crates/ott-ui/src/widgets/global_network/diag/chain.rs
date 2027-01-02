@@ -31,6 +31,9 @@ use super::diag_data::{bridge_token, is_broken, BridgeLabel, DiagData, Tone};
 pub const NODE: f32 = 28.0;
 /// Half the node box edge.
 pub const NODE_HALF: f32 = NODE / 2.0;
+/// The hero topology's extent ABOVE the bus line (the node box's top
+/// edge): the tab root's stage-centring math seats the whole chain on it.
+pub const TOPO_UP: f32 = NODE_HALF;
 /// The minimal vector HUD glyph stroke (1.4px).
 pub const GLYPH_W: f32 = 1.4;
 /// The inline bridge connecting-line stroke (1.5px).

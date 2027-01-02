@@ -294,10 +294,11 @@ impl OverTheTopApp {
     }
 
     /// T9/AL4/W1b: the unified title bar surface — ON paints the Round 4
-    /// Option C rail (the clickable `user@hostname` title + local clock +
-    /// borderless alert group + gear/tuck); OFF paints the dim corner
-    /// reopen chip. `Alt+A` toggles from either state (best-effort
-    /// persisted); the rail clicks dispatch through [`header::HeaderHit`].
+    /// Option C rail (the clickable `user@hostname` title + S4 square +
+    /// local clock + borderless alert group + gear/tuck); OFF paints the
+    /// borderless C1 corner un-tuck. `Alt+A` toggles from either state
+    /// (best-effort persisted); the rail clicks dispatch through
+    /// [`header::HeaderHit`].
     pub(super) fn paint_title_bar(&mut self, ui: &mut egui::Ui) {
         if ui.input(|i| i.key_pressed(egui::Key::A) && i.modifiers.alt) {
             self.toggle_alerts_bar();

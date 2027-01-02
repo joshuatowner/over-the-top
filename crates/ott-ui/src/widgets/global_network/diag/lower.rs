@@ -1,9 +1,12 @@
-//! UN5 / v01311 N1 (Diag Option C): the compact lower split — `LINK &
-//! ROUTE` (left 42%) beside `PATH TO <target> · <N> HOPS` (right 58%),
-//! separated from the hero topology by a subtle inset 1px `#383838`
-//! hairline ~24px under the DNS sub-line (never stretched to fill the
-//! body — the crisp [`ROW_PITCH`] keeps the rhythm natural and
-//! architectural, not double-height gaps).
+//! UN5 / v01311 N1 → v01311 T1 (Diag Option C): the compact lower split —
+//! `LINK & ROUTE` (left 42%) beside `PATH TO <target> · <N> HOPS` (right
+//! 58%) — ANCHORED AT THE BODY FLOOR: the band seats directly above the
+//! bottom bar ([`super::bottom_bar`]), separated from the upper canvas by
+//! a subtle inset 1px `#383838` hairline at [`LOWER_H`] + [`LOWER_GAP`]
+//! above it. The roomy [`ROW_PITCH`] rhythm + the 12px top/bottom
+//! breathings keep the band natural and architectural — never stretched
+//! to fill the body, never squeezed (a body too short degrades the band
+//! away; the centred topology wins).
 //!
 //! - **LINK & ROUTE:** borderless quiet key/value rows over real
 //!   [`DiagData`] fields only — INTERFACE / LOCAL IP / GATEWAY /
@@ -28,27 +31,32 @@ use crate::{
     widgets::{global_network::label_node, processes},
 };
 
-use super::bottom_bar;
-use super::chain::{self, BUS_DY, SUB_DY};
+use super::chain;
 use super::diag_data::{path_header, path_state_token, resolvers_token, DiagData, Tone};
-use super::fork::FORK_DY;
 
-/// The lower section's hairline offset below the bus line: the DNS
-/// sub-line bottom (`FORK_DY + SUB_DY` + half the 10px text) + the ~24px
-/// gap — the split seats compactly under the fork.
-pub const SEP_DY: f32 = FORK_DY + SUB_DY + 30.0;
-/// The crisp row pitch (the compact 22px rhythm).
-pub const ROW_PITCH: f32 = 22.0;
+/// The roomy row pitch (the crisp 26px rhythm — up from the cramped 22px).
+pub const ROW_PITCH: f32 = 26.0;
 /// Left column fraction (`LINK & ROUTE` 42% / `PATH HOPS` 58%).
 pub const LEFT_FRAC: f32 = 0.42;
 /// Column gap around the vertical hairline.
 pub const COL_GAP: f32 = 16.0;
 /// Side inset of the horizontal hairline + the column text.
 pub const PAD_X: f32 = 12.0;
+/// The band's top/bottom breathing room inside the lower split (12px).
+pub const LOWER_PAD: f32 = 12.0;
 /// Micro-header band: the header row's centre sits half-way in.
 pub const HEADER_CY: f32 = 8.0;
-/// First row centre below the column top (header band + breathing).
-pub const FIRST_ROW_DY: f32 = 24.0;
+/// First row centre below the column top — the clean 23px header-to-first
+/// gap ([`HEADER_CY`] in, [`ROW_PITCH`] rhythm out).
+pub const FIRST_ROW_DY: f32 = 31.0;
+/// The lower band's natural height: the 12px top breathing + the header /
+/// first-row lead + the 5-row ladder (the taller `LINK & ROUTE` column —
+/// 4 pitches after the first row + the half-pitch tail) + the 12px bottom
+/// breathing. The body-floor anchor reserves exactly this much.
+pub const LOWER_H: f32 = LOWER_PAD + FIRST_ROW_DY + 4.0 * ROW_PITCH + ROW_PITCH / 2.0 + LOWER_PAD;
+/// The moat between the lower band's floor and the bottom bar (14px) —
+/// the split seats directly above `RE-TEST` / `LAST RUN` without touching.
+pub const LOWER_GAP: f32 = 14.0;
 /// Key column width (LINK & ROUTE key/value rows).
 pub const KEY_W: f32 = 84.0;
 /// Hop-ladder columns: number · address · bar zone · ms.
@@ -79,24 +87,21 @@ pub fn column_rects(body: Rect) -> (Rect, Rect) {
     (left, right)
 }
 
-/// Renders the compact lower split into `rect`: the inset hairline under
-/// the topology, then the two columns. A body too short to host the
-/// split degrades silently — the topology wins, never a squeezed band.
-pub fn paint_lower(ui: &mut egui::Ui, rect: Rect, data: &DiagData) {
-    let sep_y = rect.min.y + BUS_DY + SEP_DY;
-    let bar_top = rect.max.y - bottom_bar::BAR_H;
-    if sep_y + 44.0 >= bar_top {
-        return;
-    }
+/// Renders the lower split into `band` (the hairline row down to the
+/// band floor, [`LOWER_GAP`] above the bottom bar): the inset `#383838`
+/// hairline at the band top, then the two columns at the roomy
+/// [`ROW_PITCH`]. A row that would overflow the band degrades honestly —
+/// the `+N MORE` note carries the remainder, never a squeezed row.
+pub fn paint_lower(ui: &mut egui::Ui, band: Rect, data: &DiagData) {
     let painter = ui.painter();
     painter.hline(
-        (rect.min.x + PAD_X)..=(rect.max.x - PAD_X),
-        sep_y,
+        (band.min.x + PAD_X)..=(band.max.x - PAD_X),
+        band.min.y,
         Stroke::new(1.0, HAIRLINE),
     );
     let body = Rect::from_min_max(
-        Pos2::new(rect.min.x + PAD_X, sep_y + 8.0),
-        Pos2::new(rect.max.x - PAD_X, bar_top - 4.0),
+        Pos2::new(band.min.x + PAD_X, band.min.y + LOWER_PAD),
+        Pos2::new(band.max.x - PAD_X, band.max.y - LOWER_PAD),
     );
     let (left, right) = column_rects(body);
     let split_x = body.min.x + body.width() * LEFT_FRAC;

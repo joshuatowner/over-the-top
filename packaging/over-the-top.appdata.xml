@@ -26,6 +26,11 @@
   <url type="homepage">https://github.com/joshuatowner/over-the-top</url>
   <launchable type="desktop-id">over-the-top.desktop</launchable>
   <releases>
+    <release version="0.13.11" date="2027-01-02">
+      <description>
+        <p>Diag Option C layout (centered 28×28 framed topology with symmetric DNS fork aligned under INTERNET and matching 8 px box gaps, plus bottom-anchored LINK &amp; ROUTE + PATH hop ladder split at 26 px pitch), Top Bar R6 polish (S4 Sharp Info Square 8 px right of user@hostname, white-on-hover on all clickable icons, D1 25 px-inset divider aligned to dashboard columns, and C1 borderless collapsed corner un-tuck with zero reserved top strip), Ports tab polish (refined 12 px medium PORT typography, FILTER moved into its own toolbar strip above the table with crisp 1 px focus border, clearer root (uid 0) ownership), Endpoint Ledger polish (quieter header + LOCAL endpoints sorted to bottom), and full Settings v4 overhaul (150 px left category rail, scrollable single-column ledger, plain sharp 0 px vertically centered text boxes with dim MS suffix, sharp AUTO|INLINE|WINDOW &amp; 12H|24H segmented toggles, clamped scrollable INTERFACE dropdown, aligned Alert Rules table with CRIT dot + inline edit band, and P0 SAVE data-loss &amp; rule-label preservation fixes).</p>
+      </description>
+    </release>
     <release version="0.13.10" date="2027-01-01">
       <description>
         <p>Top Bar Option C redesign (44 px band, user@hostname, local 12-h clock default + Settings 12H/24H toggle, borderless harmonized 1.4 px Nested Micro-Triangle Alert / Gear 4 hex-bolt / Tuck 4 mitered apex, retired battery/LINK/SESSION), Alerts Var 4B floating Event Feed card (CRIT/WARN/ACKED badges, symmetric row spacing, RECENTLY CLEARED log, zero Quick Rules/sink plumbing, 98% default disk alert), Ports Tab Option 1 ultra-clean sortable table, Diag Opt 3 Symmetric Split Fork with first-party 24×24 Circle-in-Circle DNS node + 5-ping inline ± jitter &amp; packet loss, Holocron dm-crypt capacity/usage fix + clean partition inspector, smooth direct-mesh 2D map zoom (zero 0.05× snap jitter), embedded mini-map cluster parity, System Info spacing polish, 11.7× Linux Process CPU inflation fix (dedicated proc_system), and Linux memory MemTotal − MemAvailable parity.</p>

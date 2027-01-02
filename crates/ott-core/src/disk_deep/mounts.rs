@@ -66,9 +66,15 @@ pub(crate) fn live_partition_usage() -> Vec<PartitionUsage> {
     scan_partition_usage(Path::new(MOUNTS_PATH))
 }
 
-/// Non-Linux seam: no procfs mount table to join (the Windows/macOS
-/// ports are outside the DD1 scope).
-#[cfg(not(target_os = "linux"))]
+/// macOS live join: `getfsstat` → [`PartitionUsage`] rows (including APFS
+/// snapshot `disk3s1s1` → `disk3s1` and container `disk3` aliases).
+#[cfg(target_os = "macos")]
+pub(crate) fn live_partition_usage() -> Vec<PartitionUsage> {
+    super::macos_mounts::live_partition_usage()
+}
+
+/// Windows/other seam: no mount-usage join yet.
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
 pub(crate) fn live_partition_usage() -> Vec<PartitionUsage> {
     Vec::new()
 }

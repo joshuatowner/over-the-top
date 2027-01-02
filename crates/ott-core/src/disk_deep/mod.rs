@@ -54,6 +54,7 @@
 //!   (research §3.3), degrading per-field to `None`.
 
 mod macos;
+mod macos_mounts;
 mod mock;
 pub(crate) mod sysfs;
 // DF1: the live /proc/self/mounts → PartitionUsage join — the missing

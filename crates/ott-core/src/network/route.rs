@@ -65,6 +65,10 @@ const RT_MSGHDR_LEN: usize = 92;
 const RTM_GET: u8 = 0x4;
 /// `RTF_UP` (0x1) — "route usable" (`bsd/net/route.h`).
 const RTF_UP: u32 = 0x1;
+/// `RTF_IFSCOPE` (0x0100_0000) — interface-scoped route (`bsd/net/route.h`);
+/// macOS emits scoped default routes alongside the primary unscoped default
+/// route, so an unscoped default route with a real gateway always wins.
+const RTF_IFSCOPE: u32 = 0x0100_0000;
 /// `RTA_DST` (0x1) — the destination sockaddr bitmask bit (`route.h`);
 /// the netmask slot is `RTA_NETMASK` (0x4) = bit 2, walked by position
 /// in [`default_route_in_msg`].
@@ -80,6 +84,7 @@ const AF_INET: u8 = 2;
 /// First match wins — the same policy as the Linux `/proc/net/route`
 /// parser. Pure over the bytes; see the module docs for the wire format.
 pub(super) fn parse_default_route_index(dump: &[u8]) -> Option<(u16, Option<Ipv4Addr>)> {
+    let mut best: Option<(u8, (u16, Option<Ipv4Addr>))> = None;
     let mut off = 0usize;
     while off + RT_MSGHDR_LEN <= dump.len() {
         let msglen = le_u16(dump, off + OFF_MSGLEN) as usize;
@@ -90,7 +95,8 @@ pub(super) fn parse_default_route_index(dump: &[u8]) -> Option<(u16, Option<Ipv4
         }
         let msg = &dump[off..off + msglen];
         off += msglen;
-        if msg[OFF_TYPE] != RTM_GET || le_u32(msg, OFF_FLAGS) & RTF_UP == 0 {
+        let flags = le_u32(msg, OFF_FLAGS);
+        if msg[OFF_TYPE] != RTM_GET || flags & RTF_UP == 0 {
             continue;
         }
         let addrs = le_u32(msg, OFF_ADDRS);
@@ -98,10 +104,25 @@ pub(super) fn parse_default_route_index(dump: &[u8]) -> Option<(u16, Option<Ipv4
             continue;
         }
         if let Some(found) = default_route_in_msg(msg, addrs) {
-            return Some(found);
+            // Rank: unscoped + real gateway (3) > scoped + real gateway (2)
+            // > unscoped on-link (1) > scoped on-link (0). First tie wins.
+            let unscoped = flags & RTF_IFSCOPE == 0;
+            let has_gw = found.1.is_some();
+            let rank = match (unscoped, has_gw) {
+                (true, true) => 3,
+                (false, true) => 2,
+                (true, false) => 1,
+                (false, false) => 0,
+            };
+            if best.is_none_or(|(best_rank, _)| rank > best_rank) {
+                best = Some((rank, found));
+                if rank == 3 {
+                    break;
+                }
+            }
         }
     }
-    None
+    best.map(|(_, found)| found)
 }
 
 /// Little-endian `u16` read at `off` (the caller bounds-checks the
@@ -192,9 +213,18 @@ fn v4_at(msg: &[u8], pos: usize, sa_len: usize, family: u8) -> Option<Ipv4Addr> 
 /// longer resolves — the caller degrades to the fallback picker.
 #[cfg(target_os = "macos")]
 pub(super) fn default_route_interface() -> Option<String> {
+    default_route_v4().map(|(iface, _)| iface)
+}
+
+/// macOS live IPv4 default route: `(interface_name, gateway)` from one
+/// `NET_RT_DUMP` sysctl walk (used by both the throughput picker and
+/// `net_diag::live_default_route_v4`).
+#[cfg(target_os = "macos")]
+pub(crate) fn default_route_v4() -> Option<(String, Option<Ipv4Addr>)> {
     let dump = route_table_dump()?;
-    let index = parse_default_route_index(&dump)?.0;
-    interface_name(index)
+    let (index, gateway) = parse_default_route_index(&dump)?;
+    let iface = interface_name(index)?;
+    Some((iface, gateway))
 }
 
 /// `sysctl({CTL_NET, PF_ROUTE, 0, AF_INET, NET_RT_DUMP, 0})` — the IPv4

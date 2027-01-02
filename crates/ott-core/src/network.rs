@@ -27,6 +27,8 @@ mod route;
 
 #[cfg(target_os = "macos")]
 use route::default_route_interface;
+#[cfg(target_os = "macos")]
+pub(crate) use route::default_route_v4;
 
 /// One throughput sample on the resolved interface
 /// (v1 `NetworkTransferUpdate { up, down }`, `src/ts/data/network.ts`).

@@ -157,12 +157,27 @@ fn decode_v6_big_endian(cell: &str) -> Option<Ipv6Addr> {
     Some(Ipv6Addr::from(bytes))
 }
 
-/// Live read: the IPv4 default route from `/proc/net/route` (the same
-/// world-readable table [`crate::network`] already trusts). Unreadable →
-/// `None` (no default route — the GATEWAY row hides, never `0.0.0.0`).
+/// Live read: the IPv4 default route — `/proc/net/route` on Linux, BSD
+/// `NET_RT_DUMP` sysctl on macOS. Unreadable or default-less → `None`
+/// (the GATEWAY row degrades honestly, never `0.0.0.0`).
+#[cfg(target_os = "linux")]
 pub fn live_default_route_v4() -> Option<DefaultRoute> {
     let table = std::fs::read_to_string("/proc/net/route").ok()?;
     parse_default_route_v4(&table)
+}
+
+/// macOS live read: the IPv4 default route from the BSD `NET_RT_DUMP`
+/// routing table (`crate::network::default_route_v4`, zero shell).
+#[cfg(target_os = "macos")]
+pub fn live_default_route_v4() -> Option<DefaultRoute> {
+    let (iface, gateway) = crate::network::default_route_v4()?;
+    Some(DefaultRoute { iface, gateway })
+}
+
+/// Non-Linux/non-macOS fallback: no default-route table reader yet.
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+pub fn live_default_route_v4() -> Option<DefaultRoute> {
+    None
 }
 
 /// Live read: the IPv6 default route from `/proc/net/ipv6_route`.

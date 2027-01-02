@@ -129,7 +129,7 @@ fn open_editor_hands_off_to_the_settings_section() {
     app.dispatch_drawer_hit(DrawerHit::OpenEditor, &DrawerData::default());
     assert!(!app.alerts_drawer_open);
     assert!(app.overlays.settings_open);
-    assert!(app.overlays.settings.rules_mode);
+    assert!(app.overlays.settings.rules_mode());
 }
 
 /// The UTC stamp grammar: epoch seconds → `HH:MM:SS` (zero-dep, honest).

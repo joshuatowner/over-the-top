@@ -104,7 +104,7 @@ fn paint_toggle(
     let cell_w = rect.width() / n as f32;
     let label_font = theme::exo(theme::TAG_SIZE);
     let active_font = theme::exo_bold(theme::TAG_SIZE);
-    for (i, label) in options.iter().enumerate() {
+    for (i, label) in options.iter().copied().enumerate() {
         let cell = Rect::from_min_size(
             Pos2::new(rect.min.x + i as f32 * cell_w, rect.min.y),
             Vec2::new(cell_w, rect.height()),
@@ -128,7 +128,21 @@ fn paint_toggle(
         } else {
             (label_font.clone(), theme::INK_SUB)
         };
-        painter.text(cell.center(), Align2::CENTER_CENTER, *label, font, ink);
+        // T4: the painter-only cell labels reach the semantic tree so the
+        // snapshot grammar can assert them (id salted by the cell's own
+        // rect so two toggles never collide).
+        // (f32 is not `Hash`; the bit patterns keep the id stable.)
+        let cell_id = egui::Id::unique((
+            "segmented_cell",
+            cell.min.x.to_bits(),
+            cell.min.y.to_bits(),
+            i,
+        ));
+        painter.ctx().accesskit_node_builder(cell_id, |node| {
+            node.set_role(egui::accesskit::Role::Label);
+            node.set_label(label);
+        });
+        painter.text(cell.center(), Align2::CENTER_CENTER, label, font, ink);
     }
 }
 

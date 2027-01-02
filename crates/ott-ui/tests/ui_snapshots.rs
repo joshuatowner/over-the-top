@@ -1974,30 +1974,36 @@ fn sysinfo_full_viewport_at_compact_size_and_export() {
     );
 }
 
-/// The S4 settings form label grammar, asserted when the shell opens. The
-/// GPU strip has no toggle row (visibility is probe-driven) — only its poll
-/// cadence remains editable.
-const SETTINGS_FORM_LABELS: [&str; 21] = [
+/// The S2/v4 settings label grammar, asserted when the shell opens: the
+/// shell title, the 150px category rail (caption + five items), the
+/// first-viewport ledger rows (the FILE section's rows ride below the fold
+/// at the 520px modal height) with their segment labels, and the pinned
+/// footer's RESET/SAVE band.
+const SETTINGS_FORM_LABELS: [&str; 25] = [
     "SETTINGS",
+    "CATEGORIES",
     "POLLING",
+    "NETWORK",
+    "DISPLAY",
+    "ALERT RULES",
+    "FILE",
     "POLL INTERVAL",
     "HISTORY SAMPLES",
     "MEMORY POLL INTERVAL",
     "PROCESS POLL INTERVAL",
     "GPU POLL INTERVAL",
-    "NETWORK",
+    "MS",
     "INTERFACE",
     "PING TARGET",
     "WEB URL TARGET",
-    "DISPLAY",
     "WINDOW MODE",
+    "AUTO",
+    "INLINE",
+    "WINDOW",
     "CLOCK FORMAT",
     "12H",
-    "FILE",
-    "CONFIG PATH",
-    "SUNBURST DEPTH",
-    "TREEMAP DEPTH",
-    "RESET DEFAULTS",
+    "24H",
+    "RESET",
     "SAVE",
 ];
 
@@ -2008,11 +2014,12 @@ fn count_error_accent(img: &image::RgbImage) -> usize {
         .count()
 }
 
-/// S4: `,` opens the Settings shell at 1440×900 as the InlineModal with the
-/// full light-form grammar (polling / network / display / file + SAVE /
-/// RESET DEFAULTS); clicking the POLL INTERVAL `[-]` stepper twice drops the
-/// draft to 56 ms and raises the red `#c40606` validation banner; RESET
-/// DEFAULTS clears it back to 256 ms; `Esc` closes. Exports
+/// S2/v4: `,` opens the Settings shell at 1440×900 as the InlineModal with
+/// the v4 grammar (150px category rail + single-column ledger + pinned
+/// RESET/SAVE footer); the form carries no steppers — typing `00` into the
+/// HISTORY SAMPLES box (buffer `100`, cursor at the tail → `10000`) pushes
+/// it past the 10-1000 ring bound and raises the red `#c40606` validation
+/// banner; RESET clears it back; `Esc` closes. Exports
 /// `artifacts/settings_modal.png` for the VLM self-check.
 #[test]
 fn settings_modal_validate_reset_close_and_export() {
@@ -2030,7 +2037,7 @@ fn settings_modal_validate_reset_close_and_export() {
         "settings must start closed"
     );
 
-    // 1. `,` opens the modal with the full form grammar.
+    // 1. `,` opens the modal with the v4 grammar (rail + ledger + footer).
     key_tap(&mut harness, egui::Key::Comma);
     harness.step();
     let found = texts_of(&harness);
@@ -2041,9 +2048,10 @@ fn settings_modal_validate_reset_close_and_export() {
         );
     }
 
-    // 2. Two `[-]` clicks on POLL INTERVAL (256 → 156 → 56 ms) trip the
-    //    sub-floor validation banner. The click targets come from the same
-    //    pure layout the widget paints from.
+    // 2. The v4 form types directly: click the HISTORY SAMPLES text box
+    //    (focus) and type `00` — the `100` buffer grows to `10000`, past
+    //    the ring bound, and trips the validation banner. The click target
+    //    comes from the same pure layout the widget paints from.
     let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::Vec2::new(1440.0, 900.0));
     let shell = ott_ui::widgets::detail_shell::shell_geometry(
         ott_ui::widgets::detail_shell::ResolvedMode::InlineModal,
@@ -2055,16 +2063,21 @@ fn settings_modal_validate_reset_close_and_export() {
         false,
     );
     let fields = ott_ui::widgets::settings::layout(shell.content);
-    click_at(&mut harness, fields.poll.minus.center());
+    let history = ott_ui::widgets::settings::find_row(
+        &fields,
+        ott_ui::widgets::settings::RowKind::Numeric(ott_ui::widgets::settings::Field::History),
+    )
+    .expect("the HISTORY SAMPLES row");
+    click_at(&mut harness, history.control.center());
     harness.step();
-    click_at(&mut harness, fields.poll.minus.center());
+    harness.event(egui::Event::Text("00".to_owned()));
     harness.step();
     let found = texts_of(&harness);
     assert!(
         found
             .iter()
-            .any(|s| s == "poll_interval_ms = 56 must be 200-60000 ms"),
-        "validation banner missing after sub-floor edit: {found:?}"
+            .any(|s| s == "history_samples = 10000 must be 10-1000"),
+        "validation banner missing after the out-of-range edit: {found:?}"
     );
 
     // 3. Park the pointer in the dimmed corner (the harness burns the hover
@@ -2077,22 +2090,22 @@ fn settings_modal_validate_reset_close_and_export() {
     let red = count_error_accent(&img);
     assert!(
         red > 50,
-        "expected #c40606 banner/stepper pixels, got {red}"
+        "expected #c40606 banner/box-border pixels, got {red}"
     );
 
-    // 4. RESET DEFAULTS clears the banner; the value boxes repaint with the
-    //    restored 256 ms default on the following frame.
-    click_at(&mut harness, fields.reset.center());
+    // 4. RESET clears the banner — the buffers re-sync from the restored
+    //    defaults and the dim status line takes over the footer.
+    click_at(&mut harness, fields.reset_btn.center());
     harness.step();
     harness.step();
     let found = texts_of(&harness);
     assert!(
-        !found.iter().any(|s| s.starts_with("poll_interval_ms =")),
+        !found.iter().any(|s| s.starts_with("history_samples =")),
         "reset must clear the banner: {found:?}"
     );
     assert!(
-        found.iter().any(|s| s == "256 ms"),
-        "reset restores 256 ms: {found:?}"
+        found.iter().any(|s| s.starts_with("defaults restored")),
+        "reset must report the restored defaults: {found:?}"
     );
 
     // 5. Escape closes the shell.

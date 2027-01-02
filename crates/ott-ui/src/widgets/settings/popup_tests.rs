@@ -56,20 +56,21 @@ fn esc_press() -> egui::Event {
 
 /// DF10: the dropdown contract — the selector click opens the popup, a row
 /// click selects that interface and closes, and a click far outside (the
-/// catcher) closes without selecting: the form behind stays inert (the poll
-/// `+` never fires while the catcher owns the screen).
+/// catcher) closes without selecting: the form behind stays inert (a poll
+/// field never changes while the catcher owns the screen).
 #[test]
 fn interface_dropdown_opens_selects_and_closes() {
     use crate::widgets::testutil;
     let content = Rect::from_min_size(Pos2::ZERO, Vec2::new(1120.0, 611.0));
     let geo = layout(content);
+    let interface = find_row(&geo, RowKind::Interface).expect("the interface row");
     let mut st = state();
     three_interfaces(&mut st);
     let geo_view = crate::widgets::geo_install::GeoDbView::default();
 
     // The selector click opens the popup.
     let mut action = None;
-    testutil::click_at(content, geo.interface.center(), |ui| {
+    testutil::click_at(content, interface.control.center(), |ui| {
         render_settings(ui, content, &mut st, &geo_view, &mut action);
     });
     assert!(
@@ -78,11 +79,11 @@ fn interface_dropdown_opens_selects_and_closes() {
     );
 
     // A row click selects that interface and closes the popup (the row rects
-    // ride the pure layout seam).
-    let popup = layout::interface_popup(geo.interface, st.interfaces.len(), content);
+    // ride the pure layout seam — the panel clamps into the ledger body).
+    let popup = layout::dropdown_panel(interface.control, st.interfaces.len(), geo.body, 0.0);
     assert_eq!(popup.items.len(), 3, "one row per interface");
     let mut action = None;
-    testutil::click_at(content, popup.items[1].center(), |ui| {
+    testutil::click_at(content, popup.items[1].1.center(), |ui| {
         render_settings(ui, content, &mut st, &geo_view, &mut action);
     });
     assert_eq!(st.draft.network_interface, "eth0", "the row selects");
@@ -91,20 +92,25 @@ fn interface_dropdown_opens_selects_and_closes() {
         "the row click closes the dropdown"
     );
 
-    // Re-open, then click far outside the popup (the left column): the
-    // catcher swallows it — the selection stays, the stepper behind does
-    // not fire.
+    // Re-open, then click far outside the popup (the ledger's left edge,
+    // clear of the panel): the catcher swallows it — the selection stays and
+    // the form behind stays inert.
     st.interface_popup_open = true;
     let poll_before = st.draft.poll_interval_ms;
+    let interface_before = st.draft.network_interface.clone();
+    let outside = Pos2::new(geo.body.min.x + 4.0, geo.sections[0].rows[0].cy);
     let mut action = None;
-    testutil::click_at(content, geo.poll.plus.center(), |ui| {
+    testutil::click_at(content, outside, |ui| {
         render_settings(ui, content, &mut st, &geo_view, &mut action);
     });
     assert!(
         !st.interface_popup_open,
         "a click outside closes the dropdown"
     );
-    assert_eq!(st.draft.network_interface, "eth0", "the selection is kept");
+    assert_eq!(
+        st.draft.network_interface, interface_before,
+        "the selection is kept"
+    );
     assert_eq!(
         st.draft.poll_interval_ms, poll_before,
         "the form behind stays inert while the dropdown is open"
@@ -152,27 +158,31 @@ fn popup_esc_priority_consumes_only_while_open() {
 }
 
 /// DF10: the dropdown rows report the pointing-hand cursor (the catcher —
-/// invisible chrome — never claims one), and the pure geometry keeps every
-/// row inside the content rect below the selector.
+/// invisible chrome — never claims one), and the pure geometry keeps the
+/// panel clamped inside the ledger body with every row inside the panel.
 #[test]
 fn dropdown_rows_report_pointing_hand_and_stay_inside() {
     use crate::widgets::testutil;
     let content = Rect::from_min_size(Pos2::ZERO, Vec2::new(1120.0, 611.0));
     let geo = layout(content);
-    let popup = layout::interface_popup(geo.interface, 3, content);
+    let interface = find_row(&geo, RowKind::Interface).expect("the interface row");
+    let popup = layout::dropdown_panel(interface.control, 3, geo.body, 0.0);
     assert!(
-        content.contains_rect(popup.panel),
-        "the panel stays inside the content: {popup:?}"
+        geo.body.contains_rect(popup.panel),
+        "the panel stays inside the ledger body: {popup:?}"
     );
-    for (i, item) in popup.items.iter().enumerate() {
-        assert!(content.contains_rect(*item), "row {i} escapes: {item:?}");
+    for (i, (_, item)) in popup.items.iter().enumerate() {
+        assert!(
+            popup.panel.contains_rect(*item),
+            "row {i} escapes the panel: {item:?}"
+        );
     }
     let mut st = state();
     three_interfaces(&mut st);
     st.interface_popup_open = true;
     let geo_view = crate::widgets::geo_install::GeoDbView::default();
     let mut action = None;
-    let icon = testutil::cursor_icon_at(content, popup.items[1].center(), |ui| {
+    let icon = testutil::cursor_icon_at(content, popup.items[1].1.center(), |ui| {
         render_settings(ui, content, &mut st, &geo_view, &mut action);
     });
     assert_eq!(icon, egui::CursorIcon::PointingHand);

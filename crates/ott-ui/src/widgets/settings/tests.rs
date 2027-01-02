@@ -213,108 +213,140 @@ fn clock_format_toggle_flips_draft() {
     assert!(!st.draft.clock_24h);
 }
 
-/// W1a: a headless click on the CLOCK FORMAT box flips the draft (the
-/// same two-pass click harness the geo trigger pins use).
+/// W1a/S2: a headless click on the CLOCK FORMAT segmented toggle flips the
+/// draft (the same two-pass click harness the geo trigger pins use — the
+/// toggle's middle-boundary click resolves to the `24H` cell).
 #[test]
 fn clock_format_click_flips_draft_headless() {
     use crate::widgets::testutil;
     let content = Rect::from_min_size(Pos2::ZERO, Vec2::new(1120.0, 611.0));
     let geo = layout(content);
+    let clock = find_row(&geo, RowKind::Clock).expect("the clock row");
     let geo_view = crate::widgets::geo_install::GeoDbView::default();
     let mut geo_action = None;
     let mut st = state();
-    testutil::click_at(content, geo.clock_format.center(), |ui| {
+    testutil::click_at(content, clock.control.center(), |ui| {
         render_settings(ui, content, &mut st, &geo_view, &mut geo_action);
     });
     assert!(st.draft.clock_24h, "the click flipped the draft");
 }
 
-/// The pure layout keeps every control inside the content rect and ordered
-/// (minus left of value left of plus; banner above the button band).
+/// S2: the pure layout keeps the rail and every row inside the content
+/// rect and ordered — the rail left of the ledger, the uniform 220px
+/// controls right-aligned to the ledger edge and the sections stacking
+/// top-down at the 32px row pitch.
 #[test]
-fn layout_keeps_controls_inside_content() {
+fn layout_keeps_rail_and_rows_inside_content() {
     let content = Rect::from_min_size(Pos2::ZERO, Vec2::new(1120.0, 611.0));
     let geo = layout(content);
-    for rect in [
-        geo.poll.minus,
-        geo.poll.value,
-        geo.poll.plus,
-        geo.gpu_poll.minus,
-        geo.interface,
-        geo.ping,
-        geo.web,
-        geo.mode,
-        geo.clock_format,
-        geo.config_path,
-        geo.geoip,
-        geo.sunburst.minus,
-        geo.sunburst.value,
-        geo.sunburst.plus,
-        geo.treemap.minus,
-        geo.treemap.value,
-        geo.treemap.plus,
-        geo.reset,
-        geo.save,
-        geo.banner,
-    ] {
+    // The five rail items ride the content's left edge; the ledger rides
+    // right of the rail.
+    for rect in geo.rail_items {
         assert!(
             content.contains_rect(rect),
-            "control outside content: {rect:?}"
+            "rail item outside content: {rect:?}"
         );
     }
-    // PA10: the geo row + its footnote stay inside the content too.
-    assert!(content.contains_rect(geo.geoip));
-    assert!(geo.geoip_note.y <= content.max.y);
-    // FU1: the depth steppers ride under the geo footnote, above the band.
-    assert!(geo.sunburst.value.min.y > geo.geoip_note.y);
-    assert!(geo.treemap.value.min.y > geo.sunburst.value.min.y);
-    assert!(geo.treemap.plus.max.y <= geo.reset.min.y);
-    // W1a: the CLOCK FORMAT toggle rides under the window-mode selector.
-    assert!(geo.clock_format.min.y > geo.mode.max.y);
-    assert_eq!(geo.clock_format.width(), geo.mode.width());
-    // Left-to-right order inside a row: value box, `[-]`, `[+]`.
-    assert!(geo.poll.value.max.x <= geo.poll.minus.min.x);
-    assert!(geo.poll.minus.max.x <= geo.poll.plus.min.x);
-    assert!(geo.banner.max.y <= geo.reset.min.y);
+    assert!(geo.ledger_x > geo.rail_items[0].max.x);
+    // Every row's label + control + dirty square stays inside the content,
+    // the control keeps the uniform width and right-aligns to the ledger,
+    // and the rows ride the 32px pitch.
+    for section in &geo.sections {
+        for row in &section.rows {
+            assert!(content.contains_rect(row.label), "label escapes: {row:?}");
+            assert!(
+                content.contains_rect(row.control),
+                "control escapes: {row:?}"
+            );
+            assert!(
+                content.contains_rect(row.dirty),
+                "dirty square escapes: {row:?}"
+            );
+            assert_eq!(row.control.width(), layout::CTRL_W);
+            assert_eq!(row.control.max.x, geo.ledger_right);
+        }
+        for pair in section.rows.windows(2) {
+            assert_eq!(pair[1].cy - pair[0].cy, layout::ROW_PITCH);
+        }
+    }
+    for pair in geo.sections.windows(2) {
+        assert!(pair[1].top >= pair[0].bottom, "sections overlap: {pair:?}");
+    }
+}
+
+/// S2: the pinned footer band sits below the scroll body at the content
+/// bottom — hairline, RESET/SAVE buttons and the scroll viewport all inside
+/// the content rect and ordered.
+#[test]
+fn layout_pins_footer_band_inside_content() {
+    let content = Rect::from_min_size(Pos2::ZERO, Vec2::new(1120.0, 611.0));
+    let geo = layout(content);
+    assert_eq!(geo.footer.max.y, content.max.y);
+    assert!(
+        content.contains_rect(geo.reset_btn),
+        "RESET escapes: {:?}",
+        geo.reset_btn
+    );
+    assert!(
+        content.contains_rect(geo.save_btn),
+        "SAVE escapes: {:?}",
+        geo.save_btn
+    );
+    assert!(geo.footer_line_y < geo.reset_btn.min.y);
+    assert!(
+        geo.reset_btn.max.x <= geo.save_btn.min.x,
+        "footer buttons overlap"
+    );
+    // The scroll body ends at the footer hairline.
+    assert_eq!(geo.body.max.y, geo.footer_line_y);
 }
 
 /// Q5 hover-cursor probe: one frame with the pointer parked at `at` over
 /// the settings form painted from `content`, returning the frame's cursor
-/// icon (shared headless helper, no wgpu).
+/// icon (shared headless helper, no wgpu). The rail categories live in
+/// [`super::render_settings_shell`] (the rail rides both views), so the
+/// probe rides the shell with an empty rule list.
 fn icon_at(content: Rect, at: egui::Pos2, state: &mut SettingsState) -> egui::CursorIcon {
     use crate::widgets::testutil::cursor_icon_at;
     let geo_view = crate::widgets::geo_install::GeoDbView::default();
     let mut geo_action = None;
     cursor_icon_at(content, at, |ui| {
-        render_settings(ui, content, state, &geo_view, &mut geo_action);
+        super::render_settings_shell(
+            ui,
+            content,
+            state,
+            &[],
+            &mut None,
+            &geo_view,
+            &mut geo_action,
+        );
     })
 }
 
-/// Q5: every enabled settings control reports the pointing-hand cursor on
-/// hover — steppers (including the GPU poll interval, always editable now
-/// that the strip's visibility is probe-driven), both selector boxes and the
-/// SAVE / RESET band — while disabled controls (SAVE with an invalid draft)
-/// keep the default cursor and the real `TextEdit` field reports the text
-/// cursor (egui built-in).
+/// Q5/S2: every enabled settings control reports the pointing-hand cursor
+/// on hover — the rail categories, the interface selector, both segmented
+/// toggles and the SAVE / RESET band — while disabled controls (SAVE with
+/// an invalid draft) keep the default cursor and the real `TextEdit` fields
+/// report the text cursor (egui built-in). The v4 form carries no steppers.
 #[test]
 fn controls_report_expected_cursor_icons() {
     let content = Rect::from_min_size(Pos2::ZERO, Vec2::new(1120.0, 611.0));
     let geo = layout(content);
     let hand = egui::CursorIcon::PointingHand;
+    let interface = find_row(&geo, RowKind::Interface).expect("the interface row");
+    let mode = find_row(&geo, RowKind::Mode).expect("the mode row");
+    let clock = find_row(&geo, RowKind::Clock).expect("the clock row");
+    let ping = find_row(&geo, RowKind::Ping).expect("the ping row");
 
     let mut st = state();
     for (name, at) in [
-        ("poll [-]", geo.poll.minus.center()),
-        ("poll [+]", geo.poll.plus.center()),
-        ("GPU poll [-]", geo.gpu_poll.minus.center()),
-        ("GPU poll [+]", geo.gpu_poll.plus.center()),
-        ("sunburst depth [-]", geo.sunburst.minus.center()),
-        ("treemap depth [+]", geo.treemap.plus.center()),
-        ("interface selector", geo.interface.center()),
-        ("window-mode selector", geo.mode.center()),
-        ("clock-format toggle", geo.clock_format.center()),
-        ("RESET DEFAULTS", geo.reset.center()),
-        ("SAVE (valid)", geo.save.center()),
+        ("rail POLLING", geo.rail_items[0].center()),
+        ("rail ALERT RULES", geo.rail_items[3].center()),
+        ("interface selector", interface.control.center()),
+        ("window-mode toggle", mode.control.center()),
+        ("clock-format toggle", clock.control.center()),
+        ("RESET", geo.reset_btn.center()),
+        ("SAVE (valid)", geo.save_btn.center()),
     ] {
         assert_eq!(
             icon_at(content, at, &mut st),
@@ -324,7 +356,7 @@ fn controls_report_expected_cursor_icons() {
     }
     // The TextEdit target field reports egui's built-in text cursor.
     assert_eq!(
-        icon_at(content, geo.ping.center(), &mut st),
+        icon_at(content, ping.control.center(), &mut st),
         egui::CursorIcon::Text,
         "the ping TextEdit must report the text cursor"
     );
@@ -334,14 +366,14 @@ fn controls_report_expected_cursor_icons() {
     let mut st = state();
     st.draft.poll_interval_ms = 0;
     assert_eq!(
-        icon_at(content, geo.save.center(), &mut st),
+        icon_at(content, geo.save_btn.center(), &mut st),
         egui::CursorIcon::Default,
         "SAVE with errors must stay on the default cursor"
     );
     assert_eq!(
-        icon_at(content, geo.reset.center(), &mut st),
+        icon_at(content, geo.reset_btn.center(), &mut st),
         hand,
-        "RESET DEFAULTS stays enabled while a field is invalid"
+        "RESET stays enabled while a field is invalid"
     );
 }
 
@@ -357,9 +389,10 @@ fn geo_trigger_click_and_cursor_contract() {
     };
     let content = Rect::from_min_size(Pos2::ZERO, Vec2::new(1120.0, 611.0));
     let geo = layout(content);
+    let geoip = find_row(&geo, RowKind::GeoIp).expect("the geo row");
     let at = Pos2::new(
-        geo.geoip.max.x - super::render::GEO_BTN_W / 2.0,
-        geo.geoip.center().y,
+        geoip.control.max.x - super::rows::GEO_BTN_W / 2.0,
+        geoip.control.center().y,
     );
     let idle = GeoDbView::default();
     let busy = GeoDbView {

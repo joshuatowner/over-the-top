@@ -199,6 +199,7 @@ impl OverTheTopApp {
     /// are spawned once at startup). GPU strip visibility is probe-driven,
     /// never a settings toggle.
     pub(super) fn paint_settings_shell(&mut self, ui: &mut egui::Ui, screen: egui::Rect) {
+        let was_open = self.overlays.settings_open;
         // FU6: the File Usage shell owns the screen while open (slot
         // contract — see [`paint_sysinfo_shell`]); GN6: the Global Network
         // pop-out owns the slot the same way.
@@ -211,6 +212,13 @@ impl OverTheTopApp {
             if self.overlays.settings_open {
                 self.overlays.sysinfo_open = false;
             }
+        }
+        // S1/P0: the form is a view of the LIVE loaded config — sync the
+        // draft, the save base and the typed buffers on every open edge
+        // (the `,` key, the header gear and the drawer's footer link all
+        // land here), so SAVE never rewrites unexposed keys to defaults.
+        if self.overlays.settings_open && !was_open {
+            self.overlays.settings.sync_from_config(&self.config);
         }
         if !self.overlays.settings_open {
             return;

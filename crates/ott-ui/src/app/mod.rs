@@ -315,8 +315,10 @@ impl OverTheTopApp {
     ) -> Self {
         // Bind before `config` moves into the struct below.
         let history_samples = config.history_samples;
-        // AL4/W1a: the Settings draft is built over defaults; seed the live
-        // bar gate + clock format so a later SAVE cannot clobber them.
+        // AL4/W1a/S1: the Settings draft is built over defaults and seeded
+        // with the live bar gate + clock format; every open edge re-syncs
+        // the draft/base/buffers from the loaded config (see
+        // `paint_settings_shell`), so a later SAVE cannot clobber anything.
         let mut overlays = overlays::Overlays::new();
         overlays.settings.draft.alerts_bar_enabled = config.alerts_bar_enabled;
         overlays.settings.draft.clock_24h = config.clock_24h;

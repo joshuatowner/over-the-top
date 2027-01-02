@@ -166,7 +166,7 @@ impl OverTheTopApp {
                 // section (the drawer yields its slot like every shell).
                 self.alerts_drawer_open = false;
                 self.overlays.sysinfo_open = false;
-                self.overlays.settings.rules_mode = true;
+                self.overlays.settings.set_rules_mode(true);
                 self.overlays.settings_open = true;
             }
         }

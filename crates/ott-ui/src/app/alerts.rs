@@ -248,7 +248,11 @@ impl OverTheTopApp {
     /// path).
     pub(super) fn toggle_alerts_bar(&mut self) {
         self.config.alerts_bar_enabled = !self.config.alerts_bar_enabled;
-        self.overlays.settings.draft.alerts_bar_enabled = self.config.alerts_bar_enabled;
+        // S1/P0: the Settings draft AND the save base mirror the gate —
+        // a later SAVE round-trips the live toggle instead of clobbering it.
+        self.overlays
+            .settings
+            .sync_alerts_bar_gate(self.config.alerts_bar_enabled);
     }
 
     /// AL4: best-effort persistence — saves the live config (with the

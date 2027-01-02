@@ -1,5 +1,5 @@
-//! DF10: the Settings network-interface dropdown — the monochrome HUD popup
-//! that replaces the click-to-cycle selector button.
+//! DF10/S2: the Settings network-interface dropdown — the monochrome HUD
+//! popup that replaces the click-to-cycle selector button.
 //!
 //! Grammar (the alerts drawer's T9 dropdown discipline): the click-away
 //! catcher is allocated after every form control (it wins the hit tie), the
@@ -10,12 +10,17 @@
 //! idle row to primary over the v1 wash. `Esc` closes the popup — the app
 //! layer routes the key here first ([`super::popup_esc_priority`]) so the
 //! shell's own `Esc` handling never fires while the dropdown owns it.
+//!
+//! S2: the panel clamps into the ledger viewport (flipping above when it
+//! cannot fit below), and an overflowing row stack scrolls inside the panel
+//! (the wheel over the panel owns the rows while the ledger freezes behind
+//! it) — a dozen interfaces never escape off-screen.
 
 use eframe::egui::{self, Align2, Color32, Pos2, Rect, Sense, Stroke, StrokeKind, Vec2};
 
 use crate::{theme, widgets::processes};
 
-use super::layout::{interface_popup, FieldRects};
+use super::layout::{self, DropdownPanel, LedgerRects, RowKind};
 use super::render::label_node;
 use super::SettingsState;
 
@@ -29,15 +34,16 @@ pub(super) fn interface_label(name: &str) -> &str {
     }
 }
 
-/// DF10: paints the open dropdown over the form: the `Esc` close, the
-/// click-away catcher, the row hit tests (select + close) and the panel.
-/// Two passes — hit-tests first, painting second (the house discipline: the
-/// painter's immutable borrow of `ui` never outlives a mutable one).
+/// DF10/S2: paints the open dropdown over the frozen ledger: the `Esc`
+/// close, the wheel-driven row scroll, the click-away catcher, the row hit
+/// tests (select + close) and the clamped panel. Two passes — hit-tests
+/// first, painting second (the house discipline: the painter's immutable
+/// borrow of `ui` never outlives a mutable one).
 pub(super) fn paint_interface_popup(
     ui: &mut egui::Ui,
     state: &mut SettingsState,
-    geo: &FieldRects,
-    content: Rect,
+    geo: &LedgerRects,
+    dy: f32,
 ) {
     // Esc closes the dropdown (the app routes the key here first so the
     // shell stays open — DF10's priority contract; this guard also keeps the
@@ -46,25 +52,49 @@ pub(super) fn paint_interface_popup(
         state.interface_popup_open = false;
         return;
     }
-    // The click-away catcher: the whole surface swallows clicks while the
+    // The anchor: the interface row's control box at its scrolled position.
+    let anchor = geo
+        .sections
+        .iter()
+        .flat_map(|s| s.rows.iter())
+        .find(|row| row.kind == RowKind::Interface)
+        .map(|row| row.control.translate(Vec2::new(0.0, dy)))
+        .unwrap_or(geo.body);
+    // The wheel over the panel scrolls the row stack (the ledger's own
+    // ScrollArea is frozen while the dropdown owns the input).
+    let popup =
+        layout::dropdown_panel(anchor, state.interfaces.len(), geo.body, state.popup_scroll);
+    if ui.rect_contains_pointer(popup.panel) {
+        let delta = ui.input(|i| i.smooth_scroll_delta().y);
+        if delta != 0.0 {
+            state.popup_scroll -= delta;
+        }
+    }
+    // Re-derive with the clamped scroll so the rows ride it this frame.
+    let popup =
+        layout::dropdown_panel(anchor, state.interfaces.len(), geo.body, state.popup_scroll);
+    // The click-away catcher: the ledger viewport swallows clicks while the
     // dropdown is open (the rows, allocated after it, win the hit tie — the
     // alerts drawer's absorber pattern). No hover cursor: the catcher is
     // invisible chrome, not a control.
-    let outside = ui.allocate_rect(ui.max_rect(), Sense::click());
-    let popup = interface_popup(geo.interface, state.interfaces.len(), content);
+    let outside = ui.allocate_rect(geo.body, Sense::click());
     // Hit tests first: one click target at a time (egui arbitrates a single
     // `clicked` widget per frame), so the row select and the catcher close
     // never both fire.
     let mut rows = Vec::with_capacity(popup.items.len());
     let mut clicked_row = None;
-    for (i, item) in popup.items.iter().enumerate() {
+    for &(index, item) in &popup.items {
         let resp = ui
-            .allocate_rect(*item, Sense::click())
+            .allocate_rect(item, Sense::click())
             .on_hover_cursor(egui::CursorIcon::PointingHand);
-        let name = state.interfaces.get(i).map(String::as_str).unwrap_or("");
+        let name = state
+            .interfaces
+            .get(index)
+            .map(String::as_str)
+            .unwrap_or("");
         rows.push((resp.hovered(), name == state.draft.network_interface));
         if resp.clicked() {
-            clicked_row = Some(i);
+            clicked_row = Some(index);
         }
     }
     if let Some(name) = clicked_row.and_then(|i| state.interfaces.get(i).cloned()) {
@@ -72,6 +102,12 @@ pub(super) fn paint_interface_popup(
     } else if outside.clicked() {
         state.interface_popup_open = false;
     }
+    paint_panel(ui, state, &popup, &rows);
+}
+
+/// The paint pass: the panel (shadow + body + inside border) and the rows
+/// (hover wash / selected fill, primary-vs-dim ink, ellipsized names).
+fn paint_panel(ui: &egui::Ui, state: &SettingsState, popup: &DropdownPanel, rows: &[(bool, bool)]) {
     let ctx = ui.ctx().clone();
     let painter = ui.painter();
     // The panel: the drawer's sharp drop shadow (+4/+4, black 28%), the
@@ -92,11 +128,10 @@ pub(super) fn paint_interface_popup(
     // The rows: hover wash over the selected-surface fill, primary ink on
     // hover/selected, dim ink at rest; long names ellipsize into the row.
     let font = theme::exo(theme::LABEL_SIZE);
-    for (i, item) in popup.items.iter().enumerate() {
-        let Some(name) = state.interfaces.get(i) else {
+    for ((index, item), &(hovered, selected)) in popup.items.iter().zip(rows) {
+        let Some(name) = state.interfaces.get(*index) else {
             continue;
         };
-        let (hovered, selected) = rows[i];
         let fill = if hovered {
             Some(processes::over(theme::BG, 0.1))
         } else if selected {

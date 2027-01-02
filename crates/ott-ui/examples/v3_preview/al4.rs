@@ -2,8 +2,7 @@
 //! budget): the production dashboard with the unified title bar ON, seeded
 //! with the E19 §12 mock story (one crit-firing disk, one cooldown ping,
 //! one dormant global rule) over the pre-seeded mock provider — the bar's
-//! four chip states (calm / warn / critical / drawer-open) at both anchor
-//! sizes.
+//! alert states (quiet / firing / drawer-open) at both anchor sizes.
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -16,15 +15,17 @@ use ott_ui::app::{OverTheTopApp, ProviderHandle};
 
 use super::PreviewApp;
 
-/// The §12 overlay: the disk rule flips to crit with an instant hold (the
-/// red path), the ping rule gets an instant hold (fire→resolve in two
-/// synthetic ticks), and the bundled battery rule (SA5) takes the overlay's
-/// 20 % threshold by id — with no battery sample on a desktop it reads
-/// `Unavailable` and paints the dormant row.
+/// The §12 overlay: the disk rule gets an instant hold (the red path), the
+/// ping rule gets an instant hold (fire→resolve in two synthetic ticks),
+/// and the bundled battery rule (SA5) takes the overlay's 20 % threshold by
+/// id — with no battery sample on a desktop it reads `Unavailable` and
+/// paints the dormant row.
+///
+/// W5: uses `disk_usage_critical` (the only disk-usage rule after removing
+/// the noisy 90% warn) as the firing fixture.
 const USER_OVERLAY: &str = r#"
 [[rule]]
-id = "disk_usage_high"
-severity = "crit"
+id = "disk_usage_critical"
 for_seconds = 0.0
 
 [[rule]]
@@ -56,7 +57,7 @@ pub(super) fn build_title_bar_on(cc: &mut eframe::CreationContext<'_>) -> Previe
 
 /// T9: the calm runner — warm-up + one settle frame with **no** seeded
 /// engine: the 5s boot warmup keeps every default rule dormant, so the rail
-/// reads an honest dim `0` (the calm chip state).
+/// reads an honest dim `0` (the quiet state).
 pub(super) fn run_t9_calm(harness: &mut Harness<'_, PreviewApp>) {
     while harness.state().cpu_history_len() < PRESEED_SAMPLES {
         harness.step();
@@ -64,24 +65,30 @@ pub(super) fn run_t9_calm(harness: &mut Harness<'_, PreviewApp>) {
     harness.step();
 }
 
-/// T9: the warn seed — one warn firing and no crit: the quiet white/grey
-/// chip state (never red while nothing crit fires). The firing rides the
-/// disk metric (the live mock keeps `sdb2` hot across the settle frame —
-/// a ping-based seed would resolve away on the headless probe's
+/// T9: the warn seed — one warn firing and no crit. W1b: the bar's alert
+/// state is count-driven (any visible instance fires the red group), so
+/// this seed exercises the firing grammar with a warn-severity instance —
+/// the severity ladder lives in the drawer now. The firing rides the disk
+/// metric (the live mock keeps `sdb2` hot across the settle frame — a
+/// ping-based seed would resolve away on the headless probe's
 /// Unavailable/Up reading).
+///
+/// W5: overlays `disk_usage_critical` to warn severity for testing the
+/// warn-state grammar (the only disk-usage rule after removing disk_usage_high).
 pub(super) fn seed_engine_warn() -> AlertEngine {
     let mut engine = AlertEngine::with_user(Some(
-        "[[rule]]\nid = \"disk_usage_high\"\nseverity = \"warn\"\nfor_seconds = 0.0\n",
+        "[[rule]]\nid = \"disk_usage_critical\"\nseverity = \"warn\"\nfor_seconds = 0.0\n",
     ));
     let t0 = Instant::now() + Duration::from_secs(120);
     let mut hot = MetricSnapshot::new();
-    hot.set_scoped(Metric::DiskUsedPct, "sdb2", MetricValue::F(93.9));
+    hot.set_scoped(Metric::DiskUsedPct, "sdb2", MetricValue::F(99.0));
     engine.tick(&hot, t0);
     engine
 }
 
 /// T9: the warn runner — the warm-up, then the warn-only seed and one
-/// settle frame (white/grey chip, no red anywhere).
+/// settle frame (the firing red triangle group over clean borderless
+/// panels).
 pub(super) fn run_t9_warn(harness: &mut Harness<'_, PreviewApp>) {
     while harness.state().cpu_history_len() < PRESEED_SAMPLES {
         harness.step();
@@ -95,9 +102,8 @@ pub(super) fn run_t9_warn(harness: &mut Harness<'_, PreviewApp>) {
 /// T9: the critical runner — warm-up, then seed the §12 story through
 /// synthetic clock offsets (headless frames step in milliseconds — real
 /// time would never reach the 5s boot warmup), then one settle frame: the
-/// live mock (`sdb2` 93.9% ≥ 90%) keeps the crit instance firing while the
-/// rail paints the red chip + dot + `CRIT` token over clean borderless
-/// panels.
+/// live mock (`sdb2` 99% ≥ 98%) keeps the crit instance firing while the
+/// rail paints the firing red triangle group over clean borderless panels.
 pub(super) fn run_t9_crit(harness: &mut Harness<'_, PreviewApp>) {
     while harness.state().cpu_history_len() < PRESEED_SAMPLES {
         harness.step();
@@ -108,16 +114,18 @@ pub(super) fn run_t9_crit(harness: &mut Harness<'_, PreviewApp>) {
     harness.step();
 }
 
-/// T9: the drawer-open runner at an explicit canvas width — the chip click
-/// rides the real trigger (the rail's alerts chip), so the dropdown renders
-/// exactly as a user click would at both anchor sizes.
+/// T9: the drawer-open runner at an explicit canvas width — the alert
+/// group click rides the real trigger (the rail's borderless triangle +
+/// count), so the dropdown renders exactly as a user click would at both
+/// anchor sizes.
 fn run_t9_drawer_at(harness: &mut Harness<'_, PreviewApp>, width: f32) {
     run_t9_crit(harness);
     let ctx = egui::Context::default();
     ctx.set_fonts(ott_ui::theme::font_definitions());
-    let chip = ott_ui::widgets::header::count_chip_rect(
+    let chip = ott_ui::widgets::header::alerts_rect(
         &ctx,
         egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width, 900.0)),
+        1,
     );
     let pos = chip.center();
     harness.hover_at(pos);
@@ -148,10 +156,9 @@ pub(super) fn run_t9_drawer_2560(harness: &mut Harness<'_, PreviewApp>) {
 }
 
 /// The hostname-title target: the production dashboard with the bar ON and
-/// the SysInfo shell opened through the real hostname-title click (the left
-/// title's new interaction — the same seam as the `i` chip / binding). The
-/// title rect is the shared pure layout; the mock identity's hostname is
-/// `ott-demo`.
+/// the SysInfo shell opened through the real title click (the left title's
+/// interaction — the same seam as the `i` binding). The title rect is the
+/// shared pure layout; the mock identity's halves are `ott` / `ott-demo`.
 pub(super) fn run_titlebar_hostname_sysinfo(harness: &mut Harness<'_, PreviewApp>) {
     run_t9_calm(harness);
     let ctx = egui::Context::default();
@@ -159,6 +166,7 @@ pub(super) fn run_titlebar_hostname_sysinfo(harness: &mut Harness<'_, PreviewApp
     let title = ott_ui::widgets::header::title_rect(
         &ctx,
         egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1440.0, 900.0)),
+        "ott",
         "ott-demo",
     );
     let pos = title.center();
@@ -183,15 +191,17 @@ pub(super) fn run_titlebar_hostname_sysinfo(harness: &mut Harness<'_, PreviewApp
 /// the first synthetic tick, the ping rule fires on a down probe and
 /// resolves on the next up probe (its 300s suppression window stays open
 /// for the render). `pub(super)`: the FI1 final-render targets reuse it.
+///
+/// W5: disk usage raised to 99% to fire the 98% disk_usage_critical rule.
 pub(super) fn seed_engine() -> AlertEngine {
     let mut engine = AlertEngine::with_user(Some(USER_OVERLAY));
     let t0 = Instant::now() + Duration::from_secs(120);
     let mut hot = MetricSnapshot::new();
-    hot.set_scoped(Metric::DiskUsedPct, "sdb2", MetricValue::F(93.9));
+    hot.set_scoped(Metric::DiskUsedPct, "sdb2", MetricValue::F(99.0));
     hot.set_scoped(Metric::PingUp, "8.8.8.8", MetricValue::B(false));
     engine.tick(&hot, t0);
     let mut cool = MetricSnapshot::new();
-    cool.set_scoped(Metric::DiskUsedPct, "sdb2", MetricValue::F(93.9));
+    cool.set_scoped(Metric::DiskUsedPct, "sdb2", MetricValue::F(99.0));
     cool.set_scoped(Metric::PingUp, "8.8.8.8", MetricValue::B(true));
     engine.tick(&cool, t0 + Duration::from_secs(1));
     engine

@@ -195,6 +195,41 @@ impl GlobalNetworkState {
         (self.churn_added + self.churn_closed > 0)
             .then(|| format!("60s churn +{} / −{}", self.churn_added, self.churn_closed))
     }
+
+    /// `(EST, LISTEN, UDP, TIME_WAIT)` hero counts (the header meta).
+    pub fn counts(&self) -> (usize, usize, usize, usize) {
+        let mut c = (0usize, 0usize, 0usize, 0usize);
+        for row in &self.rows {
+            match row.row.state {
+                SocketState::Established => c.0 += 1,
+                SocketState::Listen => c.1 += 1,
+                SocketState::Udp => c.2 += 1,
+                SocketState::TimeWait => c.3 += 1,
+                _ => {}
+            }
+        }
+        c
+    }
+
+    /// The header meta line (r2 grammar; NC7 retired the `socket-table
+    /// layer` run — the hero counts stay).
+    pub fn header_meta(&self) -> String {
+        let (est, listen, udp, twait) = self.counts();
+        format!(
+            "{} · user {} · EST {est} · LISTEN {listen} · UDP {udp} · TIME_WAIT {twait}",
+            self.host, self.user
+        )
+    }
+
+    /// The ledger meta (right of the caption): `N of M rows` while a filter
+    /// is active, else `M rows · 1 Hz`.
+    pub fn ledger_meta(&self) -> String {
+        if self.filters.is_active() {
+            format!("{} of {} rows", self.matched().len(), self.rows.len())
+        } else {
+            format!("{} rows · 1 Hz", self.rows.len())
+        }
+    }
 }
 
 /// Ellipsis-truncate `meta` to `avail` px so it never crosses the chip row;

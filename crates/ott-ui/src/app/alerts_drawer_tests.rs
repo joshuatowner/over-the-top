@@ -23,14 +23,17 @@ fn app_with(config: ott_core::Config) -> OverTheTopApp {
     OverTheTopApp::assemble(provider, None, config, probes)
 }
 
-/// The E19 §12 red-path engine (the AL4 test's): `disk_usage_high` flipped
-/// to crit with an instant hold, fired on `sdb2` past the boot warmup.
+/// The E19 §12 red-path engine (the AL4 test's): `disk_usage_critical`
+/// fired on `sdb2` past the boot warmup with an instant hold.
+///
+/// W5: uses `disk_usage_critical` (the only disk-usage rule after removing
+/// the noisy 90% warn) as the firing fixture.
 fn firing_engine() -> AlertEngine {
     let mut engine = AlertEngine::with_user(Some(
-        "[[rule]]\nid = \"disk_usage_high\"\nseverity = \"crit\"\nfor_seconds = 0.0\n",
+        "[[rule]]\nid = \"disk_usage_critical\"\nfor_seconds = 0.0\n",
     ));
     let mut snap = MetricSnapshot::new();
-    snap.set_scoped(Metric::DiskUsedPct, "sdb2", MetricValue::F(93.9));
+    snap.set_scoped(Metric::DiskUsedPct, "sdb2", MetricValue::F(99.0));
     engine.tick(&snap, Instant::now() + Duration::from_secs(120));
     engine
 }
@@ -61,24 +64,25 @@ fn firing_card_grammar_and_ack_key() {
     assert_eq!(data.active.len(), 1, "one firing row: {:?}", data.active);
     let row = &data.active[0];
     assert_eq!(row.kind, ActiveKind::FiringCrit);
-    assert_eq!(row.title, "DISK_USAGE_HIGH");
-    assert_eq!(row.detail, "SDB2 · 93.9%");
+    assert_eq!(row.title, "DISK_USAGE_CRITICAL");
+    assert_eq!(row.detail, "SDB2 · 99%");
     assert!(row.status.starts_with("FIRING "), "got: {}", row.status);
     assert_eq!(row.status_meta, "· FOR 0S · CRIT");
     assert_eq!(
         data.active_keys[0],
-        ("disk_usage_high".to_owned(), Some("sdb2".to_owned()))
+        ("disk_usage_critical".to_owned(), Some("sdb2".to_owned()))
     );
     // The history carries the fire (newest first) with the crit glyph.
     assert_eq!(data.history.len(), 1);
-    assert_eq!(data.history[0].text, "FIRED · DISK_USAGE_HIGH");
+    assert_eq!(data.history[0].text, "FIRED · DISK_USAGE_CRITICAL");
     assert_eq!(data.history[0].glyph, HistoryGlyph::FiredCrit);
     // The footer readout + the engine meta.
     assert_eq!(data.history_count, 1);
     assert_eq!(data.history_cap, 200);
+    // W5: 12 rules after removing disk_usage_high.
     assert!(
         data.engine_meta
-            .starts_with("ENGINE OK · 13 RULES · SINK: NONE"),
+            .starts_with("ENGINE OK · 12 RULES · SINK: NONE"),
         "got: {}",
         data.engine_meta
     );
@@ -146,9 +150,9 @@ fn cooldown_row_and_history_order() {
 fn rule_ledger_and_instant_toggle() {
     let mut app = app_with(ott_core::Config::default());
     let data = app.build_drawer_data();
-    // The full 13-rule SA5 ladder rides the ledger (the drawer's own
-    // fit overflow is the widget's `+N MORE` contract).
-    assert_eq!(data.rules.len(), 13);
+    // W5: the 12-rule ladder after removing disk_usage_high (the drawer's
+    // own fit overflow is the widget's `+N MORE` contract).
+    assert_eq!(data.rules.len(), 12);
     assert_eq!(data.rule_ids[0], "cpu_temp_high");
     assert_eq!(data.rules[0].id, "CPU_TEMP_HIGH");
     assert_eq!(data.rules[0].condition, ">= 90°C · 10S · CRIT · GLOBAL");

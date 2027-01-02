@@ -198,6 +198,37 @@ fn mode_selector_cycles_and_wraps() {
     }
 }
 
+/// W1a: the CLOCK FORMAT toggle flips the draft between 12H and 24H and
+/// clears any stale status line (the same feedback contract as the other
+/// draft edits).
+#[test]
+fn clock_format_toggle_flips_draft() {
+    let mut st = state();
+    assert!(!st.draft.clock_24h, "12-hour is the default");
+    st.status = Some("stale".to_owned());
+    st.cycle_clock_format();
+    assert!(st.draft.clock_24h);
+    assert_eq!(st.status, None, "the edit clears stale feedback");
+    st.cycle_clock_format();
+    assert!(!st.draft.clock_24h);
+}
+
+/// W1a: a headless click on the CLOCK FORMAT box flips the draft (the
+/// same two-pass click harness the geo trigger pins use).
+#[test]
+fn clock_format_click_flips_draft_headless() {
+    use crate::widgets::testutil;
+    let content = Rect::from_min_size(Pos2::ZERO, Vec2::new(1120.0, 611.0));
+    let geo = layout(content);
+    let geo_view = crate::widgets::geo_install::GeoDbView::default();
+    let mut geo_action = None;
+    let mut st = state();
+    testutil::click_at(content, geo.clock_format.center(), |ui| {
+        render_settings(ui, content, &mut st, &geo_view, &mut geo_action);
+    });
+    assert!(st.draft.clock_24h, "the click flipped the draft");
+}
+
 /// The pure layout keeps every control inside the content rect and ordered
 /// (minus left of value left of plus; banner above the button band).
 #[test]
@@ -213,6 +244,7 @@ fn layout_keeps_controls_inside_content() {
         geo.ping,
         geo.web,
         geo.mode,
+        geo.clock_format,
         geo.config_path,
         geo.geoip,
         geo.sunburst.minus,
@@ -237,6 +269,9 @@ fn layout_keeps_controls_inside_content() {
     assert!(geo.sunburst.value.min.y > geo.geoip_note.y);
     assert!(geo.treemap.value.min.y > geo.sunburst.value.min.y);
     assert!(geo.treemap.plus.max.y <= geo.reset.min.y);
+    // W1a: the CLOCK FORMAT toggle rides under the window-mode selector.
+    assert!(geo.clock_format.min.y > geo.mode.max.y);
+    assert_eq!(geo.clock_format.width(), geo.mode.width());
     // Left-to-right order inside a row: value box, `[-]`, `[+]`.
     assert!(geo.poll.value.max.x <= geo.poll.minus.min.x);
     assert!(geo.poll.minus.max.x <= geo.poll.plus.min.x);
@@ -277,6 +312,7 @@ fn controls_report_expected_cursor_icons() {
         ("treemap depth [+]", geo.treemap.plus.center()),
         ("interface selector", geo.interface.center()),
         ("window-mode selector", geo.mode.center()),
+        ("clock-format toggle", geo.clock_format.center()),
         ("RESET DEFAULTS", geo.reset.center()),
         ("SAVE (valid)", geo.save.center()),
     ] {

@@ -11,8 +11,9 @@ use crate::theme;
 use crate::widgets::global_network::clusters::{group_dense, CLUSTER_R};
 
 use super::halo::{
-    bearing_deg, focus_and_idle_halos, halo_radius, idle_halo_layout, roster_slot, sub_line_fan,
-    SlotSide, FOCUS_DIM_INK, HALO_HOT_MAX, HALO_IDLE_MAX, SUB_LEN_BASE, SUB_LEN_K, SUB_MIN_SEP,
+    bearing_deg, focus_and_idle_halos, halo_radius, idle_halo_layout, idle_halo_radius,
+    roster_slot, sub_line_fan, SlotSide, FOCUS_DIM_INK, HALO_HOT_MAX, HALO_IDLE_K, HALO_IDLE_MAX,
+    HALO_R0, HALO_SCALE_COMPACT, HALO_SCALE_FULL, SUB_LEN_BASE, SUB_LEN_K, SUB_MIN_SEP,
 };
 
 /// Angular separation (degrees) between two bearings, in `[0, 180]` (the
@@ -254,16 +255,76 @@ fn the_focus_floor_ink_is_a_quiet_pure_gray() {
 #[test]
 fn idle_halos_skip_honestly_when_neighbors_clash() {
     let spread = vec![(pos2(0.0, 0.0), 4usize), (pos2(40.0, 0.0), 4)];
-    assert_eq!(idle_halo_layout(&spread).len(), 2, "40px apart: both draw");
+    assert_eq!(
+        idle_halo_layout(&spread, HALO_SCALE_FULL).len(),
+        2,
+        "40px apart: both draw"
+    );
     let tight = vec![(pos2(0.0, 0.0), 4usize), (pos2(8.0, 0.0), 4)];
     assert!(
-        idle_halo_layout(&tight).is_empty(),
+        idle_halo_layout(&tight, HALO_SCALE_FULL).is_empty(),
         "8px apart: the rings would clash — both skip"
     );
     assert_eq!(
-        idle_halo_layout(&[(pos2(10.0, 10.0), 9usize)]).len(),
+        idle_halo_layout(&[(pos2(10.0, 10.0), 9usize)], HALO_SCALE_FULL).len(),
         1,
         "a lone hub always draws"
+    );
+}
+
+/// W3: the idle grammar scales per lens — [`HALO_SCALE_FULL`] is
+/// bit-identical to [`halo_radius`]'s idle tier, the compact tune keeps the
+/// shared base term (the marker-hug floor) while compressing the weight
+/// term + clamp, stays monotone in weight, and the clash guard stays honest
+/// at both scales.
+#[test]
+fn the_idle_halo_scales_per_lens() {
+    for &t in &[0usize, 2, 9, 32, 10_000] {
+        assert_eq!(
+            idle_halo_radius(t, HALO_SCALE_FULL),
+            halo_radius(t, false),
+            "the full scale is the verbatim idle tune at {t}"
+        );
+    }
+    // The base term is the shared marker-hug floor — every scale keeps it.
+    assert_eq!(idle_halo_radius(0, HALO_SCALE_COMPACT), HALO_R0);
+    // The weight term + clamp ride 0.7 at the compact scale...
+    assert!(
+        (idle_halo_radius(9, HALO_SCALE_COMPACT)
+            - (HALO_R0 + HALO_IDLE_K * HALO_SCALE_COMPACT * 3.0))
+            .abs()
+            < 1e-4,
+        "the compact √ weight"
+    );
+    assert!(
+        (idle_halo_radius(10_000, HALO_SCALE_COMPACT)
+            - (HALO_R0 + (HALO_IDLE_MAX - HALO_R0) * HALO_SCALE_COMPACT))
+            .abs()
+            < 1e-4,
+        "the compact clamp"
+    );
+    // ...monotone in weight, and the heaviest ring stays under the full
+    // sheet's band (the compact body keeps the ring subtle).
+    assert!(
+        idle_halo_radius(9, HALO_SCALE_COMPACT) < idle_halo_radius(36, HALO_SCALE_COMPACT),
+        "the compact scale stays monotone"
+    );
+    assert!(
+        idle_halo_radius(36, HALO_SCALE_COMPACT) < idle_halo_radius(36, HALO_SCALE_FULL),
+        "the compact weight term compresses"
+    );
+    // The clash guard stays honest at the compact scale too: the spaced pair
+    // draws, the tight pair skips.
+    let spread = vec![(pos2(0.0, 0.0), 4usize), (pos2(40.0, 0.0), 4)];
+    assert_eq!(
+        idle_halo_layout(&spread, HALO_SCALE_COMPACT).len(),
+        2,
+        "40px apart at the compact scale: both draw"
+    );
+    let tight = vec![(pos2(0.0, 0.0), 4usize), (pos2(8.0, 0.0), 4)];
+    assert!(
+        idle_halo_layout(&tight, HALO_SCALE_COMPACT).is_empty(),
+        "8px apart at the compact scale: the rings would clash — both skip"
     );
 }
 

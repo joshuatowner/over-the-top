@@ -247,7 +247,6 @@ fn rules_view_pins_defaults_and_live_state() {
         labels,
         [
             "CPU temperature critical",
-            "Disk usage warning",
             "RAM usage warning",
             "Ping connectivity critical",
             "CPU iowait warning",
@@ -267,44 +266,48 @@ fn rules_view_pins_defaults_and_live_state() {
         .iter()
         .all(|v| v.enabled && !v.firing && v.instances == 0));
 
-    // Fire the disk default (60 s hold, warmup 5 s) → the view goes live.
+    // W5: fire the disk critical rule (98% threshold, 30 s hold, warmup 5 s)
+    // → the view goes live.
     let t0 = base();
     let mut snap = MetricSnapshot::new();
-    snap.set_scoped(Metric::DiskUsedPct, "sda", MetricValue::F(95.0));
+    snap.set_scoped(Metric::DiskUsedPct, "sda", MetricValue::F(99.0));
     engine.tick(&snap, at(t0, 5));
-    engine.tick(&snap, at(t0, 65));
+    engine.tick(&snap, at(t0, 35));
     let views = engine.rules_view();
-    assert!(views[1].instances == 1 && views[1].firing);
+    // disk_usage_critical is now at index 10 (after removing disk_usage_high)
+    assert!(views[10].instances == 1 && views[10].firing);
     // The global rules materialize exactly one (dormant) instance on the
     // first tick — E19 §3.1 "global = exactly one instance"; `disk_busy_watch`
-    // (no `disk_busy_pct` row) and the host rule stay at zero, while both
-    // `disk_used_pct` rules take the sda instance. Nothing but the disk
-    // usage warn fires (95 % ≥ 90 %; the 97 % crit stays dormant).
-    let expected_instances = [1, 1, 1, 0, 1, 1, 1, 0, 1, 1, 1, 1, 1];
+    // (no `disk_busy_pct` row) and the host rule stay at zero, while the
+    // disk_usage_critical rule takes the sda instance.
+    let expected_instances = [1, 1, 0, 1, 1, 1, 0, 1, 1, 1, 1, 1];
     for (view, expected) in views.iter().zip(expected_instances) {
         assert_eq!(view.instances, expected, "{}", view.id);
     }
-    // The firing disk's payload matches the §8 default (90 % ≥, warn).
+    // The firing disk's payload matches the W5 default (98% ≥, crit).
     let alert = &engine.active_alerts()[0];
-    assert_eq!(alert.rule_id, "disk_usage_high");
-    assert_eq!(alert.severity, Severity::Warn);
-    assert_eq!(alert.threshold, 90.0);
+    assert_eq!(alert.rule_id, "disk_usage_critical");
+    assert_eq!(alert.severity, Severity::Crit);
+    assert_eq!(alert.threshold, 98.0);
 }
 
 /// AL4: `with_user` merges the user overlay over the bundled defaults
 /// (E19 §3 field-level overlay by `id`), and `rule()` hands the sink glue
 /// the loaded rule for `NotificationSpec::from_fired`.
+///
+/// W5: uses `disk_usage_critical` (the only disk-usage rule after removing
+/// the noisy 90% warn) as the overlay fixture.
 #[test]
 fn with_user_overlays_defaults_and_rule_accessor_resolves() {
-    let user = "[[rule]]\nid = \"disk_usage_high\"\nseverity = \"crit\"\nfor_seconds = 0.0\n";
+    let user = "[[rule]]\nid = \"disk_usage_critical\"\nfor_seconds = 0.0\n";
     let engine = AlertEngine::with_user(Some(user));
 
     // The bundled ids survive the merge; the disk rule carries the
-    // overlay's crit severity + instant hold (the §12 red-path variant).
+    // overlay's instant hold (the §12 red-path variant).
     let views = engine.rules_view();
     let ids: Vec<&str> = views.iter().map(|v| v.id.as_str()).collect();
     assert_eq!(ids, BUNDLED_IDS);
-    let disk = engine.rule("disk_usage_high").expect("bundled id");
+    let disk = engine.rule("disk_usage_critical").expect("bundled id");
     assert_eq!(disk.severity, Severity::Crit);
     assert_eq!(disk.for_seconds, 0.0);
     // Untouched defaults keep their bundled fields.
@@ -317,9 +320,9 @@ fn with_user_overlays_defaults_and_rule_accessor_resolves() {
     let mut engine = engine;
     let t0 = base();
     let mut snap = MetricSnapshot::new();
-    snap.set_scoped(Metric::DiskUsedPct, "sda", MetricValue::F(91.0));
+    snap.set_scoped(Metric::DiskUsedPct, "sda", MetricValue::F(99.0));
     let events = engine.tick(&snap, at(t0, 5));
-    assert_eq!(summarize(&events), ["fired:disk_usage_high:sda"]);
+    assert_eq!(summarize(&events), ["fired:disk_usage_critical:sda"]);
     let alert = &engine.active_alerts()[0];
     assert_eq!(alert.severity, Severity::Crit);
     // The sink glue renders the spec off the resolved rule.

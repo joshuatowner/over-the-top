@@ -63,6 +63,9 @@ pub struct FieldRects {
     pub web: Rect,
     /// Window-mode selector box (click cycles the four modes).
     pub mode: Rect,
+    /// W1a: the `CLOCK FORMAT` toggle box (under the window-mode
+    /// selector; click flips 12H ⇄ 24H).
+    pub clock_format: Rect,
     /// Config-path readout row.
     pub config_path: Rect,
     /// PA10: the `GEOIP DATABASE` row (status + DOWNLOAD/UPDATE button).
@@ -115,6 +118,12 @@ pub fn layout(content: Rect) -> FieldRects {
         Pos2::new(lx + col_w - SELECT_W, display_title.y + TITLE_BAND + 1.0),
         Vec2::new(SELECT_W, FIELD_H),
     );
+    // W1a: the CLOCK FORMAT toggle rides the DISPLAY section under the
+    // window-mode selector — same right-aligned selector grammar.
+    let clock_format = Rect::from_min_size(
+        Pos2::new(lx + col_w - SELECT_W, mode.max.y + BTN_GAP + 1.0),
+        Vec2::new(SELECT_W, FIELD_H),
+    );
     let right = right_column(rx, col_w, top + TITLE_BAND);
     let save = Rect::from_min_size(
         Pos2::new(content.max.x - SAVE_W, content.max.y - BAND_H),
@@ -138,6 +147,7 @@ pub fn layout(content: Rect) -> FieldRects {
         ping: right.ping,
         web: right.web,
         mode,
+        clock_format,
         config_path: right.config_path,
         geoip: right.geoip,
         geoip_note: right.geoip_note,

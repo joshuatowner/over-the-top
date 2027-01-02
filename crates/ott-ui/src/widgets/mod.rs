@@ -19,9 +19,10 @@ pub mod gpu;
 /// `gpu-shaders` feature: the default CPU `Painter` build never compiles it.
 #[cfg(feature = "gpu-shaders")]
 pub mod gpu_shaders;
-/// T9 (Option 1 — Right Chip Rail): the unified top title bar (the
-/// clickable hostname title + session strip + the state-colored alerts chip
-/// + the shell cluster) that replaced the separate alerts bar.
+/// W1b (Round 4 Option C): the unified top title bar — the 44px chrome band
+/// with the Fastfetch-matched `user@hostname` title (clickable SysInfo
+/// trigger) and the right rail (local clock + borderless alert group +
+/// Gear 4 + Tuck 4) that replaced the separate alerts bar.
 pub mod header;
 pub mod memory;
 pub mod net_status;

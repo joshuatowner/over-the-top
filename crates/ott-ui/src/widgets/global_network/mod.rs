@@ -42,8 +42,8 @@ pub mod globe_3d;
 pub mod hub;
 pub mod ledger;
 pub mod map_2d;
-/// UN5: the PORTS tab body — census strip + search + grouped ledger over
-/// the [`ott_core::net_ports`] view (bind-scope-only chips, NP3 §4).
+/// W2: the PORTS tab body — the OPT 1 ultra-clean sortable table over
+/// the [`ott_core::net_ports`] view (port-first, inline filter only).
 pub mod ports;
 /// WF2: the approved `b1` Wi-Fi tab body — association / signal sparkline /
 /// link rate / frame counters / channel busy% radar / scan-cache ledger
@@ -93,7 +93,7 @@ mod tests;
 use eframe::egui::{self, pos2, Rect, Vec2};
 use ott_core::{
     owner_coverage, GeoResolver, GeoStatus, MockGeoDb, MockSocketProvider, OwnerCoverage,
-    SocketProvider, SocketRow, SocketState,
+    SocketProvider, SocketRow,
 };
 
 /// The shell title (r2 title-bar grammar).
@@ -146,6 +146,10 @@ pub struct GlobalNetworkState {
     /// survives [`refresh_sample`](Self::refresh_sample) like the filters;
     /// empty = no filter, the full grouped ledger).
     ports_query: String,
+    /// W2: the PORTS tab's sort direction (user-owned surface state —
+    /// survives [`refresh_sample`](Self::refresh_sample); `false` =
+    /// ascending port order, the OPT 1 default).
+    ports_sort_desc: bool,
     /// NC5: the dynamic home `(lat, lon)` the locator resolved from the
     /// host's cached public IP through the bundled DB-IP city table;
     /// `None` (pending/unresolved) rides the design default home.
@@ -184,6 +188,7 @@ impl GlobalNetworkState {
             map2d: map_2d::Map2DView::default(),
             hub_tab: HubTab::default(),
             ports_query: String::new(),
+            ports_sort_desc: false,
             home: None,
             ledger_hover: None,
         }
@@ -250,6 +255,17 @@ impl GlobalNetworkState {
     /// UN5: the PORTS tab's search query (read seam).
     pub fn ports_query(&self) -> &str {
         &self.ports_query
+    }
+
+    /// W2: the PORTS tab's sort direction (read seam).
+    pub fn ports_sort_desc(&self) -> bool {
+        self.ports_sort_desc
+    }
+
+    /// W2: flip the PORTS tab's sort direction (the PORT header click
+    /// seam).
+    pub fn toggle_ports_sort(&mut self) {
+        self.ports_sort_desc = !self.ports_sort_desc;
     }
 
     /// NC5: the home `(lat, lon)` every lens paints through — the
@@ -375,41 +391,6 @@ impl GlobalNetworkState {
             .filter(|(_, r)| self.filters.matches(r))
             .map(|(i, _)| i)
             .collect()
-    }
-
-    /// `(EST, LISTEN, UDP, TIME_WAIT)` hero counts (the header meta).
-    pub fn counts(&self) -> (usize, usize, usize, usize) {
-        let mut c = (0usize, 0usize, 0usize, 0usize);
-        for row in &self.rows {
-            match row.row.state {
-                SocketState::Established => c.0 += 1,
-                SocketState::Listen => c.1 += 1,
-                SocketState::Udp => c.2 += 1,
-                SocketState::TimeWait => c.3 += 1,
-                _ => {}
-            }
-        }
-        c
-    }
-
-    /// The header meta line (r2 grammar; NC7 retired the `socket-table
-    /// layer` run — the hero counts stay).
-    pub fn header_meta(&self) -> String {
-        let (est, listen, udp, twait) = self.counts();
-        format!(
-            "{} · user {} · EST {est} · LISTEN {listen} · UDP {udp} · TIME_WAIT {twait}",
-            self.host, self.user
-        )
-    }
-
-    /// The ledger meta (right of the caption): `N of M rows` while a filter
-    /// is active, else `M rows · 1 Hz`.
-    pub fn ledger_meta(&self) -> String {
-        if self.filters.is_active() {
-            format!("{} of {} rows", self.matched().len(), self.rows.len())
-        } else {
-            format!("{} rows · 1 Hz", self.rows.len())
-        }
     }
 }
 

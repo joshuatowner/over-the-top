@@ -93,7 +93,7 @@ scope = "global"
 id = "disk_usage_critical"
 metric = "disk_used_pct"
 op = ">="
-threshold = 97.0
+threshold = 98.0
 for_seconds = 30.0
 cooldown_seconds = 3600.0
 severity = "crit"

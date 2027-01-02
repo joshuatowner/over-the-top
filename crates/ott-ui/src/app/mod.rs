@@ -320,10 +320,11 @@ impl OverTheTopApp {
     ) -> Self {
         // Bind before `config` moves into the struct below.
         let history_samples = config.history_samples;
-        // AL4: the Settings draft is built over defaults; seed the live bar
-        // gate so a later SAVE cannot clobber the persisted toggle.
+        // AL4/W1a: the Settings draft is built over defaults; seed the live
+        // bar gate + clock format so a later SAVE cannot clobber them.
         let mut overlays = overlays::Overlays::new();
         overlays.settings.draft.alerts_bar_enabled = config.alerts_bar_enabled;
+        overlays.settings.draft.clock_24h = config.clock_24h;
         Self {
             // O3: badge fades are tied to the configured probe cadences.
             net_status: widgets::net_status::NetStatusState::with_intervals(
@@ -337,9 +338,8 @@ impl OverTheTopApp {
             memory_cell_meshes: widgets::memory::CellMeshCache::default(),
             process_groups: Vec::new(),
             process_sort: ott_core::ProcessSort::default(),
-            // S4: fresh form over defaults; the platform config path + any
-            // startup diagnostic are attached by the constructors above.
-            // AL4: the bar gate is seeded from the live config above.
+            // S4: fresh form over defaults; path + diagnostic attach in the
+            // constructors above. AL4 bar gate + W1a clock seed from config.
             overlays,
             network: widgets::network::NetworkState::new(network_bandwidth_interval(&config)),
             disk_partitions: Vec::new(),

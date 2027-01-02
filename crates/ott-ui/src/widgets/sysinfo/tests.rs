@@ -193,13 +193,13 @@ fn scroll_content_carries_the_hero_card_first() {
     let sections = grouped_sections(&snap);
     assert_eq!(
         ledger::grid_height(&sections, &compact, 2),
-        504.0,
-        "the balanced Var C split lands the hardware column at 504"
+        525.0,
+        "the balanced Var C split lands the hardware column at 525"
     );
     let card_h = hero::hero_card_height(6);
     assert_eq!(
         scroll_content_height(&snap, &compact, 920.0),
-        card_h + HERO_GRID_GAP + 504.0
+        card_h + HERO_GRID_GAP + 525.0
     );
     // Starved rect: the content overflows the scroll viewport, so the hero
     // card (first content) is reachable by scrolling away.
@@ -235,8 +235,8 @@ fn fitted_height_tracks_sections_and_disk_rows() {
         9.0 * compact.row_pitch,
         "nine more disks add nine row pitches to the storage column"
     );
-    // 320 + 9·23 = 527 > 504 → the grid now follows the disk column.
-    assert_eq!(ledger::grid_height(&busy_sections, &compact, 2), 527.0);
+    // 329 + 9·24.5 = 549.5 > 525 → the grid now follows the disk column.
+    assert_eq!(ledger::grid_height(&busy_sections, &compact, 2), 549.5);
 }
 
 /// SI2/SI3: the value zone clamps per column width so the 640px reference's

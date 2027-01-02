@@ -17,6 +17,13 @@
 //! lenses ride one source. Monochrome discipline: the halo / sub-line inks
 //! are the existing silver tier, the focus floor is [`theme::GUIDE_PRIMARY`]
 //! — no new ink, no color.
+//!
+//! W3: the idle grammar scales per lens — [`idle_halo_radius`] /
+//! [`idle_halo_layout`] / [`paint_idle_halos`] take a lens scale: the full
+//! sheet + the globe ride [`HALO_SCALE_FULL`] (bit-identical to the tune the
+//! √ grammar was calibrated at), the compact embedded mini-map rides
+//! [`HALO_SCALE_COMPACT`] so the heaviest ring stays subtle over the ~118px
+//! body (the shared base term keeps every ring clear of the hub marker).
 
 use eframe::egui::{self, Align2, Color32, Pos2, Rect, Stroke, StrokeKind, Vec2};
 
@@ -63,6 +70,18 @@ pub const HALO_MARKER_R: f32 = 5.5;
 /// tier (`#4D4D4D` — one step below the dim-not-hide `#5C5C5C`), so the
 /// hovered cluster pops cleanly without introducing any color.
 pub const FOCUS_DIM_INK: Color32 = theme::GUIDE_PRIMARY;
+/// W3: the full-sheet lens scale — the 2D map + the globe ride `1.0`, the
+/// tune the √ grammar was calibrated at (idle: `3.0 + 0.8·√total`, clamped
+/// at [`HALO_IDLE_MAX`]).
+pub const HALO_SCALE_FULL: f32 = 1.0;
+/// W3: the compact embedded lens's idle-halo tune — the ~360×118px mini-map
+/// body is a fraction of the full sheet's, so the weight term + clamp ride
+/// `0.7×` (heaviest ring 7.2px instead of 9.0) while the shared base term
+/// stays verbatim: the base is the marker-hug floor (every ring clears the
+/// 3px hub marker ring — the shared px marker grammar at every lens scale),
+/// and the compressed weight band keeps more rings drawable at the compact
+/// scale's denser hub spacing (the clash guard skips less).
+pub const HALO_SCALE_COMPACT: f32 = 0.7;
 
 /// The weighted halo ring radius (px) for a cluster's aggregated connection
 /// count: √-scaled so weight reads at a glance without the busiest metro
@@ -77,6 +96,18 @@ pub fn halo_radius(total: usize, hovered: bool) -> f32 {
     } else {
         (HALO_R0 + HALO_IDLE_K * root).min(HALO_IDLE_MAX)
     }
+}
+
+/// W3: the idle halo ring radius (px) at a lens scale — the shared √ grammar
+/// with the weight term + clamp riding `scale` while the base term stays
+/// verbatim (the base is the marker-hug floor: every ring clears the 3px hub
+/// marker ring at every lens scale). [`HALO_SCALE_FULL`] is bit-identical to
+/// [`halo_radius`]'s idle tier; [`HALO_SCALE_COMPACT`] compresses the weight
+/// band for the compact embedded mini-map.
+pub fn idle_halo_radius(total: usize, scale: f32) -> f32 {
+    let root = (total as f32).sqrt();
+    let max = HALO_R0 + (HALO_IDLE_MAX - HALO_R0) * scale;
+    (HALO_R0 + HALO_IDLE_K * scale * root).min(max)
 }
 
 /// The screen-space bearing hub → `p` (degrees, `0°` = east, clockwise with
@@ -153,14 +184,17 @@ pub fn sub_line_fan(hub: Pos2, members: &[(usize, Pos2, usize)]) -> Vec<SubLine>
 }
 
 /// The idle halo layout: one ring per multi-city entry (`(hub position,
-/// aggregated connections)`), in entry order. An entry skips honestly when
-/// its ring would clash with another cluster's ring (within [`HALO_CLEAR`])
-/// or swallow its hub marker (within [`HALO_MARKER_R`]) — nearby hubs never
-/// collide; the weight story still rides the hover bloom + the ledger.
-pub fn idle_halo_layout(entries: &[(Pos2, usize)]) -> Vec<(Pos2, f32)> {
+/// aggregated connections)`), in entry order, at the lens scale `scale`
+/// (W3: [`idle_halo_radius`] — [`HALO_SCALE_FULL`] verbatim,
+/// [`HALO_SCALE_COMPACT`] for the compact mini-map). An entry skips honestly
+/// when its ring would clash with another cluster's ring (within
+/// [`HALO_CLEAR`]) or swallow its hub marker (within [`HALO_MARKER_R`]) —
+/// nearby hubs never collide; the weight story still rides the hover bloom +
+/// the ledger.
+pub fn idle_halo_layout(entries: &[(Pos2, usize)], scale: f32) -> Vec<(Pos2, f32)> {
     let radii: Vec<f32> = entries
         .iter()
-        .map(|&(_, t)| halo_radius(t, false))
+        .map(|&(_, t)| idle_halo_radius(t, scale))
         .collect();
     let mut out: Vec<(Pos2, f32)> = Vec::new();
     for (i, &(at, _)) in entries.iter().enumerate() {
@@ -285,12 +319,20 @@ pub fn roster_panel_size(ctx: &egui::Context, lines: &[String]) -> Vec2 {
 }
 
 /// The idle weighted halos: a subtle √-weighted silver ring around each
-/// multi-city hub (the rest tier). Under an active hover focus the non-
-/// hovered clusters' rings step down to [`FOCUS_DIM_INK`] with their trunks
-/// and markers (the focus floor), so the hovered hub pops cleanly.
-pub fn paint_idle_halos(painter: &egui::Painter, entries: &[(Pos2, usize)], focus: bool) {
+/// multi-city hub (the rest tier), at the lens scale `scale` (W3:
+/// [`HALO_SCALE_FULL`] for the full sheet + the globe,
+/// [`HALO_SCALE_COMPACT`] for the compact embedded mini-map). Under an
+/// active hover focus the non-hovered clusters' rings step down to
+/// [`FOCUS_DIM_INK`] with their trunks and markers (the focus floor), so the
+/// hovered hub pops cleanly.
+pub fn paint_idle_halos(
+    painter: &egui::Painter,
+    entries: &[(Pos2, usize)],
+    focus: bool,
+    scale: f32,
+) {
     let ink = if focus { FOCUS_DIM_INK } else { ARC_SOFT };
-    for (at, r) in idle_halo_layout(entries) {
+    for (at, r) in idle_halo_layout(entries, scale) {
         painter.circle_stroke(at, r, Stroke::new(1.0, ink));
     }
 }

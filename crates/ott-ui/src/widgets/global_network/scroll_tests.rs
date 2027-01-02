@@ -210,11 +210,11 @@ fn ports_busy_view() -> ott_core::net_ports::PortsView {
     ott_core::net_ports::build_ports_view(&rows, &[])
 }
 
-/// U1: the PORTS ledger paints every matched group inside the scroll
-/// viewport — the silent row break is gone (all 63 groups' owner cells are
-/// painted), the honest census / column header / footnote survive, and the
-/// rows' clips ride the ledger body band (below the pinned header, above
-/// the pinned footnote).
+/// U1 + W2: the PORTS tab paints every matched group inside the scroll
+/// viewport — the OPT 1 declutter retired the census strip / bind-scope +
+/// IANA chips / `STATE` column / pinned footnote, the sortable header row
+/// survives, and every group's cells paint with their clips riding the
+/// body band below the pinned header.
 #[test]
 fn ports_paints_every_group_inside_the_scroll_viewport() {
     let view = ports_busy_view();
@@ -228,21 +228,46 @@ fn ports_paints_every_group_inside_the_scroll_viewport() {
         !all.iter().any(|t| t.contains("NO LISTENER")),
         "63 groups must never read as the empty zero"
     );
-    assert!(all.iter().any(|t| t.starts_with("63 SOCKETS")));
-    let body_top = ports::CENSUS_H + ports::SEARCH_H + ports::SECTION_GAP + ports::COLS_H;
-    for group in &view.groups {
-        let owner = ports::owner_cell(group);
-        let Some((_, clip)) = texts.iter().find(|(t, _)| *t == owner) else {
-            panic!(
-                "group {:?} owner {owner:?} never painted — truncated",
-                group.lport
-            );
-        };
+    // W2: the retired census / chips / STATE column / footnote stay gone.
+    for retired in [
+        "SOCKETS",
+        "BIND SCOPE",
+        "WELL-KNOWN",
+        "REGISTERED",
+        "DYNAMIC",
+        "SEARCH",
+        "LISTEN",
+        "UDP · UNCONN",
+        "DISPLAY ONLY",
+    ] {
         assert!(
-            clip.min.y >= body_top - 2.0 && clip.max.y <= rect.max.y - ports::FOOT_H + 2.0,
-            "group {:?} owner escapes the ledger body band: {clip:?}",
-            group.lport
+            !all.iter().any(|t| t.contains(retired)),
+            "the retired {retired:?} chrome must stay gone: {all:?}"
         );
     }
-    assert!(all.contains(&"BIND SCOPE"));
+    // The OPT 1 header row survives.
+    for head in ["PORT", "PROTO", "BIND", "PROCESS", "PID"] {
+        assert!(
+            all.contains(&head),
+            "the {head:?} header must paint: {all:?}"
+        );
+    }
+    // Every group's cells paint inside the body band (below the header).
+    let body_top = ports::COLS_H;
+    for group in &view.groups {
+        let port = group.lport.to_string();
+        let proto = ports::proto_label(group.proto).to_owned();
+        let proc = ports::process_cell(group);
+        let pid = ports::pid_cell(group);
+        for cell in [&port, &proto, &proc, &pid] {
+            let hits: Vec<&(String, Rect)> = texts.iter().filter(|(t, _)| t == cell).collect();
+            assert!(!hits.is_empty(), "cell {cell:?} never painted — truncated");
+            for (_, clip) in hits {
+                assert!(
+                    clip.min.y >= body_top - 2.0 && clip.max.y <= rect.max.y + 2.0,
+                    "cell {cell:?} escapes the body band: {clip:?}"
+                );
+            }
+        }
+    }
 }

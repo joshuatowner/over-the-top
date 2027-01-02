@@ -199,6 +199,13 @@ impl SettingsState {
         self.status = None;
     }
 
+    /// W1a: the `CLOCK FORMAT` toggle — flips the draft between 12-hour
+    /// (`false`, `5:15 PM`) and 24-hour (`true`, `17:15`) wall clock.
+    pub fn cycle_clock_format(&mut self) {
+        self.draft.clock_24h = !self.draft.clock_24h;
+        self.status = None;
+    }
+
     /// RESET DEFAULTS: restore the draft (the on-disk file stays until SAVE).
     pub fn reset_defaults(&mut self) {
         self.draft = Config::default();

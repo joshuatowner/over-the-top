@@ -9,9 +9,11 @@ use super::{AlertEngine, AlertEvent};
 /// originals followed by the nine ALERTS_V2_SPEC §6 additions. The pinned
 /// contract for the config/engine surface tests — a ladder edit that moves
 /// or drops an id fails them.
-pub const BUNDLED_IDS: [&str; 13] = [
+///
+/// W5: `disk_usage_high` (90% warn) removed — the single disk-usage alert
+/// is now `disk_usage_critical` at 98%.
+pub const BUNDLED_IDS: [&str; 12] = [
     "cpu_temp_high",
-    "disk_usage_high",
     "ram_usage_high",
     "network_down",
     "cpu_iowait_watch",

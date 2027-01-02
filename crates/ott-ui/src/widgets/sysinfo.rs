@@ -98,23 +98,24 @@ pub struct LedgerRhythm {
 }
 
 impl LedgerRhythm {
-    /// Compact ladder: the Alt 3 modal spec sheet, tightened in v0.13.9
-    /// (F5): the 23px pitch sheds the fitted sheet's vertical slack while
-    /// every 12px row stays fully legible.
+    /// Compact ladder: the Alt 3 modal spec sheet, eased in v0.13.10 (W4):
+    /// the 24.5px pitch restores legible breathing room below F5's compression
+    /// while every 12px row stays fully legible.
     pub const COMPACT: Self = Self {
-        row_pitch: 23.0,
-        section_gap: 14.0,
+        row_pitch: 24.5,
+        section_gap: 16.0,
         title_size: theme::TITLE_SIZE,
         row_size: theme::LABEL_SIZE,
         value_zone: 210.0,
         col_gap: 20.0,
         footer: FOOTER_COMPACT,
     };
-    /// Roomy ladder: the full-viewport HUD layout (D2 alt 2), tightened in
-    /// v0.13.9 (F5) so tall/expanded surfaces shed their huge vertical gaps.
+    /// Roomy ladder: the full-viewport HUD layout (D2 alt 2), eased in
+    /// v0.13.10 (W4) so tall/expanded surfaces regain comfortable vertical
+    /// rhythm after F5's compression.
     pub const ROOMY: Self = Self {
-        row_pitch: 26.0,
-        section_gap: 20.0,
+        row_pitch: 28.0,
+        section_gap: 22.0,
         title_size: theme::TITLE_SIZE,
         row_size: theme::LABEL_SIZE,
         value_zone: 280.0,

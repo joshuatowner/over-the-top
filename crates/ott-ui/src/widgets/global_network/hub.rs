@@ -11,8 +11,8 @@
 //! - **NC6 declutter:** the `LINK / PING / LIS` summary band (SYNTHESIS
 //!   §3.3) is retired — the hub opens straight onto the tab bar. The
 //!   readings it carried stay on their own lanes (the dashboard's net
-//!   widget, the DIAG tab, the PORTS census chip); nothing is lost, the
-//!   top strip is simply gone.
+//!   widget, the DIAG tab); nothing is lost, the top strip is simply gone
+//!   (W2 retired the PORTS census chip with the OPT 1 declutter).
 //! - **Wi-Fi auto-hide (SYNTHESIS §4):** the `WI-FI` tab disappears
 //!   unless [`ott_core::net_wifi`] confirms an 802.11 interface — never
 //!   a dimmed-empty tab, never a stub. `Absent` and `Unsupported` both

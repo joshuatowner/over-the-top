@@ -30,16 +30,9 @@ severity = "crit"
 desktop_notify = true
 scope = "global"
 
-[[rule]]
-id = "disk_usage_high"
-metric = "disk_used_pct"
-op = ">="
-threshold = 90.0
-for_seconds = 60.0
-cooldown_seconds = 3600.0
-severity = "warn"
-desktop_notify = true
-scope = "disk"
+# W5: disk_usage_high (90% warn) removed — large drives at 90% no longer
+# fire; the single disk_usage_critical rule at 98% is the only disk-usage
+# alert. Users who want a lower warn can add their own rule via alerts.toml.
 
 [[rule]]
 id = "ram_usage_high"
@@ -150,7 +143,7 @@ scope = "global"
 id = "disk_usage_critical"
 metric = "disk_used_pct"
 op = ">="
-threshold = 97.0
+threshold = 98.0
 for_seconds = 30.0
 cooldown_seconds = 3600.0
 severity = "crit"

@@ -22,9 +22,9 @@ fn bundled_defaults_pin_the_sa5_ladder() {
     );
     assert_eq!(ids(&loaded), BUNDLED_IDS);
     pin_cpu_temp_default(&loaded.rules[0]);
-    pin_disk_default(&loaded.rules[1]);
-    pin_ram_default(&loaded.rules[2]);
-    pin_network_down_default(&loaded.rules[3]);
+    // W5: disk_usage_high (90% warn) removed; rules[1] is now ram_usage_high.
+    pin_ram_default(&loaded.rules[1]);
+    pin_network_down_default(&loaded.rules[2]);
 }
 
 fn pin_cpu_temp_default(rule: &super::rule::Rule) {
@@ -36,15 +36,6 @@ fn pin_cpu_temp_default(rule: &super::rule::Rule) {
     assert_eq!(rule.severity, Severity::Crit);
     assert!(rule.desktop_notify && rule.enabled);
     assert_eq!(rule.scope, Scope::Global);
-}
-
-fn pin_disk_default(rule: &super::rule::Rule) {
-    assert_eq!(rule.metric, Metric::DiskUsedPct);
-    assert_eq!(rule.op, Op::Ge);
-    assert_eq!(rule.threshold, Threshold::F(90.0));
-    assert_eq!((rule.for_seconds, rule.cooldown_seconds), (60.0, 3600.0));
-    assert_eq!(rule.severity, Severity::Warn);
-    assert_eq!(rule.scope, Scope::Disk);
 }
 
 fn pin_ram_default(rule: &super::rule::Rule) {
@@ -362,18 +353,22 @@ fn upsert_into_missing_document_round_trips_through_the_loader() {
         "the message template survives the round trip"
     );
     // The bundled defaults are untouched underneath.
-    assert!(loaded.rules.iter().any(|r| r.id == "disk_usage_high"));
+    // W5: disk_usage_high removed; check for disk_usage_critical instead.
+    assert!(loaded.rules.iter().any(|r| r.id == "disk_usage_critical"));
 }
 
 /// Upsert over an existing `id` replaces that entry in place (one entry,
 /// the new value) and keeps every other rule + the `[engine]` table.
+///
+/// W5: uses `disk_usage_critical` (the only disk-usage rule after removing
+/// the noisy 90% warn) as the upsert fixture.
 #[test]
 fn upsert_replaces_by_id_and_preserves_the_rest() {
     let existing = "[engine]\nwarmup_seconds = 9.0\n\n\
-        [[rule]]\nid = \"disk_usage_high\"\nthreshold = 80.0\n\n\
+        [[rule]]\nid = \"disk_usage_critical\"\nthreshold = 95.0\n\n\
         [[rule]]\nid = \"custom_keep\"\nmetric = \"ram_used_pct\"\nop = \">=\"\nthreshold = 70.0\nseverity = \"warn\"\n";
     let out =
-        super::config::upsert_user_rule(Some(existing), &sample_rule("disk_usage_high", 95.0))
+        super::config::upsert_user_rule(Some(existing), &sample_rule("disk_usage_critical", 99.0))
             .expect("a parseable document upserts");
     let entries = out.matches("[[rule]]").count();
     assert_eq!(entries, 2, "replace-in-place keeps two entries, got: {out}");
@@ -388,9 +383,9 @@ fn upsert_replaces_by_id_and_preserves_the_rest() {
     let disk = loaded
         .rules
         .iter()
-        .find(|r| r.id == "disk_usage_high")
+        .find(|r| r.id == "disk_usage_critical")
         .expect("the edited default survives");
-    assert_eq!(disk.threshold, Threshold::F(95.0));
+    assert_eq!(disk.threshold, Threshold::F(99.0));
     // The untouched custom rule still merges (appended over the defaults).
     assert!(loaded.rules.iter().any(|r| r.id == "custom_keep"));
 }

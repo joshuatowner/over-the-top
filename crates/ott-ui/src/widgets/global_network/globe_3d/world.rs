@@ -109,7 +109,8 @@ pub(super) fn paint_globe(
     // the single-target grammar) + the idle weighted-halo entries, riding
     // the 2D map's grammar (one source, `map_2d::halo`).
     let (focus, halo_entries) = halo::focus_and_idle_halos(&dense, hot, |i| plan.near[i].at);
-    halo::paint_idle_halos(&painter, &halo_entries, focus.is_some());
+    let floor = focus.is_some();
+    halo::paint_idle_halos(&painter, &halo_entries, floor, halo::HALO_SCALE_FULL);
     // G2 fix 2: a far-side destination's great circle still draws its visible
     // near-side stretch — the run wraps from the home up to the horizon limb,
     // so rotating the globe reveals arcs continuing around the back of the
@@ -119,13 +120,13 @@ pub(super) fn paint_globe(
     // (their landings stay occluded), so they keep drawing per destination —
     // AB3: they step down to the focus floor with the other non-hot trunks.
     if home.is_some() {
-        paint_far_stubs(&painter, ortho, home_geo, plan, focus.is_some());
+        paint_far_stubs(&painter, ortho, home_geo, plan, floor);
     }
     for (i, arc) in plan.near.iter().enumerate() {
         if !drawn[i] {
             continue;
         }
-        let (ink, w) = if focus.is_some() && !hot_of(i) {
+        let (ink, w) = if floor && !hot_of(i) {
             (halo::FOCUS_DIM_INK, 1.0)
         } else {
             arc_style(trunk_crisp[dense.cluster(i)], hot_of(i))
@@ -150,7 +151,7 @@ pub(super) fn paint_globe(
         plan,
         &dense,
         &hot_of,
-        focus.is_some(),
+        floor,
         &mut placed,
         &mut labelled,
     );

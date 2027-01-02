@@ -1,7 +1,8 @@
-//! T9 widget tests: the right chip rail grammar pinning (chip state tones,
-//! right-anchored flow, zero-overlap at both anchors + a cramped canvas, the
-//! session-strip degradation), the chip + hostname-title hit dispatch and the
-//! pointing-hand cursor — the headless two-pass helpers from
+//! W1b widget tests: the Round 4 Option C grammar pinning — the quiet/firing
+//! alert ladder, the right-anchored rail flow (clock → alerts → gear → tuck
+//! at the uniform rhythm, zero overlap), the `user@hostname` title
+//! resolution, the hit dispatch + pointing-hand cursor and the harmonized
+//! one-pen icon geometry. The headless two-pass helpers from
 //! [`crate::widgets::testutil`] stand in for the wgpu snapshot suite.
 
 use eframe::egui::{self, Pos2, Rect, Vec2};
@@ -20,165 +21,99 @@ fn screen(width: f32) -> Rect {
     Rect::from_min_size(Pos2::ZERO, Vec2::new(width, 900.0))
 }
 
-/// The standard test frame: the mock machine's hostname title over the
-/// given rail state (the hostname is the app-side identity; the widget
-/// only lays out + paints what it is handed).
-fn frame<'a>(count: usize, crit: bool, session: &'a str) -> HeaderFrame<'a> {
+/// The standard test frame: the mock machine's `ott@ott-demo` title over
+/// the given rail state (the identity is the app-side; the widget only lays
+/// out + paints what it is handed).
+fn frame<'a>(count: usize, clock: &'a str) -> HeaderFrame<'a> {
     HeaderFrame {
         count,
-        crit,
-        session,
+        clock,
+        username: "ott",
         hostname: "ott-demo",
     }
 }
 
-/// The chip state ladder, pinned: calm dims, warn stays white/grey (never
-/// red), critical owns the only red on the bar (E19 §12).
+/// W1b: the band steps up to the Round 4 44px reservation — the bar height
+/// and the layout slot are the same number by construction.
 #[test]
-fn chip_state_ladder_steps_calm_warn_critical() {
-    assert_eq!(ChipState::of(0, false), ChipState::Calm);
-    assert_eq!(ChipState::of(2, false), ChipState::Warn);
-    assert_eq!(ChipState::of(1, true), ChipState::Critical);
-    assert_eq!(ChipState::of(0, true), ChipState::Critical);
-
-    assert_eq!(ChipState::Calm.frame(), theme::GUIDE_PRIMARY);
-    assert_eq!(ChipState::Calm.digit(), theme::INK_DIM);
-    assert_eq!(ChipState::Warn.frame(), theme::INK_SUB);
-    assert_eq!(ChipState::Warn.digit(), theme::INK_PRIMARY);
-    assert_eq!(ChipState::Critical.frame(), theme::ERROR);
-    assert_eq!(ChipState::Critical.digit(), theme::INK_PRIMARY);
+fn bar_height_is_the_round_4_band() {
+    assert_eq!(BAR_HEIGHT, 44.0);
+    assert_eq!(BAR_HEIGHT, layout::TOP_BAR_HEIGHT);
 }
 
-/// The right cluster: three 18×18 chips with 8px gaps, right-anchored at
-/// the dashboard's outer lattice margin, centred in the band.
+/// The alert state ladder, pinned: quiet (0) keeps the hollow dim grammar,
+/// any firing count owns the bar's only `#c40606` (E19 §12).
 #[test]
-fn cluster_rects_are_right_anchored() {
-    let [info, gear, close] = cluster_rects(screen(1440.0));
-    for rect in [info, gear, close] {
-        assert_eq!(rect.width(), CLUSTER_CHIP);
-        assert_eq!(rect.height(), CLUSTER_CHIP);
-        assert_eq!(rect.min.y, CHIP_Y);
+fn alert_state_ladder_steps_quiet_firing() {
+    assert_eq!(AlertState::of(0), AlertState::Quiet);
+    assert_eq!(AlertState::of(1), AlertState::Firing);
+    assert_eq!(AlertState::of(12), AlertState::Firing);
+    assert_eq!(AlertState::Quiet.ink(), theme::INK_DIM);
+    assert_eq!(AlertState::Firing.ink(), theme::ERROR);
+}
+
+/// The right rail's icon boxes: two 16px hit boxes at the uniform 16px gap,
+/// right-anchored at the dashboard's outer lattice margin, centred in the
+/// band (tuck rightmost, gear left of it).
+#[test]
+fn rail_icons_are_right_anchored() {
+    let scr = screen(1440.0);
+    let [tuck, gear] = [tuck_rect(scr), gear_rect(scr)];
+    for rect in [tuck, gear] {
+        assert_eq!(rect.width(), ICON_HIT);
+        assert_eq!(rect.height(), ICON_HIT);
+        assert_eq!(rect.center().y, BAR_HEIGHT / 2.0);
     }
-    assert!((close.max.x - (1440.0 - outer_inset(1440.0))).abs() < 0.01);
-    assert!((gear.min.x - (close.min.x - CHIP_GAP - CLUSTER_CHIP)).abs() < 0.01);
-    assert!((info.min.x - (gear.min.x - CHIP_GAP - CLUSTER_CHIP)).abs() < 0.01);
+    let inset = outer_inset(1440.0);
+    assert!((tuck.max.x - (1440.0 - inset)).abs() < 0.01);
+    assert!((gear.max.x - (tuck.min.x - RAIL_GAP)).abs() < 0.01);
+    assert!((tuck.min.x - gear.max.x - RAIL_GAP).abs() < 0.01);
 }
 
-/// The count chip: 24×18, right-anchored left of the `i` cluster at the
-/// same 8px rhythm (the drawer trigger column).
-#[test]
-fn count_chip_sits_left_of_the_cluster() {
-    let ctx = ctx();
-    let [info, _, _] = cluster_rects(screen(1440.0));
-    let chip = count_chip_rect(&ctx, screen(1440.0));
-    assert_eq!(chip.width(), COUNT_W);
-    assert_eq!(chip.height(), CHIP_H);
-    assert!((info.min.x - chip.max.x - CHIP_GAP).abs() < 0.01);
-}
-
-/// The full right-rail flow at the 1440×900 anchor (critical state): the
-/// elements read left → right in strict order with positive gaps — wordmark
-/// clears the session strip, session clears the tag, the crit group and the
-/// chip clear the cluster, everything in-bounds (zero-overlap contract).
+/// The full right-rail flow at the 1440×900 anchor (firing state): the
+/// elements read left → right in strict order with positive gaps — title
+/// clears the clock, the clock the alert group, the group the gear and the
+/// tuck, everything in-bounds (zero-overlap contract).
 #[test]
 fn rail_flow_is_ordered_and_overlap_free_at_1440() {
     let ctx = ctx();
-    let frame = frame(2, true, "23:41 UTC · LINK 98% · SESSION 04:12");
+    let frame = frame(1, "5:15 PM");
     let layout = title_bar_layout(&ctx, screen(1440.0), &frame);
-    let session = layout.session.expect("the anchor carries the session");
-    let crit = layout.crit_token.expect("critical carries the token");
-    let dot = layout.dot.expect("critical carries the dot");
-    let [info, gear, close] = layout.cluster;
     // Left → right ordering with a positive gap between neighbours.
-    assert!(layout.title.max.x < session.min.x);
-    assert!(session.max.x < layout.label.min.x);
-    assert!(layout.label.max.x < crit.min.x);
-    assert!(crit.max.x < dot.min.x);
-    assert!(dot.max.x < layout.chip.min.x);
-    assert!(layout.chip.max.x < info.min.x);
-    assert!(info.max.x < gear.min.x);
-    assert!(gear.max.x < close.min.x);
+    assert!(layout.title.max.x < layout.clock.min.x);
+    assert!(layout.clock.max.x + RAIL_GAP <= layout.alerts.min.x + 0.01);
+    assert!(layout.alerts.max.x + RAIL_GAP <= layout.gear.min.x + 0.01);
+    assert!(layout.gear.max.x + RAIL_GAP <= layout.tuck.min.x + 0.01);
     // In-bounds: everything clears the canvas edges and the band.
     assert!(layout.title.min.x >= 0.0);
-    assert!(close.max.x <= 1440.0);
+    assert!(layout.tuck.max.x <= 1440.0);
     for rect in [
         layout.title,
-        session,
-        layout.label,
-        crit,
-        dot,
-        layout.chip,
-        info,
-        gear,
-        close,
+        layout.clock,
+        layout.alerts,
+        layout.gear,
+        layout.tuck,
     ] {
         assert!(rect.min.y >= 0.0 && rect.max.y <= BAR_HEIGHT);
     }
+    // The alert group carries the glyph column + the count gap + digits.
+    assert!(layout.alerts.width() > ICON_W + COUNT_GAP);
 }
 
-/// The warn state carries no red group: no dot, no `CRIT` token (the warn
-/// chip stays white/grey — E19 §12).
+/// The alignment contract: the bar's left title and right rail sit exactly
+/// on the outer edges of the panels below — the rail tracks the dashboard's
+/// lattice margin ([`outer_inset`]) instead of hugging the window edges, at
+/// every viewport width.
 #[test]
-fn warn_state_carries_no_crit_group() {
+fn title_and_rail_track_the_dashboard_outer_margin() {
     let ctx = ctx();
-    let frame = frame(1, false, "00:00 UTC · LINK —— · SESSION 00:00");
-    let layout = title_bar_layout(&ctx, screen(2560.0), &frame);
-    assert!(layout.crit_token.is_none());
-    assert!(layout.dot.is_none());
-    let session = layout.session.expect("2560 carries the session");
-    assert!(session.max.x < layout.label.min.x);
-    assert!(layout.label.max.x < layout.chip.min.x);
-}
-
-/// The cramped-canvas degradation: below the wordmark + rail's combined
-/// width the session strip drops (the chip + tag + cluster always stay —
-/// the honest counter is never sacrificed).
-#[test]
-fn session_strip_drops_on_a_cramped_canvas() {
-    let ctx = ctx();
-    let frame = frame(0, false, "23:41 UTC · LINK 98% · SESSION 04:12");
-    let wide = title_bar_layout(&ctx, screen(1440.0), &frame);
-    assert!(wide.session.is_some());
-    let tight = title_bar_layout(&ctx, screen(400.0), &frame);
-    assert!(
-        tight.session.is_none(),
-        "400px cannot carry wordmark + rail + strip"
-    );
-    // The chip + cluster survive the drop.
-    assert!(tight.chip.max.x < tight.cluster[0].min.x);
-}
-
-/// The reopen chip: right-anchored at the ON-state chip column's horizontal
-/// inset (AB-3), vertically centred in the lattice's top margin so it clears
-/// the panels at any band height, 18px tall, carrying the count + hint.
-#[test]
-fn reopen_chip_lives_in_the_lattice_margin() {
-    let ctx = ctx();
-    let rect = reopen_chip_rect(&ctx, screen(1440.0), 2);
-    assert_eq!(rect.min.y, REOPEN_Y, "centred in the lattice's top margin");
-    assert!(
-        rect.max.y < layout::LATTICE_PADDING,
-        "must clear the panels"
-    );
-    assert!((rect.max.x - (1440.0 - outer_inset(1440.0))).abs() < 0.01);
-    assert_eq!(rect.height(), CHIP_H);
-    assert_eq!(reopen_label(2), "ALERTS 2 · ALT+A");
-}
-
-/// The alignment contract: the bar's left title and right cluster sit
-/// exactly on the outer edges of the panels below — the rail tracks the
-/// dashboard's lattice margin ([`outer_inset`]) instead of hugging the
-/// window edges, at every viewport width.
-#[test]
-fn title_and_cluster_track_the_dashboard_outer_margin() {
-    let ctx = ctx();
-    let frame = frame(0, false, "");
+    let frame = frame(0, "5:15 PM");
     // 1440×900: the anchor — the inset matches the var_c panels' outer
     // columns exactly (the panels below set the bar's padding).
     let layout = title_bar_layout(&ctx, screen(1440.0), &frame);
     let inset = outer_inset(1440.0);
     assert!((layout.title.min.x - inset).abs() < 0.01);
-    assert!((layout.cluster[2].max.x - (1440.0 - inset)).abs() < 0.01);
+    assert!((layout.tuck.max.x - (1440.0 - inset)).abs() < 0.01);
     let panels = layout::active_panels(
         egui::vec2(1440.0, 900.0),
         layout::LayoutOptions {
@@ -193,8 +128,8 @@ fn title_and_cluster_track_the_dashboard_outer_margin() {
         "the title must align with the panels' left edge"
     );
     assert!(
-        (layout.cluster[2].max.x - right).abs() < 0.01,
-        "the cluster must align with the panels' right edge"
+        (layout.tuck.max.x - right).abs() < 0.01,
+        "the rail must align with the panels' right edge"
     );
     // The seam is dynamic: a wider canvas shifts the inset with the lattice
     // centering margin (the bar never hugs the edges at any width).
@@ -203,20 +138,68 @@ fn title_and_cluster_track_the_dashboard_outer_margin() {
     assert!(outer_inset(1920.0) < layout::LATTICE_PADDING + layout::LATTICE / 2.0);
 }
 
-/// The title bar's click contract: the hostname title, the `i` / gear / `×`
-/// chips and the count chip dispatch their hits; an off-rail click
-/// dispatches nothing.
+/// The title resolution contract: the Fastfetch-matched `user@host` when
+/// both halves carry, the hostname alone when no username does, the brand
+/// wordmark when the hostname is blank — never a blank title.
 #[test]
-fn title_bar_chips_dispatch_their_hits() {
+fn title_falls_back_honestly() {
+    assert_eq!(title_text("joshua", "atlas-9"), "joshua@atlas-9");
+    assert_eq!(title_text("", "atlas-9"), "atlas-9");
+    assert_eq!(title_text("  ", "  atlas-9  "), "atlas-9");
+    assert_eq!(title_text("joshua", ""), BRAND_FALLBACK);
+    assert_eq!(title_text("", ""), BRAND_FALLBACK);
+    assert_eq!(BRAND_FALLBACK, "OVER·THE·TOP");
+
+    let ctx = ctx();
+    let blank = HeaderFrame::default();
+    assert_eq!(blank.title(), BRAND_FALLBACK);
+    let named = HeaderFrame {
+        username: "ott",
+        hostname: "ott-demo",
+        ..Default::default()
+    };
+    assert_eq!(named.title(), "ott@ott-demo");
+    // The layout measures the resolved label: `user@host` is wider than the
+    // hostname alone, both left-anchored at the wordmark margin.
+    let full = title_rect(&ctx, screen(1440.0), "joshua", "atlas-9");
+    let host_only = title_rect(&ctx, screen(1440.0), "", "atlas-9");
+    assert!(full.width() > host_only.width());
+    assert_eq!(full.min.x, host_only.min.x);
+    assert_eq!(full.min.y, host_only.min.y);
+}
+
+/// The clock readout rides left of the alert group at the uniform gap, and
+/// the alert group's width tracks the count's digits (right edge fixed).
+#[test]
+fn clock_and_alert_group_share_the_rail_rhythm() {
+    let ctx = ctx();
+    let one = title_bar_layout(&ctx, screen(1440.0), &frame(1, "5:15 PM"));
+    let many = title_bar_layout(&ctx, screen(1440.0), &frame(12345, "5:15 PM"));
+    assert!((one.clock.max.x + RAIL_GAP - one.alerts.min.x).abs() < 0.01);
+    assert!((many.clock.max.x + RAIL_GAP - many.alerts.min.x).abs() < 0.01);
+    assert_eq!(
+        one.alerts.max.x, many.alerts.max.x,
+        "the group right edge is fixed"
+    );
+    assert!(
+        many.alerts.width() > one.alerts.width(),
+        "the digits widen it"
+    );
+    assert!(one.clock.min.y >= 0.0 && one.clock.max.y <= BAR_HEIGHT);
+}
+
+/// The title bar's click contract: the title, the alert group, the gear and
+/// the tuck dispatch their hits; an off-rail click dispatches nothing.
+#[test]
+fn title_bar_hits_dispatch_their_kinds() {
     let screen_band = Rect::from_min_size(Pos2::ZERO, Vec2::new(1440.0, BAR_HEIGHT));
-    let frame = frame(2, true, "23:41 UTC · LINK 98% · SESSION 04:12");
+    let frame = frame(1, "5:15 PM");
     let layout = title_bar_layout(&ctx(), screen_band, &frame);
     for (rect, want) in [
         (layout.title, HeaderHit::Hostname),
-        (layout.cluster[0], HeaderHit::Info),
-        (layout.cluster[1], HeaderHit::Gear),
-        (layout.cluster[2], HeaderHit::Close),
-        (layout.chip, HeaderHit::Drawer),
+        (layout.alerts, HeaderHit::Drawer),
+        (layout.gear, HeaderHit::Gear),
+        (layout.tuck, HeaderHit::Tuck),
     ] {
         let mut hit = None;
         click_at(screen_band, rect.center(), |ui| {
@@ -226,7 +209,7 @@ fn title_bar_chips_dispatch_their_hits() {
     }
     // A click between the title and the rail (no hit rect there) dispatches
     // nothing.
-    let mut hit = Some(HeaderHit::Close);
+    let mut hit = Some(HeaderHit::Tuck);
     click_at(
         screen_band,
         Pos2::new(700.0, screen_band.center().y),
@@ -238,51 +221,25 @@ fn title_bar_chips_dispatch_their_hits() {
 }
 
 /// The hostname title's click contract: clicking its hit rect emits the
-/// SysInfo open/toggle action ([`HeaderHit::Hostname`] — the app routes it
-/// to the same shell seam as the `i` chip / binding), and the pure
+/// SysInfo open/toggle action ([`HeaderHit::Hostname`]), and the pure
 /// [`title_rect`] layout the painter + the snapshot harness share agrees
 /// with the resolved frame layout.
 #[test]
 fn hostname_title_click_emits_the_sysinfo_hit() {
     let screen_band = Rect::from_min_size(Pos2::ZERO, Vec2::new(1440.0, BAR_HEIGHT));
     let ctx = ctx();
-    let frame = frame(0, false, "");
+    let frame = frame(0, "5:15 PM");
     let layout = title_bar_layout(&ctx, screen_band, &frame);
     // The shared pure layout resolves to the same rect the painter hits.
-    assert_eq!(title_rect(&ctx, screen_band, frame.hostname), layout.title);
+    assert_eq!(
+        title_rect(&ctx, screen_band, frame.username, frame.hostname),
+        layout.title
+    );
     let mut hit = None;
     click_at(screen_band, layout.title.center(), |ui| {
         hit = paint_title_bar(ui, &frame);
     });
     assert_eq!(hit, Some(HeaderHit::Hostname));
-}
-
-/// The title resolution contract: the hostname (trimmed) is the title; an
-/// empty or blank hostname degrades cleanly to the brand wordmark — never a
-/// blank title.
-#[test]
-fn title_falls_back_to_the_brand_wordmark() {
-    assert_eq!(title_text("ott-demo"), "ott-demo");
-    assert_eq!(title_text("  joshua-pc  "), "joshua-pc");
-    assert_eq!(title_text(""), BRAND_FALLBACK);
-    assert_eq!(title_text("   "), BRAND_FALLBACK);
-    assert_eq!(BRAND_FALLBACK, "OVER·THE·TOP");
-
-    let ctx = ctx();
-    let blank = HeaderFrame::default();
-    assert_eq!(blank.title(), BRAND_FALLBACK);
-    let named = HeaderFrame {
-        hostname: "ott-demo",
-        ..Default::default()
-    };
-    assert_eq!(named.title(), "ott-demo");
-    // The layout measures the resolved title: the fallback's box is wider
-    // than the short hostname's, both left-anchored at the wordmark margin.
-    let wide = title_rect(&ctx, screen(1440.0), "");
-    let narrow = title_rect(&ctx, screen(1440.0), "ott-demo");
-    assert!(wide.width() > narrow.width());
-    assert_eq!(wide.min.x, narrow.min.x);
-    assert_eq!(wide.min.y, narrow.min.y);
 }
 
 /// The OFF-state chip dispatches [`HeaderHit::Reopen`] on click.
@@ -298,23 +255,69 @@ fn reopen_chip_dispatches_reopen() {
     assert_eq!(hit, Some(HeaderHit::Reopen));
 }
 
-/// Every clickable rail element — the hostname title included — asks for
-/// the pointing-hand cursor on hover.
+/// Every clickable rail element — the title included — asks for the
+/// pointing-hand cursor on hover.
 #[test]
-fn rail_chips_show_the_pointing_hand() {
+fn rail_hits_show_the_pointing_hand() {
     let screen_band = Rect::from_min_size(Pos2::ZERO, Vec2::new(1440.0, BAR_HEIGHT));
-    let frame = frame(0, false, "");
+    let frame = frame(0, "5:15 PM");
     let layout = title_bar_layout(&ctx(), screen_band, &frame);
-    for rect in [
-        layout.title,
-        layout.chip,
-        layout.cluster[0],
-        layout.cluster[1],
-        layout.cluster[2],
-    ] {
+    for rect in [layout.title, layout.alerts, layout.gear, layout.tuck] {
         let icon = cursor_icon_at(screen_band, rect.center(), |ui| {
             paint_title_bar(ui, &frame);
         });
         assert_eq!(icon, egui::CursorIcon::PointingHand);
     }
+}
+
+/// The Round 4 geometry read through a runtime seam — the pins below stay
+/// test failures (a bare const comparison would be compile-time evaluated
+/// and trip clippy's `assertions_on_constants`).
+struct PinnedGeometry {
+    stroke: f32,
+    gap: f32,
+    glyph_box_w: f32,
+    tri_box_w: f32,
+    tri_box_h: f32,
+    hex_edge: f32,
+    bore_inside_hex: bool,
+    tuck_bar_span: f32,
+    apex_clears_bar: bool,
+    chevron_base_below_bar: bool,
+}
+
+fn pinned_geometry() -> PinnedGeometry {
+    PinnedGeometry {
+        stroke: ICON_STROKE,
+        gap: RAIL_GAP,
+        glyph_box_w: ICON_W,
+        tri_box_w: TRI_HW * 2.0 + ICON_STROKE,
+        tri_box_h: TRI_DY * 2.0 + ICON_STROKE,
+        hex_edge: HEX_R * 2.0,
+        bore_inside_hex: BORE_R < HEX_R,
+        tuck_bar_span: TUCK_SPAN * 2.0,
+        apex_clears_bar: TUCK_APEX_DY > TUCK_BAR_DY,
+        chevron_base_below_bar: TUCK_APEX_DY + TUCK_CH_H > TUCK_BAR_DY,
+    }
+}
+
+/// The harmonized one-pen geometry is pinned: the uniform stroke, the
+/// triangle/hex/tuck constants from the Round 4 mock, and the chevron's
+/// mitered apex sitting BELOW the top bar (the up-chevron reads up).
+#[test]
+fn icon_family_geometry_is_pinned() {
+    let g = pinned_geometry();
+    assert_eq!(g.stroke, 1.4, "the one pen weight");
+    assert_eq!(g.gap, 16.0, "the uniform rail rhythm");
+    assert_eq!(g.glyph_box_w, 13.4, "the stroke-inclusive glyph box");
+    // Triangle: 12px base + one pen = the glyph column; fits the band.
+    assert_eq!(g.tri_box_w, g.glyph_box_w);
+    assert!(g.tri_box_h <= BAR_HEIGHT);
+    // Gear 4: flat-top hex (12px edge) with the bore ring inside it.
+    assert_eq!(g.hex_edge, 12.0);
+    assert!(g.bore_inside_hex);
+    // Tuck 4: the bar rides above the chevron; the apex clears the bar.
+    assert_eq!(g.tuck_bar_span, 12.0, "the bar's span");
+    assert!(g.apex_clears_bar);
+    assert!(g.chevron_base_below_bar);
 }

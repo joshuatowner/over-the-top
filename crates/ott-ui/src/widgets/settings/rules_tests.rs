@@ -234,7 +234,8 @@ fn action_band_reports_and_add_opens_draft() {
 #[test]
 fn draft_round_trips_every_bundled_rule() {
     let views = views();
-    assert_eq!(views.len(), 13, "the SA5 ladder");
+    // W5: 12 rules after removing disk_usage_high.
+    assert_eq!(views.len(), 12, "the SA5 ladder");
     for (index, view) in views.iter().enumerate() {
         let mut state = SettingsState::new(None, None);
         state.rules_mode = true;

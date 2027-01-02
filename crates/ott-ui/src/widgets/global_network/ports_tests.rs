@@ -1,15 +1,20 @@
-//! UN5 PORTS-tab contract tests: the bind-scope chip wording (never a
-//! reachability verdict), the UDP honesty token, the v6/v4-mapped address
-//! display, the multiplicity owner cell and the NP3 §1.5 search contract.
-//! Pure data — no context, no host.
+//! W2 PORTS-tab contract tests (OPT 1): the bind token / ink grammar, the
+//! process / pid cells with the `+N` multiplicity suffix and the honest
+//! degrade, the port-sort + filter seams, the caret / hit / filter-box
+//! geometry and the NP3 §1.5 search contract. Pure data — no context,
+//! no host.
 
 use ott_core::{
-    net_ports::{build_ports_view, Exposure, PortClass},
+    net_ports::{build_ports_view, Exposure},
     OwnerCoverage, Proto, SocketRow, SocketState,
 };
 
-use super::ports::{addr_token, exposure_label, group_matches, owner_cell, state_label};
-use eframe::egui;
+use super::ports::{
+    bind_ink, bind_token, caret_points, filter_box_rect, group_matches, pid_cell,
+    port_sort_hit_rect, process_cell, proto_label, sorted_groups,
+};
+use crate::theme;
+use eframe::egui::{self, Rect};
 
 /// One TCP LISTEN row.
 fn listen(laddr: std::net::IpAddr, lport: u16, proc: Option<&str>) -> SocketRow {
@@ -41,76 +46,118 @@ fn udp(laddr: std::net::IpAddr, lport: u16) -> SocketRow {
     }
 }
 
-/// NP3 §4 rule 1: every bind chip states the **bind scope only** — the
-/// wording never claims reachability in either direction.
-#[test]
-fn exposure_chips_are_bind_scope_only() {
-    assert_eq!(exposure_label(&Exposure::Loopback), "LOCAL");
-    assert_eq!(exposure_label(&Exposure::Wildcard), "BIND: ALL IFACES");
-    assert_eq!(
-        exposure_label(&Exposure::Iface("enp11s0".into())),
-        "BIND: enp11s0"
-    );
-    assert_eq!(exposure_label(&Exposure::Multicast), "MULTICAST");
-    assert_eq!(exposure_label(&Exposure::LinkLocal), "LINK-LOCAL");
-    assert_eq!(exposure_label(&Exposure::Other), "BOUND");
+/// One listener with nothing resolved (the bare `—` degrade).
+fn bare(laddr: std::net::IpAddr, lport: u16) -> SocketRow {
+    SocketRow {
+        proto: Proto::Tcp,
+        laddr,
+        lport,
+        raddr: None,
+        rport: None,
+        state: SocketState::Listen,
+        uid: None,
+        pid: None,
+        proc_name: None,
+    }
 }
 
-/// NP3 §4 rule 3: the type system forbids labeling UDP `LISTENING` —
-/// the paint follows the token.
+/// W2 OPT 1: the BIND cell states the bind address itself — port
+/// stripped, `::ffff:` v4-mapped binds rendered through their embedded v4
+/// (the NP3 §4 rule 6 unwrap).
 #[test]
-fn udp_rows_never_read_listening() {
-    let view = build_ports_view(&[udp("0.0.0.0".parse().unwrap(), 5353)], &[]);
-    let group = &view.groups[0];
-    assert_eq!(state_label(&group.members[0]), "UDP · UNCONN");
-    let tcp = build_ports_view(
-        &[listen("127.0.0.1".parse().unwrap(), 9229, Some("node"))],
-        &[],
-    );
-    assert_eq!(state_label(&tcp.groups[0].members[0]), "LISTEN");
-}
-
-/// The address display: v6 binds carry brackets; a `::ffff:` bind renders
-/// its embedded v4 (the NP3 §4 rule 6 unwrap — the row keeps its family).
-#[test]
-fn addr_token_brackets_v6_and_unwraps_v4_mapped() {
+fn bind_token_strips_the_port_and_unwraps_v4_mapped() {
     let rows = vec![
+        listen("0.0.0.0".parse().unwrap(), 22, Some("sshd")),
         listen("::".parse().unwrap(), 8443, None),
         listen("::ffff:127.0.0.1".parse().unwrap(), 9229, Some("node")),
+        listen("127.0.0.1".parse().unwrap(), 3000, Some("node")),
     ];
     let view = build_ports_view(&rows, &[]);
-    let v6 = view
-        .groups
-        .iter()
-        .find(|g| g.lport == 8443)
-        .expect("v6 group");
-    assert_eq!(addr_token(&v6.members[0]), "[::]:8443");
-    let mapped = view
-        .groups
-        .iter()
-        .find(|g| g.lport == 9229)
-        .expect("mapped group");
-    assert_eq!(addr_token(&mapped.members[0]), "[127.0.0.1]:9229");
-    // The v4-mapped row classifies the embedded v4 (loopback), not OTHER.
-    assert_eq!(mapped.members[0].exposure, Exposure::Loopback);
+    let tok = |port| {
+        bind_token(
+            &view
+                .groups
+                .iter()
+                .find(|g| g.lport == port)
+                .expect("group")
+                .members[0],
+        )
+    };
+    assert_eq!(tok(22), "0.0.0.0");
+    assert_eq!(tok(8443), "::");
+    assert_eq!(tok(9229), "127.0.0.1");
+    assert_eq!(tok(3000), "127.0.0.1");
 }
 
-/// The multiplicity owner cell: first member + the extra count — never
-/// silently deduped, never a fabricated name.
+/// The BIND ink grammar: exposed (`0.0.0.0` / `::`) bright white,
+/// loopback (`127.0.0.1` / `::1`) dim, every other scope a quiet step.
 #[test]
-fn owner_cell_counts_multiplicity() {
+fn bind_ink_bright_for_exposed_dim_for_loopback() {
+    assert_eq!(bind_ink(&Exposure::Wildcard), theme::INK_PRIMARY);
+    assert_eq!(bind_ink(&Exposure::Loopback), theme::INK_DIM);
+    assert_eq!(bind_ink(&Exposure::Iface("enp11s0".into())), theme::INK_SUB);
+    assert_eq!(bind_ink(&Exposure::Multicast), theme::INK_SUB);
+    assert_eq!(bind_ink(&Exposure::LinkLocal), theme::INK_SUB);
+    assert_eq!(bind_ink(&Exposure::Other), theme::INK_SUB);
+}
+
+/// The PROCESS / PID cells: the name (or the honest `— (uid …)` / `—`
+/// degrade) + the `+N` multiplicity suffix; the pid rides its own
+/// right-aligned cell, `—` when the platform gave none.
+#[test]
+fn process_and_pid_cells_carry_multiplicity_and_honest_degrade() {
     let rows = vec![
         listen("0.0.0.0".parse().unwrap(), 22, Some("sshd")),
         listen("::".parse().unwrap(), 22, Some("sshd")),
     ];
     let view = build_ports_view(&rows, &[]);
     let group = view.groups.iter().find(|g| g.lport == 22).expect("22");
-    assert_eq!(group.members.len(), 2);
-    assert_eq!(owner_cell(group), "sshd (42) · uid 1000  +1 more");
-    // An unresolved row degrades to the platform-shaped `— (uid …)`
-    // token — never a fabricated process name.
-    let single = build_ports_view(&[listen("0.0.0.0".parse().unwrap(), 22, None)], &[]);
-    assert_eq!(owner_cell(&single.groups[0]), "— (uid 1000)");
+    assert_eq!(process_cell(group), "sshd +1");
+    assert_eq!(pid_cell(group), "42");
+    let single = build_ports_view(
+        &[listen("127.0.0.1".parse().unwrap(), 8080, Some("python"))],
+        &[],
+    );
+    assert_eq!(process_cell(&single.groups[0]), "python");
+    // Unresolved: uid known → `— (uid …)`; nothing at all → bare `—`.
+    let unowned = build_ports_view(&[udp("0.0.0.0".parse().unwrap(), 5353)], &[]);
+    assert_eq!(process_cell(&unowned.groups[0]), "— (uid 0)");
+    assert_eq!(pid_cell(&unowned.groups[0]), "—");
+    let nothing = build_ports_view(&[bare("0.0.0.0".parse().unwrap(), 9999)], &[]);
+    assert_eq!(process_cell(&nothing.groups[0]), "—");
+    assert_eq!(pid_cell(&nothing.groups[0]), "—");
+}
+
+/// The transport token (`TCP` / `UDP`).
+#[test]
+fn proto_tokens_are_tcp_and_udp() {
+    assert_eq!(proto_label(Proto::Tcp), "TCP");
+    assert_eq!(proto_label(Proto::Udp), "UDP");
+}
+
+/// The sort seam: the filter first (NP3 §1.5), then the port order —
+/// ascending by default, the PORT header flipping it descending.
+#[test]
+fn sorted_groups_rides_the_filter_and_the_direction() {
+    let rows = vec![
+        listen("0.0.0.0".parse().unwrap(), 8443, Some("docker-proxy")),
+        udp("224.0.0.251".parse().unwrap(), 5353),
+        listen("127.0.0.1".parse().unwrap(), 22, Some("sshd")),
+    ];
+    let view = build_ports_view(&rows, &[]);
+    let ports = |desc| {
+        sorted_groups(&view, "", desc)
+            .iter()
+            .map(|g| g.lport)
+            .collect::<Vec<u16>>()
+    };
+    assert_eq!(ports(false), vec![22, 5353, 8443]);
+    assert_eq!(ports(true), vec![8443, 5353, 22]);
+    let filtered: Vec<u16> = sorted_groups(&view, "SSH", false)
+        .iter()
+        .map(|g| g.lport)
+        .collect();
+    assert_eq!(filtered, vec![22]);
 }
 
 /// NP3 §1.5: the search matches port / process / address,
@@ -130,8 +177,49 @@ fn search_matches_port_process_and_address() {
     assert!(view.groups.iter().all(|g| !group_matches(g, "8080")));
 }
 
+/// The painted sort caret: apex up for ascending, down for descending —
+/// the geometry the painter emits (pure, pin-able).
+#[test]
+fn caret_points_flip_with_the_direction() {
+    assert_eq!(
+        caret_points(10.0, 20.0, false),
+        [
+            egui::pos2(10.0, 22.0),
+            egui::pos2(16.0, 22.0),
+            egui::pos2(13.0, 17.0),
+        ]
+    );
+    assert_eq!(
+        caret_points(10.0, 20.0, true),
+        [
+            egui::pos2(10.0, 18.0),
+            egui::pos2(16.0, 18.0),
+            egui::pos2(13.0, 23.0),
+        ]
+    );
+}
+
+/// The header-row geometry: the clickable PORT hit rect spans label +
+/// caret + quiet pad; the inline filter box reserves the PID zone on a
+/// wide row and degrades to nothing on a narrow one (never overlap).
+#[test]
+fn header_hit_and_filter_box_grammar() {
+    let header = Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(1160.0, 26.0));
+    let hit = port_sort_hit_rect(header, 12.0, 30.0);
+    assert_eq!(hit.min, egui::pos2(8.0, 0.0));
+    assert_eq!(hit.max.x, (12.0 - 4.0) + 30.0 + 6.0 + 6.0 + 8.0);
+    assert_eq!(hit.height(), 26.0);
+    let box_rect = filter_box_rect(header, 20.0).expect("the wide row hosts the box");
+    assert_eq!(box_rect.width(), 200.0);
+    assert_eq!(box_rect.height(), 22.0);
+    assert!(box_rect.max.x <= header.max.x - 12.0 - 20.0 - 16.0);
+    let narrow = Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(500.0, 26.0));
+    assert!(filter_box_rect(narrow, 20.0).is_none());
+}
+
 /// The census counts the lens rows (sockets, not groups) and carries the
-/// shipped coverage caveat.
+/// shipped coverage caveat (the strip that painted it is retired — the
+/// model seam stays).
 #[test]
 fn census_counts_sockets_not_groups() {
     let rows = vec![
@@ -148,26 +236,4 @@ fn census_counts_sockets_not_groups() {
     assert_eq!(view.census.resolved, 2);
     assert_eq!(view.census.coverage, OwnerCoverage::Partial);
     assert_eq!(view.groups.len(), 2);
-    // Dual-stack grouping: both families answer "who owns port 22?".
-    let group = view.groups.iter().find(|g| g.lport == 22).expect("22");
-    assert_eq!(group.class, PortClass::WellKnown);
-}
-
-/// QW8b/M3: the ledger body's filler rules let the body take its remaining
-/// height — one per row pitch below the last drawn row, tiling exactly down
-/// to (never past) the body bottom; an overflowing list leaves nothing to
-/// rule.
-#[test]
-fn ledger_fill_rules_take_the_body_height() {
-    let body = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1240.0, 390.0));
-    // 4 drawn rows: COLS_H 20 + 4×26 = 124 is the first rule (the last row's
-    // bottom boundary), tiling the 26px pitch to 384 ≤ 389.5.
-    let ys = super::ports::ledger_fill_rule_ys(body, 4);
-    assert_eq!(ys.first(), Some(&124.0));
-    assert!(ys.last().is_some_and(|y| *y <= body.max.y - 0.5));
-    for pair in ys.windows(2) {
-        assert_eq!((pair[1] - pair[0]) as i32, 26, "the pitch tiles exactly");
-    }
-    // An overflowing list fills the body — nothing left to rule.
-    assert!(super::ports::ledger_fill_rule_ys(body, 100).is_empty());
 }

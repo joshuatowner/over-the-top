@@ -167,7 +167,7 @@ pub(super) fn paint_world(
     // label steps down to the quiet [`halo::FOCUS_DIM_INK`] tier together,
     // so the hovered destination pops without any color.
     let floor = focus.is_some() || ledger_hot.is_some();
-    halo::paint_idle_halos(&painter, &halo_entries, floor);
+    halo::paint_idle_halos(&painter, &halo_entries, floor, halo::HALO_SCALE_FULL);
     for (i, arc) in plan.iter().enumerate() {
         if !drawn[i] {
             continue;
@@ -278,8 +278,11 @@ fn paint_cluster_hover(
 /// QW5d + G1 + W2: the hover tooltip readout for one plan entry — a tight
 /// cluster's marker fans the multi-city roster (`CLUSTER · {n} CITIES` over
 /// the members' `{place} · {count}` lines, count-desc), an isolated city
-/// keeps the single-city `CC · n` / meta readout unchanged.
-fn hover_tooltip(plan: &[ArcPlan], dense: &clusters::DenseGroups, idx: usize) -> Vec<String> {
+/// keeps the single-city `CC · n` / meta readout unchanged. W3: re-exported
+/// through [`super`] so the compact embedded lens rides this one source for
+/// its pointer-position cluster readout (the anchored bloom + roster panel
+/// belong to the full sheet's body).
+pub fn hover_tooltip(plan: &[ArcPlan], dense: &clusters::DenseGroups, idx: usize) -> Vec<String> {
     match dense.cluster_roster(idx) {
         Some(members) => clusters::roster_lines(
             &members

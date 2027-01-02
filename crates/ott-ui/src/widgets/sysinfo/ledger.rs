@@ -42,6 +42,10 @@ pub(super) fn value_zone_for(col_w: f32, rhythm: &super::LedgerRhythm) -> f32 {
     rhythm.value_zone.min((col_w - KEY_RESERVE).max(0.0))
 }
 
+/// Tight gap below the section-title hairline rule to the first row (W4):
+/// uniform with the row rhythm, replacing the old uneven 10px hardcoded gap.
+const RULE_GAP: f32 = 6.0;
+
 /// The grouped grid body from `origin` at `width` and `columns`
 /// ([`grid_columns`]): two columns pair HARDWARE + OS & KERNEL left with
 /// GRAPHICS & DISPLAY + NETWORK & STORAGE right; one column stacks all
@@ -93,7 +97,7 @@ pub(super) fn column_height(sections: &[LedgerSection], rhythm: &LedgerRhythm) -
         if i > 0 {
             h += rhythm.section_gap;
         }
-        h += rhythm.title_band() + 10.0 + section.rows.len() as f32 * rhythm.row_pitch;
+        h += rhythm.title_band() + RULE_GAP + section.rows.len() as f32 * rhythm.row_pitch;
     }
     h
 }
@@ -128,7 +132,7 @@ fn paint_column(
             y,
             Stroke::new(1.0, SECTION_RULE),
         );
-        y += 10.0;
+        y += RULE_GAP;
         for (row_i, (key, value)) in section.rows.iter().enumerate() {
             let row =
                 Rect::from_min_size(Pos2::new(origin.x, y), Vec2::new(width, rhythm.row_pitch));

@@ -23,16 +23,19 @@ pub(super) fn app_with(config: ott_core::Config) -> OverTheTopApp {
     OverTheTopApp::assemble(provider, None, config, probes)
 }
 
-/// The E19 §12 red-path engine: the user overlay flips `disk_usage_high`
-/// to crit with an instant hold, ticked past the boot warmup (synthetic
-/// clock offsets — headless frames step in milliseconds, so real time
-/// would never reach the 5s warmup or the 60s hold).
+/// The E19 §12 red-path engine: the user overlay flips `disk_usage_critical`
+/// to an instant hold, ticked past the boot warmup (synthetic clock offsets
+/// — headless frames step in milliseconds, so real time would never reach
+/// the 5s warmup or the 30s hold).
+///
+/// W5: uses `disk_usage_critical` (the only disk-usage rule after removing
+/// the noisy 90% warn) as the firing fixture.
 fn firing_engine() -> AlertEngine {
     let mut engine = AlertEngine::with_user(Some(
-        "[[rule]]\nid = \"disk_usage_high\"\nseverity = \"crit\"\nfor_seconds = 0.0\n",
+        "[[rule]]\nid = \"disk_usage_critical\"\nfor_seconds = 0.0\n",
     ));
     let mut snap = MetricSnapshot::new();
-    snap.set_scoped(Metric::DiskUsedPct, "sdb2", MetricValue::F(93.9));
+    snap.set_scoped(Metric::DiskUsedPct, "sdb2", MetricValue::F(99.0));
     engine.tick(&snap, Instant::now() + Duration::from_secs(120));
     engine
 }
@@ -55,16 +58,21 @@ fn toggle_flips_the_gate_and_syncs_the_settings_draft() {
 }
 
 /// The assembly seeds the draft from the live config (a bar-ON config
-/// must survive a Settings SAVE).
+/// must survive a Settings SAVE). W1a: the clock format rides the same
+/// seed — a persisted 24-hour config survives a toggle-less SAVE too.
 #[test]
 fn assembly_seeds_the_settings_draft_from_the_config() {
     let config = ott_core::Config {
         alerts_bar_enabled: true,
+        clock_24h: true,
         ..ott_core::Config::default()
     };
     let app = app_with(config);
     assert!(app.alerts_bar_enabled());
     assert!(app.overlays.settings.draft.alerts_bar_enabled);
+    assert!(app.config.clock_24h && app.overlays.settings.draft.clock_24h);
+    let off = app_with(ott_core::Config::default());
+    assert!(!off.overlays.settings.draft.clock_24h);
 }
 
 /// P0.2 consumption: the app's layout options carry the bar gate — the
@@ -401,7 +409,7 @@ fn chip_state_tracks_the_visible_firing_stack() {
 fn snooze_yields_the_instance_and_the_drawer_rows_it_quietly() {
     let mut app = app_with(ott_core::Config::default());
     app.seed_alerts_preview(firing_engine());
-    let key = ("disk_usage_high".to_owned(), Some("sdb2".to_owned()));
+    let key = ("disk_usage_critical".to_owned(), Some("sdb2".to_owned()));
     // The drawer before the snooze: the firing crit row leads.
     let data = app.build_drawer_data();
     assert_eq!(data.count, 1);
@@ -438,17 +446,17 @@ fn snooze_yields_the_instance_and_the_drawer_rows_it_quietly() {
 fn drawer_rows_cover_firing_cooldown_and_dormant() {
     let mut app = app_with(ott_core::Config::default());
     let mut engine = AlertEngine::with_user(Some(
-        "[[rule]]\nid = \"disk_usage_high\"\nseverity = \"crit\"\nfor_seconds = 0.0\n\
+        "[[rule]]\nid = \"disk_usage_critical\"\nfor_seconds = 0.0\n\
          [[rule]]\nid = \"network_down\"\nfor_seconds = 0.0\n\
          [[rule]]\nid = \"battery_low\"\nmetric = \"battery_soc_pct\"\nop = \"<=\"\nthreshold = 20.0\nseverity = \"warn\"\n",
     ));
     let t0 = Instant::now() + Duration::from_secs(120);
     let mut hot = MetricSnapshot::new();
-    hot.set_scoped(Metric::DiskUsedPct, "sdb2", MetricValue::F(93.9));
+    hot.set_scoped(Metric::DiskUsedPct, "sdb2", MetricValue::F(99.0));
     hot.set_scoped(Metric::PingUp, "8.8.8.8", MetricValue::B(false));
     engine.tick(&hot, t0);
     let mut cool = MetricSnapshot::new();
-    cool.set_scoped(Metric::DiskUsedPct, "sdb2", MetricValue::F(93.9));
+    cool.set_scoped(Metric::DiskUsedPct, "sdb2", MetricValue::F(99.0));
     cool.set_scoped(Metric::PingUp, "8.8.8.8", MetricValue::B(true));
     engine.tick(&cool, t0 + Duration::from_secs(1));
     // One tick on the zeroed snapshot fills `last_metric_snapshot` (the

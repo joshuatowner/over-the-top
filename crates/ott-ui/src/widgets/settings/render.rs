@@ -80,6 +80,17 @@ pub fn render_settings(
     if clicked(ui, geo.mode, true) {
         state.cycle_mode();
     }
+    // W1a: the CLOCK FORMAT toggle — click flips 12H ⇄ 24H (the same
+    // selector grammar as WINDOW MODE).
+    paint_select(
+        ui,
+        &geo.clock_format,
+        "CLOCK FORMAT",
+        if state.draft.clock_24h { "24H" } else { "12H" },
+    );
+    if clicked(ui, geo.clock_format, true) {
+        state.cycle_clock_format();
+    }
     paint_text_row(ui, &geo.ping, "PING TARGET", &mut state.draft.ping_target);
     paint_text_row(ui, &geo.web, "WEB URL TARGET", &mut state.draft.web_target);
     paint_path_row(ui, &geo.config_path, state);

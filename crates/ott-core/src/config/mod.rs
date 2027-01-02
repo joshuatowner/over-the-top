@@ -173,6 +173,14 @@ pub struct Config {
     /// loading with the chrome off.
     #[serde(default)]
     pub alerts_bar_enabled: bool,
+    /// W1a: the wall clock's hour format — `false` (default) reads 12-hour
+    /// local time (`5:15 PM`), `true` reads 24-hour (`17:15`). The local
+    /// timezone resolves through [`crate::clock`] (zero-dep); the Settings
+    /// modal's `CLOCK FORMAT` toggle flips it and applies live on SAVE.
+    /// `#[serde(default)]` keeps partial v1-era TOML files loading with
+    /// the 12-hour default.
+    #[serde(default)]
+    pub clock_24h: bool,
     /// FU1: File Usage sunburst ring depth (default 5, clamped `1..=8`).
     /// The sunburst layout reads this through
     /// [`effective_sunburst_depth`](Self::effective_sunburst_depth). No
@@ -210,6 +218,8 @@ impl Default for Config {
             // default layout stays bar-free until the user opts in (Alt+A /
             // corner chip), and existing snapshots remain untouched.
             alerts_bar_enabled: false,
+            // W1a: the wall clock defaults to 12-hour local time (5:15 PM).
+            clock_24h: false,
             // FU1: the File Usage viz depths — the sunburst keeps five rings,
             // the treemap two nesting levels until the user edits them.
             sunburst_depth: DEFAULT_SUNBURST_DEPTH,

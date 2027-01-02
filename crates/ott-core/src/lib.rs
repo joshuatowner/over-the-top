@@ -5,6 +5,7 @@
 
 pub mod alerts;
 pub mod battery;
+pub mod clock;
 pub mod config;
 pub mod disk;
 pub mod disk_deep;
@@ -44,6 +45,8 @@ pub use battery::{
     MockBatteryProvider, PlugEvent, SysfsBatteryProvider, ETA_WINDOW_S, HISTORY_MAX_SAMPLES,
     HISTORY_WINDOW_S, LOW_SOC_PCT, MIN_ETA_SPAN_S, POWER_EWMA_TAU_S,
 };
+// W1a: the zero-dep local-timezone wall-clock formatter.
+pub use clock::{format_local_clock, format_wall_clock, local_hour_minute, utc_hour_minute};
 pub use config::{
     Config, DetailWindowMode, DEFAULT_CPU_SPEED_INTERVAL_MS, DEFAULT_CPU_TEMP_INTERVAL_MS,
     DEFAULT_GPU_POLL_INTERVAL_MS, DEFAULT_HISTORY_SAMPLES, DEFAULT_MEMORY_POLL_INTERVAL_MS,

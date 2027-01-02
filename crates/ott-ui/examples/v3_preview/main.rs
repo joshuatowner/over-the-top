@@ -64,13 +64,14 @@
 //! pointer locked on a JP endpoint dot: the hover highlight + crisp tooltip
 //! shot.
 //! T9 targets: `t9_{calm,warn,crit,drawer}_{1440x900,hdmi1_2560x733}` —
-//! the unified title bar (Option 1 — Right Chip Rail) in its four states:
-//! the calm dim `0`, the warn white/grey count, the critical `#c40606`
-//! chip (seeded with the E19 §12 firing story) and the floating dropdown
-//! drawer opened through the real chip click at both anchor sizes.
+//! the unified title bar (W1b Round 4 Option C) at both anchor sizes: the
+//! quiet dim `0`, the firing `#c40606` triangle group under a warn-seeded
+//! and a crit-seeded engine (the bar's state is count-driven — the severity
+//! ladder lives in the drawer) and the floating dropdown drawer opened
+//! through the real alert-group click.
 //! Titlebar-hostname target: `titlebar_hostname_sysinfo_1440x900` — the
 //! production dashboard with the SysInfo shell opened through the real
-//! hostname-title click (the bar's left title is the computer's hostname;
+//! title click (the bar's left title is the `user@hostname` identity;
 //! clicking it opens the detail view).
 //! FI1 targets: `final_1440x900` + `final_2560x733` — the fully integrated
 //! V3 dashboard (battery band ON + alerts bar ON over the §12 firing story):

@@ -198,6 +198,7 @@ fn round_trips_through_toml() {
         detail_window_mode: DetailWindowMode::InlineFull,
         ui_scale: 1.5,
         alerts_bar_enabled: true,
+        clock_24h: true,
         sunburst_depth: 6,
         treemap_depth: 3,
     };
@@ -216,6 +217,37 @@ fn alerts_bar_enabled_defaults_off_and_backfills() {
     assert!(!cfg.alerts_bar_enabled);
     let cfg: Config = toml::from_str("alerts_bar_enabled = true").unwrap();
     assert!(cfg.alerts_bar_enabled);
+}
+
+/// W1a: `clock_24h` defaults to `false` (12-hour local time) and
+/// back-fills from `Default` in partial (v1-era) TOML files; an explicit
+/// `true` round-trips through `to_toml` + `save`/`load`.
+#[test]
+fn clock_24h_defaults_off_and_round_trips() {
+    assert!(!Config::default().clock_24h);
+    let cfg: Config = toml::from_str("poll_interval_ms = 500").unwrap();
+    assert!(
+        !cfg.clock_24h,
+        "partial TOML back-fills the 12-hour default"
+    );
+    let cfg: Config = toml::from_str("clock_24h = true").unwrap();
+    assert!(cfg.clock_24h);
+    let text = cfg.to_toml().unwrap();
+    assert!(
+        text.contains("clock_24h = true"),
+        "expected key in:\n{text}"
+    );
+    let parsed: Config = toml::from_str(&text).unwrap();
+    assert_eq!(parsed, cfg);
+    // The persisted file reads the flag back verbatim.
+    let dir = std::env::temp_dir().join("ott-config-clock-24h-test");
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("config.toml");
+    cfg.save(&path).expect("save config");
+    let (loaded, diag) = Config::load_with_diagnostics(&path);
+    assert_eq!(diag, None);
+    assert!(loaded.clock_24h);
+    std::fs::remove_dir_all(&dir).ok();
 }
 
 /// W3: `ui_scale` defaults to `0.0` (auto) and back-fills from `Default`

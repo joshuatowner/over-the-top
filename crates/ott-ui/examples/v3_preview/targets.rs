@@ -342,9 +342,10 @@ pub(crate) const TARGETS: &[TargetSpec] = &[
         run: hub::run_net_hub,
         build: hub::build_net_hub_wifi,
     },
-    // T9 (Option 1 — Right Chip Rail): the unified title bar in its four
-    // states at both anchor sizes — calm (dim 0), warn (white/grey N),
-    // critical (#c40606 chip) and the drawer-open dropdown.
+    // W1b (Round 4 Option C): the unified title bar at both anchor sizes —
+    // the quiet state (dim 0), the firing grammar under a warn-seeded and a
+    // crit-seeded engine (the bar's state is count-driven; the severity
+    // ladder lives in the drawer) and the drawer-open dropdown.
     TargetSpec {
         name: "t9_calm_1440x900",
         size: [1440.0, 900.0],
@@ -394,7 +395,7 @@ pub(crate) const TARGETS: &[TargetSpec] = &[
         build: al4::build_title_bar_on,
     },
     // The hostname-title target: the SysInfo shell opened through the real
-    // left-title click (the bar's hostname title's new interaction).
+    // left-title click (the bar's `user@hostname` title interaction).
     TargetSpec {
         name: "titlebar_hostname_sysinfo_1440x900",
         size: [1440.0, 900.0],

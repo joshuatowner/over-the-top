@@ -23,13 +23,20 @@
 //!   this compact scale (the 2° pitch would fuse into solid mush — see
 //!   [`map_2d::land_mesh`]); dim-not-hide: non-matching arcs dim under the
 //!   active filter, exactly like the full sheet.
-//! - **Bundled trunks (AB2):** the compact scale folds dense metros fast —
-//!   the same complete-linkage [`clusters::group_dense`] seam as the full
-//!   [`map_2d`] lens runs over the arc plan ([`bundled_trunks`]), so a tight
-//!   cluster renders **one** HOME→hub trunk (crisp ORed across its members)
-//!   + **one** clean hub ring (plus the subtle idle weighted halo when it
-//!   does not collide) + micro-pinpoints for the bundled neighbours: zero
-//!   overlapping rings, zero overlapping arcs, zero static text.
+//! - **Bundled trunks (AB2 + W3):** the compact scale folds dense metros
+//!   fast — the same complete-linkage [`clusters::group_dense`] seam as the
+//!   full [`map_2d`] lens runs over the arc plan ([`bundled_trunks`]), so a
+//!   tight cluster renders **one** HOME→hub trunk (crisp ORed across its
+//!   members) + **one** clean hub ring + micro-pinpoints for the bundled
+//!   neighbours: zero overlapping rings, zero overlapping arcs, zero static
+//!   text. W3 aligns the cluster grammar with the detail 2D map: the idle
+//!   √-weighted halos + the focus floor ride the shared
+//!   [`map_2d::halo::focus_and_idle_halos`] seam at the compact lens scale
+//!   ([`map_2d::halo::HALO_SCALE_COMPACT`]) — a multi-city hover dims every
+//!   other trunk / marker / ring to the quiet [`map_2d::halo::FOCUS_DIM_INK`]
+//!   floor and fans the shared roster readout at the pointer (the anchored
+//!   bloom + roster panel belong to the full sheet's body), an isolated
+//!   marker keeps the single-target grammar.
 //! - **Hover lock (QW5d):** the pointer over the lens body locks the nearest
 //!   arc sweep / endpoint dot — the row highlights together and the crisp
 //!   tooltip (the shared sharp-tooltip grammar) rides inside the frame.
@@ -146,7 +153,10 @@ pub fn embedded_layout(
 /// [`map_2d`] lens: a tight cluster folds behind **one** HOME→hub trunk +
 /// **one** clean hub ring instead of N overlapping arcs/rings at the compact
 /// scale. Pure (no ui, no state) so the painter stays thin and the bundling
-/// contract stays unit-testable (the [`clusters`] precedent).
+/// contract stays unit-testable (the [`clusters`] precedent). W3: the idle
+/// halo entries are NOT carried here — they ride the shared
+/// [`map_2d::halo::focus_and_idle_halos`] seam at paint time (the focus gate
+/// needs the hovered index), so both lenses stay on one source.
 #[derive(Debug, Clone, PartialEq)]
 pub struct EmbeddedBundles {
     /// The complete-linkage grouping over the plan's `(at, count)` markers
@@ -159,15 +169,11 @@ pub struct EmbeddedBundles {
     /// cluster reads crisp when ANY member matches the filter (the
     /// dim-not-hide group OR, the `dest_groups` precedent).
     pub trunk_crisp: Vec<bool>,
-    /// The idle weighted-halo entries: `(hub point, aggregated total)` per
-    /// multi-city cluster — [`map_2d::halo::paint_idle_halos`] draws them
-    /// with the shared collision guard (a clashing ring skips honestly).
-    pub halo_entries: Vec<(Pos2, usize)>,
 }
 
 /// The bundled-trunk plan for [`paint_embedded`]: the complete-linkage
 /// grouping over the plan's markers, the drawn-trunk gate (one hub per
-/// cluster), the per-cluster ORed crisp gate and the idle halo entries.
+/// cluster) and the per-cluster ORed crisp gate.
 pub fn bundled_trunks(plan: &[map_2d::ArcPlan]) -> EmbeddedBundles {
     let markers: Vec<(Pos2, usize)> = plan.iter().map(|a| (a.at, a.count)).collect();
     let dense = clusters::group_dense(&markers, clusters::CLUSTER_R);
@@ -178,20 +184,10 @@ pub fn bundled_trunks(plan: &[map_2d::ArcPlan]) -> EmbeddedBundles {
             trunk_crisp[dense.cluster(i)] = true;
         }
     }
-    // The idle halo entries cover every *multi-city* hub — an isolated
-    // marker never carries a ring (the AB3 grammar).
-    let halo_entries = (0..dense.cluster_count())
-        .filter(|&id| dense.cluster_size(dense.cluster_hub(id)) >= 2)
-        .map(|id| {
-            let hub = dense.cluster_hub(id);
-            (plan[hub].at, dense.cluster_total(hub))
-        })
-        .collect();
     EmbeddedBundles {
         dense,
         drawn,
         trunk_crisp,
-        halo_entries,
     }
 }
 
@@ -292,9 +288,12 @@ pub fn paint_embedded(ui: &mut egui::Ui, rect: Rect, state: &GlobalNetworkState)
             paint_arc_preview(&lens, &proj, &plan, home, &bundles, hover.map(|(i, _)| i));
             paint_home_dot(&lens, home);
             // QW5d: the crisp tooltip rides last — clamped inside the body
-            // (the shared sharp-tooltip grammar).
+            // (the shared sharp-tooltip grammar). W3: the readout rides the
+            // one [`map_2d::hover_tooltip`] seam — a multi-city hover fans
+            // the roster at the pointer, an isolated city its single-city.
             if let Some((idx, p)) = hover {
-                viz::paint_tooltip(ui, proj.body, p, &map_2d::hover::tooltip_lines(&plan, idx));
+                let lines = map_2d::hover_tooltip(&plan, &bundles.dense, idx);
+                viz::paint_tooltip(ui, proj.body, p, &lines);
             }
         }
         _ => {
@@ -340,18 +339,28 @@ fn paint_dot_matrix(painter: &egui::Painter, proj: &map_2d::Projection) {
     map_2d::land_mesh::paint_embedded_dots(painter, proj.body);
 }
 
-/// The bundled arc preview (AB2): the arc plan folded through
-/// [`bundled_trunks`] — the subtle idle weighted halos ride under the
-/// trunks, then one HOME→hub trunk per cluster (crisp ORed across its
-/// members) + one clean hub ring per cluster, the bundled neighbours dropping
-/// to micro-pinpoints: zero overlapping rings, zero overlapping arcs and
-/// zero static text at the compact scale. U3 Option A: the ink + width ride
-/// [`map_2d::arc_style`] — the same 2-tier contrast grammar as the full
-/// lenses (soft white active / pure white hovered / quiet dim), so the arcs
-/// pop at the compact scale too. QW5d: the hovered entry's whole cluster
-/// lights together (the `same_cluster` gate); isolated markers keep the
-/// single-target grammar. The argument count rides the workspace's
-/// `too_many_arguments` lint (the `map_2d::world` painters' precedent).
+/// The bundled arc preview (AB2 + W3): the arc plan folded through
+/// [`bundled_trunks`] — one HOME→hub trunk per cluster (crisp ORed across
+/// its members) + one clean hub ring per cluster, the bundled neighbours
+/// dropping to micro-pinpoints: zero overlapping rings, zero overlapping
+/// arcs and zero static text at the compact scale. U3 Option A: the ink +
+/// width ride [`map_2d::arc_style`] — the same 2-tier contrast grammar as
+/// the full lenses (soft white active / pure white hovered / quiet dim), so
+/// the arcs pop at the compact scale too. QW5d: the hovered entry's whole
+/// cluster lights together (the `same_cluster` gate); isolated markers keep
+/// the single-target grammar.
+///
+/// W3 (the detail 2D map's cluster grammar, one source): the subtle idle
+/// √-weighted halos + the focus floor ride [`map_2d::halo::focus_and_idle_halos`]
+/// at the compact lens scale ([`map_2d::halo::HALO_SCALE_COMPACT`]) — a
+/// multi-city hover opens the floor (every non-hot trunk / marker / ring
+/// steps down to the quiet [`map_2d::halo::FOCUS_DIM_INK`] tier, the focused
+/// hub's idle ring yields; the anchored bloom + roster panel belong to the
+/// full sheet's body — the floor + the full-ink cluster carry the compact
+/// hover), an isolated hover opens nothing. The embedded lens has no ledger,
+/// so the floor gates on the pointer focus alone. The argument count rides
+/// the workspace's `too_many_arguments` lint (the `map_2d::world` painters'
+/// precedent).
 #[allow(clippy::too_many_arguments)]
 fn paint_arc_preview(
     painter: &egui::Painter,
@@ -361,16 +370,32 @@ fn paint_arc_preview(
     bundles: &EmbeddedBundles,
     hot: Option<usize>,
 ) {
+    // W3: the shared focus gate + idle halo entries (the focused hub's ring
+    // yields; isolated markers never carry a ring) at the compact tune.
+    let (focus, halo_entries) =
+        map_2d::halo::focus_and_idle_halos(&bundles.dense, hot, |i| plan[i].at);
+    let floor = focus.is_some();
     // AB3 idle grammar: the subtle √-weighted halo rings under the trunks
     // (the shared collision guard skips clashing rings honestly).
-    map_2d::halo::paint_idle_halos(painter, &bundles.halo_entries, false);
+    map_2d::halo::paint_idle_halos(
+        painter,
+        &halo_entries,
+        floor,
+        map_2d::halo::HALO_SCALE_COMPACT,
+    );
     let hot_of = |i: usize| hot.is_some_and(|h| h == i || bundles.dense.same_cluster(h, i));
     for (i, arc) in plan.iter().enumerate() {
         if bundles.drawn[i] {
             // The bundled trunk: HOME → hub, the cluster's crisp gate ORed
-            // across its members (the dim-not-hide group OR).
-            let (ink, w) =
-                map_2d::arc_style(bundles.trunk_crisp[bundles.dense.cluster(i)], hot_of(i));
+            // across its members (the dim-not-hide group OR). W3: under an
+            // open floor every non-hot trunk steps down to the quiet
+            // background ink, so the hovered cluster pops (the detail 2D
+            // map's focus-floor grammar).
+            let (ink, w) = if floor && !hot_of(i) {
+                (map_2d::halo::FOCUS_DIM_INK, 1.0)
+            } else {
+                map_2d::arc_style(bundles.trunk_crisp[bundles.dense.cluster(i)], hot_of(i))
+            };
             let (c0, c1) = map_2d::bow_controls_fit(home, arc.at, proj.body);
             painter.add(egui::epaint::PathShape::line(
                 map_2d::bezier_points(home, c0, c1, arc.at),
@@ -380,16 +405,27 @@ fn paint_arc_preview(
         // The markers: the hub keeps the ring grammar (its trunk's landing),
         // the bundled neighbours drop to clean micro-pinpoints (the shared
         // Option 4 roles — no competing outer ring at the compact scale).
+        // W3: the open floor steps every non-hot marker down with the trunks.
         let lit = hot_of(i);
         if bundles.dense.role(i) == clusters::MarkerRole::Micro {
-            painter.circle_filled(arc.at, clusters::MICRO_R, map_2d::micro_ink(arc.crisp, lit));
+            let ink = if floor && !lit {
+                map_2d::halo::FOCUS_DIM_INK
+            } else {
+                map_2d::micro_ink(arc.crisp, lit)
+            };
+            painter.circle_filled(arc.at, clusters::MICRO_R, ink);
         } else {
-            let (ink, _) = map_2d::arc_style(arc.crisp, lit);
+            let (ink, _) = if floor && !lit {
+                (map_2d::halo::FOCUS_DIM_INK, 1.0)
+            } else {
+                map_2d::arc_style(arc.crisp, lit)
+            };
             painter.circle_stroke(arc.at, 3.0, Stroke::new(if lit { 1.6 } else { 1.0 }, ink));
             painter.circle_filled(arc.at, 1.2, ink);
         }
         if lit {
-            // The lock ring: one step outside the marker grammar.
+            // The lock ring: one step outside the marker grammar (never
+            // dimmed — the hot cluster keeps its full grammar).
             painter.circle_stroke(arc.at, 5.5, Stroke::new(1.0, theme::PRIMARY));
         }
     }

@@ -38,7 +38,10 @@
 //!   blooms the full weighted halo, fans silver sub-lines toward each member
 //!   city at relaxed true bearings, dims everything else to the quiet
 //!   [`halo::FOCUS_DIM_INK`] floor and parks the anchored metro roster clear
-//!   of the hub — all in the existing monochrome inks, no color.
+//!   of the hub — all in the existing monochrome inks, no color. W3: the
+//!   idle ring grammar scales per lens — this sheet + the globe ride
+//!   [`halo::HALO_SCALE_FULL`], the compact embedded mini-map
+//!   [`halo::HALO_SCALE_COMPACT`].
 //! - **Sharp grammar (P0.1):** 0px corners, 1px frames, monochrome inks;
 //!   `#c40606` never fires (no critical net state in this feature).
 //!
@@ -82,7 +85,7 @@ pub mod mask_halfdeg;
 /// The world painter split (the line-budget precedent): everything inside
 /// the lens body — graticule / continents / arcs / markers / the hover layer.
 mod world;
-pub use world::{arc_style, marker_box, micro_ink};
+pub use world::{arc_style, hover_tooltip, marker_box, micro_ink};
 /// The quiet-label pass split (the line-budget precedent): the label slots,
 /// the clearance declutter + the tally-priority cc budget.
 mod labels;

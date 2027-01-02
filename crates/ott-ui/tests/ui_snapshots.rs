@@ -1977,7 +1977,7 @@ fn sysinfo_full_viewport_at_compact_size_and_export() {
 /// The S4 settings form label grammar, asserted when the shell opens. The
 /// GPU strip has no toggle row (visibility is probe-driven) — only its poll
 /// cadence remains editable.
-const SETTINGS_FORM_LABELS: [&str; 19] = [
+const SETTINGS_FORM_LABELS: [&str; 21] = [
     "SETTINGS",
     "POLLING",
     "POLL INTERVAL",
@@ -1991,6 +1991,8 @@ const SETTINGS_FORM_LABELS: [&str; 19] = [
     "WEB URL TARGET",
     "DISPLAY",
     "WINDOW MODE",
+    "CLOCK FORMAT",
+    "12H",
     "FILE",
     "CONFIG PATH",
     "SUNBURST DEPTH",
@@ -2330,8 +2332,8 @@ fn alt_a_toggles_the_title_bar_chrome() {
     );
 }
 
-/// AL5/T9: the alerts chip expands the drawer end-to-end — the chip click
-/// opens the dropdown (the rail's dispatch routes the chip hit to
+/// AL5/T9/W1b: the alert group expands the drawer end-to-end — the group
+/// click opens the dropdown (the rail's dispatch routes the hit to
 /// [`DrawerHit`](ott_ui::widgets::alerts_drawer::DrawerHit)::Drawer) and
 /// `Esc` closes it back to the bare rail (the drawer yields the overlay slot
 /// like every shell).
@@ -2360,13 +2362,14 @@ fn alerts_chip_expands_the_drawer_and_esc_closes() {
         "the drawer starts closed"
     );
 
-    // The count chip click expands the drawer (the chip's rect is the
+    // The alert group click expands the drawer (the group's rect is the
     // shared pure layout — the same rect the painter hits).
     let ctx = egui::Context::default();
     ctx.set_fonts(ott_ui::theme::font_definitions());
-    let chip = ott_ui::widgets::header::count_chip_rect(
+    let chip = ott_ui::widgets::header::alerts_rect(
         &ctx,
         egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1440.0, 900.0)),
+        0,
     );
     click_at(&mut harness, chip.center());
     harness.step();
@@ -2391,10 +2394,10 @@ fn alerts_chip_expands_the_drawer_and_esc_closes() {
 }
 
 /// The hostname title opens the SysInfo shell end-to-end: the bar's left
-/// title is the host identity's hostname (the mock machine's `ott-demo`,
-/// sampled through the never-block provider lock), and clicking its hit
-/// rect dispatches the same SysInfo open/toggle action as the `i` chip /
-/// binding; `Esc` closes it back to the bare rail.
+/// title is the host identity's Fastfetch-matched `user@hostname` (the mock
+/// machine's `ott@ott-demo`, sampled through the never-block provider
+/// lock), and clicking its hit rect dispatches the same SysInfo open/toggle
+/// action as the `i` binding; `Esc` closes it back to the bare rail.
 #[test]
 fn hostname_title_click_opens_the_sysinfo_shell() {
     let _gpu = gpu_lock();
@@ -2417,11 +2420,11 @@ fn hostname_title_click_opens_the_sysinfo_shell() {
     assert!(harness.state().alerts_bar_enabled());
 
     // The hostname title's rect — the shared pure layout (the same rect the
-    // painter hits); the mock identity's hostname is `ott-demo`.
+    // painter hits); the mock identity's halves are `ott` / `ott-demo`.
     let ctx = egui::Context::default();
     ctx.set_fonts(ott_ui::theme::font_definitions());
     let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1440.0, 900.0));
-    let title = ott_ui::widgets::header::title_rect(&ctx, screen, "ott-demo");
+    let title = ott_ui::widgets::header::title_rect(&ctx, screen, "ott", "ott-demo");
     assert!(
         !texts_of(&harness).iter().any(|s| s == "NETWORK & STORAGE"),
         "the shell must start closed"

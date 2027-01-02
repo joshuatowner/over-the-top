@@ -1,11 +1,12 @@
 //! T9/AL4: the alerts wiring for the dashboard — the per-frame engine tick
 //! and sink dispatch, the [`MetricSnapshot`] construction (E19 §2.1), the
-//! unified title bar's chip state + session strip, the snooze bookkeeping
-//! and the `Alt+A` toggle + best-effort persistence. The title-bar widget
-//! lives in [`crate::widgets::header`]; this module is the app-side glue
-//! between the frame telemetry and the engine. Red discipline: `#c40606`
-//! fires strictly inside the chip's critical state and the drawer's firing
-//! indicators — dashboard panels stay borderless.
+//! unified title bar's alert state + local clock readout, the snooze
+//! bookkeeping and the `Alt+A` toggle + best-effort persistence. The
+//! title-bar widget lives in [`crate::widgets::header`]; this module is the
+//! app-side glue between the frame telemetry and the engine. Red
+//! discipline: `#c40606` fires strictly inside the alert group's firing
+//! state and the drawer's firing indicators — dashboard panels stay
+//! borderless.
 
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -16,9 +17,7 @@ use super::OverTheTopApp;
 use crate::layout;
 use crate::widgets::header;
 use crate::widgets::net_status::BadgeOutcome;
-use ott_core::alerts::{
-    ActiveAlert, AlertEngine, AlertEvent, Metric, MetricSnapshot, MetricValue, Severity,
-};
+use ott_core::alerts::{ActiveAlert, AlertEngine, AlertEvent, Metric, MetricSnapshot, MetricValue};
 
 /// T9: the snooze window — a snoozed instance leaves the chip count and the
 /// drawer's firing stack for 10 minutes (the re-fire suppression readout),
@@ -201,46 +200,49 @@ impl OverTheTopApp {
         MetricValue::F(up.max(down) * 8.0 / (mbps as f64 * 1e6) * 100.0)
     }
 
-    // ── T9: the title bar's session strip + snooze bookkeeping ─────────────
+    // ── T9/W1b: the title bar's local clock + snooze bookkeeping ───────────
 
-    /// T9: the right rail's host/session strip — `HH:MM UTC · LINK n% ·
-    /// SESSION h:mm`: the wall clock (UTC, zero-dep), the link utilization
-    /// against the detected speed (an honest `——` when no speed is
-    /// detected) and the app's own session age.
-    pub(super) fn session_strip(&self) -> String {
+    /// W1b: the right rail's local wall-clock readout — the W1a formatter
+    /// (`h:mm AM/PM` / `HH:MM` per the persisted `clock_24h` gate) over the
+    /// host's local timezone. The old session strip (UTC + `LINK` +
+    /// `SESSION`) is retired from the bar.
+    pub(super) fn clock_readout(&self) -> String {
         let secs = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map(|d| d.as_secs())
             .unwrap_or(0);
-        let link = match self.net_util_value() {
-            MetricValue::F(v) if v.is_finite() => format!("LINK {}%", (v as i64).clamp(0, 999)),
-            _ => "LINK ——".to_owned(),
-        };
-        let up = self.started.elapsed().as_secs();
-        format!(
-            "{:02}:{:02} UTC · {} · SESSION {}:{:02}",
-            secs / 3600 % 24,
-            secs / 60 % 60,
-            link,
-            up / 3600,
-            up / 60 % 60
-        )
+        ott_core::clock::format_local_clock(secs, self.config.clock_24h)
     }
 
-    /// The title bar's hostname title — the host identity's hostname
-    /// ([`SystemInfoSnapshot::hostname`](ott_core::SystemInfoSnapshot::hostname)),
-    /// sampled once through the never-block `try_lock` (the live poller may
-    /// hold the provider; the next frame retries until it lands). Empty
-    /// while the identity is unavailable or hostname-less — the widget falls
-    /// back to the brand wordmark, never a blank title.
+    /// The title bar's identity halves — the host identity's hostname
+    /// ([`SystemInfoSnapshot::hostname`](ott_core::SystemInfoSnapshot::hostname))
+    /// and username (`$USER` ladder), sampled once together through the
+    /// never-block `try_lock` (the live poller may hold the provider; the
+    /// next frame retries until it lands). Both empty while the identity is
+    /// unavailable — the widget degrades honestly (hostname alone, then the
+    /// brand wordmark), never a blank title.
     pub(super) fn host_hostname(&mut self) -> String {
+        self.ensure_host_identity();
+        self.overlays.host_hostname.clone().unwrap_or_default()
+    }
+
+    /// The title's `user` half — the same sampled identity as
+    /// [`Self::host_hostname`].
+    pub(super) fn host_username(&mut self) -> String {
+        self.ensure_host_identity();
+        self.overlays.host_username.clone().unwrap_or_default()
+    }
+
+    /// One never-block sample fills both identity halves (the provider
+    /// lock is taken at most once per settle).
+    fn ensure_host_identity(&mut self) {
         if self.overlays.host_hostname.is_none() {
             if let Ok(mut provider) = self.provider.try_lock() {
-                self.overlays.host_hostname =
-                    Some(provider.system_info().hostname.unwrap_or_default());
+                let info = provider.system_info();
+                self.overlays.host_hostname = Some(info.hostname.unwrap_or_default());
+                self.overlays.host_username = Some(info.username.unwrap_or_default());
             }
         }
-        self.overlays.host_hostname.clone().unwrap_or_default()
     }
 
     /// T9: the snooze prune — expired suppressions drop, so a snoozed
@@ -350,12 +352,11 @@ impl OverTheTopApp {
         }
     }
 
-    /// T9/AL4: the unified title bar surface — ON paints the right chip
-    /// rail (the clickable hostname title + session strip + the
-    /// state-colored alerts chip + the `i`/gear/`×` cluster); OFF paints the
-    /// dim corner reopen chip. `Alt+A` toggles from either state
-    /// (best-effort persisted); the chip/title clicks dispatch through
-    /// [`header::HeaderHit`].
+    /// T9/AL4/W1b: the unified title bar surface — ON paints the Round 4
+    /// Option C rail (the clickable `user@hostname` title + local clock +
+    /// borderless alert group + gear/tuck); OFF paints the dim corner
+    /// reopen chip. `Alt+A` toggles from either state (best-effort
+    /// persisted); the rail clicks dispatch through [`header::HeaderHit`].
     pub(super) fn paint_title_bar(&mut self, ui: &mut egui::Ui) {
         if ui.input(|i| i.key_pressed(egui::Key::A) && i.modifiers.alt) {
             self.toggle_alerts_bar();
@@ -365,10 +366,12 @@ impl OverTheTopApp {
         let visible = self.visible_active_alerts();
         let hit = if self.config.alerts_bar_enabled {
             let hostname = self.host_hostname();
+            let username = self.host_username();
+            let clock = self.clock_readout();
             let frame = header::HeaderFrame {
                 count: visible.len(),
-                crit: visible.iter().any(|a| a.severity == Severity::Crit),
-                session: &self.session_strip(),
+                clock: &clock,
+                username: &username,
                 hostname: &hostname,
             };
             header::paint_title_bar(ui, &frame)
@@ -380,20 +383,20 @@ impl OverTheTopApp {
         }
     }
 
-    /// T9/AL4: the rail chip dispatch — `i`/gear open the two detail shells
-    /// (mutually exclusive, slot-contract guarded like the key bindings);
-    /// the hostname title toggles the SysInfo shell through the same seam;
-    /// `×`/reopen flip the gate (best-effort persisted); the alerts chip
-    /// toggles the dropdown drawer. `pub(super)`: test seam for the dispatch
-    /// contract (the header widget tests pin the hit side, `ui_snapshots`
-    /// the end-to-end shell).
+    /// T9/W1b: the rail hit dispatch — the gear opens the Settings shell
+    /// (slot-contract guarded like the key bindings); the hostname title
+    /// toggles the SysInfo shell through the same seam; tuck/reopen flip
+    /// the gate (best-effort persisted); the alert group toggles the
+    /// dropdown drawer. `pub(super)`: test seam for the dispatch contract
+    /// (the header widget tests pin the hit side, `ui_snapshots` the
+    /// end-to-end shell).
     pub(super) fn dispatch_header_hit(&mut self, hit: header::HeaderHit) {
         match hit {
             header::HeaderHit::Hostname => {
                 // The hostname title opens/toggles the SysInfo shell — the
-                // same slot contract as the `i` chip / `i` binding (a T35
-                // modal, the FU6 shell or the GN6 pop-out owns the slot
-                // while open) and the same mutual exclusion with Settings.
+                // same slot contract as the `i` binding (a T35 modal, the
+                // FU6 shell or the GN6 pop-out owns the slot while open)
+                // and the same mutual exclusion with Settings.
                 if self.overlays.process_detail.is_some()
                     || self.overlays.file_usage.is_some()
                     || self.overlays.global_net_open
@@ -405,7 +408,7 @@ impl OverTheTopApp {
                     self.overlays.settings_open = false;
                 }
             }
-            header::HeaderHit::Info | header::HeaderHit::Gear => {
+            header::HeaderHit::Gear => {
                 // The T35 modal / FU6 shell / GN6 pop-out own the overlay
                 // slot while open (the same guard as the `i`/`,` bindings).
                 if self.overlays.process_detail.is_some()
@@ -414,17 +417,16 @@ impl OverTheTopApp {
                 {
                     return;
                 }
-                let sysinfo = hit == header::HeaderHit::Info;
-                self.overlays.sysinfo_open = sysinfo;
-                self.overlays.settings_open = !sysinfo;
+                self.overlays.settings_open = true;
+                self.overlays.sysinfo_open = false;
             }
-            header::HeaderHit::Close | header::HeaderHit::Reopen => {
+            header::HeaderHit::Tuck | header::HeaderHit::Reopen => {
                 self.toggle_alerts_bar();
                 self.persist_alerts_bar();
             }
             header::HeaderHit::Drawer => {
-                // AL5/T9: the alerts chip toggles the drawer — it yields to
-                // the overlay slot like the `i`/gear chips (the same guard).
+                // AL5/T9: the alert group toggles the drawer — it yields to
+                // the overlay slot like the gear (the same guard).
                 if self.any_shell_open() {
                     return;
                 }
@@ -475,12 +477,14 @@ mod dispatch_tests {
         );
     }
 
-    /// The title's hostname reads the provider's host identity (the mock
-    /// machine's `ott-demo`) and caches it across frames.
+    /// The title's identity halves read the provider's host identity (the
+    /// mock machine's `ott` / `ott-demo`) and cache across frames.
     #[test]
-    fn host_hostname_reads_the_provider_identity() {
+    fn host_identity_reads_the_provider() {
         let mut app = app_with(ott_core::Config::default());
         assert_eq!(app.host_hostname(), "ott-demo");
         assert_eq!(app.host_hostname(), "ott-demo", "the sample caches");
+        assert_eq!(app.host_username(), "ott");
+        assert_eq!(app.host_username(), "ott", "the sample caches");
     }
 }

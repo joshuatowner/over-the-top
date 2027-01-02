@@ -1,23 +1,27 @@
-//! T9 (Option 1 — Right Chip Rail): the unified top title bar — the
-//! `steered_3` "Atmospheric Minimal" rail folded around the alerts story
-//! (`refactor/research/v0132_polish/titlebar_alerts_mocks/opt1_*`).
+//! W1b (Round 4 Option C): the unified top title bar — the 44px chrome band
+//! locked by the approved `refactor/research/v0139_design/top_bar_mocks/
+//! build_top_bar_r4.py` mock.
 //!
-//! One 36px chrome band replaces the old separate alerts bar: the computer's
-//! hostname left (the clickable title — it opens the SysInfo detail view;
-//! the `OVER·THE·TOP` brand wordmark is the fallback when the host identity
-//! carries no hostname), the quiet right rail carrying the host / session
-//! strip, the state-colored alerts chip and the `i` / gear / `×` cluster
-//! (SysInfo / Settings / hide). The alerts story lives in the chip + the
-//! floating dropdown drawer ([`crate::widgets::alerts_drawer`]) — the
-//! ticker-pill band is gone, its details one click away.
+//! One 44px band, one left title, one right rail:
 //!
-//! The chip grammar (opt1): a 24×18 sharp count box whose frame steps with
-//! the honest state — **calm** (0) a dim `#4D4D4D` frame + dim digit,
-//! **warn** (1–2, nothing crit) a crisp `#9A9A9A` frame + white digit,
-//! **critical** a `#c40606` frame + a 5px red status dot + a red `CRIT`
-//! token (E19 §12: `#c40606` fires strictly on the active-firing
-//! indicator). The session strip degrades honestly (`LINK ——` without a
-//! detected link speed) and drops first when the canvas is too tight.
+//! * **Left** — the Fastfetch-matched `user@hostname` title (dim `@`,
+//!   clickable SysInfo trigger; honest degrade to the hostname alone when no
+//!   username carries, and to the `OVER·THE·TOP` brand wordmark when the
+//!   identity carries no hostname).
+//! * **Right rail** (right → left, uniform 16px rhythm) — Tuck 4 (the
+//!   machined hide glyph replacing the old `×`), Gear 4 (hex-bolt settings),
+//!   the borderless alert group (triangle + count — the drawer trigger) and
+//!   the local 12/24-hour clock (the W1a formatter). Battery/wattage,
+//!   `LINK n%`, `SESSION h:mm` and the `i` chip are retired from the bar.
+//!
+//! The alert grammar is the harmonized Round 4 family — **one pen**: every
+//! stroked edge (triangle sides, hex outline, bore ring, chevron, tuck bar)
+//! shares the uniform [`ICON_STROKE`] width and the ~13px optical box, all
+//! glyphs vertically centered on the rail centerline. **Quiet** (0 visible
+//! alerts) reads a hollow dim triangle + a dim `0`; **firing** (≥1) flips
+//! the whole group to `#c40606` — outline triangle + solid nested inner
+//! micro-triangle + red count (E19 §12: the red fires strictly on the
+//! active-firing indicator; zero outer box/border anywhere).
 //!
 //! The band fills with the exact [`theme::BG`] (merged into the canvas) and
 //! is delimited solely by a 1px [`theme::GUIDE_PRIMARY`] bottom hairline;
@@ -30,7 +34,7 @@ mod paint;
 #[cfg(test)]
 mod tests;
 
-use eframe::egui::{self, Color32, Pos2, Rect, Vec2};
+use eframe::egui::{self, Pos2, Rect, Vec2};
 
 use crate::{layout, theme, widgets::processes};
 
@@ -38,7 +42,7 @@ pub use paint::{paint_reopen_chip, paint_title_bar};
 
 /// The bar band height — the P0.2 `TopBarReservation` itself (the band and
 /// the reservation are the same number by construction, so the chrome can
-/// never overlap the panels).
+/// never overlap the panels). W1b: Round 4 Option C steps it to 44px.
 pub const BAR_HEIGHT: f32 = layout::TOP_BAR_HEIGHT;
 
 /// The brand fallback title: the left title-bar text when the host identity
@@ -46,105 +50,114 @@ pub const BAR_HEIGHT: f32 = layout::TOP_BAR_HEIGHT;
 /// title.
 pub const BRAND_FALLBACK: &str = "OVER·THE·TOP";
 
-/// The title-bar title text for `hostname`: the hostname (trimmed) when
-/// present, else [`BRAND_FALLBACK`] — the single resolution seam shared by
-/// the layout, the painter and the tests.
-pub fn title_text(hostname: &str) -> &str {
-    let trimmed = hostname.trim();
-    if trimmed.is_empty() {
-        BRAND_FALLBACK
-    } else {
-        trimmed
-    }
-}
+// ── The one pen: harmonized Round 4 icon geometry (mock `build_top_bar_r4`) ──
 
-/// Chip height (the refined grammar: 18px, centred in the band).
+/// The single stroke width every icon edge rasterizes with (triangle sides,
+/// hex outline, bore ring, chevron, tuck bar — one pen weight).
+pub const ICON_STROKE: f32 = 1.4;
+/// Alert triangle: equilateral, half base width / apex→base edge offset
+/// (stroke-inclusive box 13.4 × 11.8).
+const TRI_HW: f32 = 6.0;
+const TRI_DY: f32 = 5.2;
+/// Stroke-inclusive alert-glyph box width (the rail's icon column).
+const ICON_W: f32 = 13.4;
+/// Gear 4: flat-top hex-bolt circumradius + the inner bore ring radius.
+const HEX_R: f32 = 6.0;
+const BORE_R: f32 = 2.3;
+/// Tuck 4: top-bar half span + centerline offset from the icon center.
+const TUCK_SPAN: f32 = 6.0;
+const TUCK_BAR_DY: f32 = -4.3;
+/// Tuck 4 chevron: apex edge offset, half width, apex→base edge height.
+const TUCK_APEX_DY: f32 = -0.9;
+const TUCK_CH_W: f32 = 5.2;
+const TUCK_CH_H: f32 = 5.2;
+/// The firing micro-triangle's scale about the glyph centroid.
+const MICRO_SCALE: f32 = 0.45;
+
+/// The icon hit-box side (the 16px click target centered on each glyph).
+const ICON_HIT: f32 = 16.0;
+/// The uniform rail gap between groups (the Round 4 rhythm).
+const RAIL_GAP: f32 = 16.0;
+/// The gap between the alert glyph and its count.
+const COUNT_GAP: f32 = 6.0;
+/// Reopen-chip height (the OFF-state corner chip keeps the 18px chip).
 const CHIP_H: f32 = 18.0;
-/// Chip vertical offset inside the band: `(BAR_HEIGHT − CHIP_H) / 2` — the
-/// chips stay centred at any band height.
-const CHIP_Y: f32 = (BAR_HEIGHT - CHIP_H) / 2.0;
 /// The OFF-state reopen chip's vertical anchor: centred inside the lattice's
 /// guaranteed 25px top margin — the chip floats over the bar-free layout, so
 /// it clears the panels at any band height.
 const REOPEN_Y: f32 = (layout::LATTICE_PADDING - CHIP_H) / 2.0;
-/// Uniform gap between chips and groups (the refined 8px rhythm).
-const CHIP_GAP: f32 = 8.0;
-/// Count chip width (the 24px sharp chip).
-const COUNT_W: f32 = 24.0;
-/// Right-cluster chip side (18×18 sharp frames).
-const CLUSTER_CHIP: f32 = 18.0;
-/// The critical status dot's side (the opt1 5px square).
-const DOT: f32 = 5.0;
-/// Gap between the `ALERTS` tag and the crit group.
-const TAG_GAP: f32 = 10.0;
-/// Gap between the session strip and the `ALERTS` tag.
-const SESSION_GAP: f32 = 12.0;
-/// Minimum clearance between the wordmark and the session strip (the
-/// strip drops when the canvas cannot carry both).
-const MIN_CLEARANCE: f32 = 12.0;
+
+/// The title-bar title text for `username`/`hostname`: the Fastfetch-matched
+/// `user@host` when both carry, the hostname alone when no username does,
+/// the [`BRAND_FALLBACK`] wordmark when the hostname is blank — the single
+/// resolution seam shared by the layout, the painter and the tests.
+pub fn title_text(username: &str, hostname: &str) -> String {
+    let user = username.trim();
+    let host = hostname.trim();
+    if host.is_empty() {
+        BRAND_FALLBACK.to_owned()
+    } else if user.is_empty() {
+        host.to_owned()
+    } else {
+        format!("{user}@{host}")
+    }
+}
 
 // ── Model ──────────────────────────────────────────────────────────────────
 
-/// The alerts chip's honest state — derived from the visible (non-snoozed)
-/// firing stack: calm reads a dim `0`, warn stays white/grey (never red),
-/// critical owns the only red on the bar.
+/// The alert group's honest state — derived from the visible (non-snoozed)
+/// firing stack: **quiet** reads the hollow dim triangle + dim `0`,
+/// **firing** (any visible instance) owns the only red on the bar.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ChipState {
-    /// Zero visible alerts — the dim `0` box, no dot.
-    Calm,
-    /// Alerts firing, none crit — crisp white/grey count, no dot.
-    Warn,
-    /// A crit instance fires — `#c40606` frame + dot + `CRIT` token.
-    Critical,
+pub enum AlertState {
+    /// Zero visible alerts — the hollow dim triangle, the dim `0`.
+    Quiet,
+    /// Alerts firing — the `#c40606` outline + nested micro-triangle +
+    /// red count.
+    Firing,
 }
 
-impl ChipState {
-    /// The state of a `(count, crit)` stack.
-    pub fn of(count: usize, crit: bool) -> Self {
-        match (count, crit) {
-            (_, true) => ChipState::Critical,
-            (0, _) => ChipState::Calm,
-            _ => ChipState::Warn,
+impl AlertState {
+    /// The state of a visible firing count.
+    pub fn of(count: usize) -> Self {
+        if count == 0 {
+            AlertState::Quiet
+        } else {
+            AlertState::Firing
         }
     }
-    /// The count box's frame stroke.
-    pub fn frame(self) -> Color32 {
+    /// The glyph + count ink (quiet stays dim — an honest zero never glows;
+    /// firing owns the bar's only `#c40606`, E19 §12).
+    pub fn ink(self) -> eframe::egui::Color32 {
         match self {
-            ChipState::Calm => theme::GUIDE_PRIMARY,
-            ChipState::Warn => theme::INK_SUB,
-            ChipState::Critical => theme::ERROR,
-        }
-    }
-    /// The count digit's ink (calm stays dim — an honest zero never glows).
-    pub fn digit(self) -> Color32 {
-        match self {
-            ChipState::Calm => theme::INK_DIM,
-            ChipState::Warn | ChipState::Critical => theme::INK_PRIMARY,
+            AlertState::Quiet => theme::INK_DIM,
+            AlertState::Firing => theme::ERROR,
         }
     }
 }
 
-/// One frame of title-bar data: the visible alert count + the crit flag +
-/// the pre-formatted session strip + the host hostname (the app owns the
-/// text grammar; the widget lays out and paints).
+/// One frame of title-bar data: the visible alert count + the local clock
+/// readout + the host identity's username/hostname (the app owns the text
+/// grammar; the widget lays out and paints).
 #[derive(Debug, Clone, Default)]
 pub struct HeaderFrame<'a> {
     /// The visible (non-snoozed) firing-alert count.
     pub count: usize,
-    /// Whether any visible instance is crit.
-    pub crit: bool,
-    /// The session strip (`HH:MM UTC · LINK n% · SESSION h:mm`).
-    pub session: &'a str,
-    /// The computer's hostname — the clickable left title; empty falls back
-    /// to [`BRAND_FALLBACK`] via [`HeaderFrame::title`].
+    /// The local wall-clock readout (the W1a 12/24-hour formatter).
+    pub clock: &'a str,
+    /// The host identity's username — the title's `user` half; empty drops
+    /// the `@host` down to the hostname alone.
+    pub username: &'a str,
+    /// The host identity's hostname — the title's `host` half; empty falls
+    /// back to [`BRAND_FALLBACK`] via [`HeaderFrame::title`].
     pub hostname: &'a str,
 }
 
 impl HeaderFrame<'_> {
-    /// The clickable title text: the hostname when present, else the
-    /// [`BRAND_FALLBACK`] wordmark (the empty-identity degradation).
-    pub fn title(&self) -> &str {
-        title_text(self.hostname)
+    /// The clickable title text: the resolved `user@host` / host / brand
+    /// label ([`title_text`]).
+    pub fn title(&self) -> String {
+        title_text(self.username, self.hostname)
     }
 }
 
@@ -152,18 +165,15 @@ impl HeaderFrame<'_> {
 /// chrome toggle).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HeaderHit {
-    /// The hostname title — open/toggle the System Info shell (the same
-    /// seam as the `i` chip and the `i` key binding).
+    /// The `user@hostname` title — open/toggle the System Info shell.
     Hostname,
-    /// The `i` chip — open the System Info shell.
-    Info,
-    /// The gear chip — open the Settings shell.
+    /// The Gear 4 glyph — open the Settings shell.
     Gear,
-    /// The `×` chip — hide the chrome.
-    Close,
+    /// The Tuck 4 glyph — hide the chrome.
+    Tuck,
     /// The OFF-state reopen chip — show the chrome.
     Reopen,
-    /// The alerts chip — toggle the dropdown alerts drawer.
+    /// The alert group (triangle + count) — toggle the dropdown drawer.
     Drawer,
 }
 
@@ -171,74 +181,98 @@ pub enum HeaderHit {
 
 /// The title bar's horizontal inset — the dashboard's **outer lattice
 /// margin** (`LATTICE_PADDING + lattice_margin(w)`): the left title aligns
-/// with the left edge of the panels below and the right cluster with their
+/// with the left edge of the panels below and the right rail with their
 /// right edge, at every viewport width (the bar never hugs the window
-/// edges). The single seam shared by the title, the right cluster and the
+/// edges). The single seam shared by the title, the right rail and the
 /// OFF-state reopen chip.
 pub fn outer_inset(screen_width: f32) -> f32 {
     layout::LATTICE_PADDING + layout::lattice_margin(screen_width)
 }
 
 /// The resolved title-bar layout: every straddling element's box in one
-/// flow (measure-then-paint, the chip grammar at the bar-local sizes), so
-/// the painter and the zero-overlap tests share one geometry.
+/// flow (measure-then-paint), so the painter and the zero-overlap tests
+/// share one geometry.
 #[derive(Debug, Clone)]
 pub struct TitleBarRects {
-    /// The hostname title's box (left-anchored, vertically centred — the
-    /// SysInfo-shell click trigger).
+    /// The `user@hostname` title's box (left-anchored — the SysInfo-shell
+    /// click trigger).
     pub title: Rect,
-    /// The session strip's box — `None` when the canvas is too tight for it.
-    pub session: Option<Rect>,
-    /// The `ALERTS` tag's box.
-    pub label: Rect,
-    /// The red `CRIT` token's box — `Some` only in the critical state.
-    pub crit_token: Option<Rect>,
-    /// The 5px status dot's box — `Some` only in the critical state.
-    pub dot: Option<Rect>,
-    /// The 24×18 count chip (the drawer trigger).
-    pub chip: Rect,
-    /// The `i` / gear / `×` cluster (left → right).
-    pub cluster: [Rect; 3],
+    /// The local clock readout's box.
+    pub clock: Rect,
+    /// The alert group's box (triangle glyph + count — the drawer trigger).
+    pub alerts: Rect,
+    /// The Gear 4 hit box.
+    pub gear: Rect,
+    /// The Tuck 4 hit box.
+    pub tuck: Rect,
+}
+
+/// A 16px icon hit box right-anchored at `right_x`, vertically centred on
+/// `cy` (the rail's uniform click target).
+fn icon_box(right_x: f32, cy: f32) -> Rect {
+    Rect::from_min_size(
+        Pos2::new(right_x - ICON_HIT, cy - ICON_HIT / 2.0),
+        Vec2::splat(ICON_HIT),
+    )
+}
+
+/// The band's vertical centerline.
+fn band_cy(screen: Rect) -> f32 {
+    screen.min.y + BAR_HEIGHT / 2.0
+}
+
+/// Pure Tuck 4 layout: the rightmost rail hit box, right-anchored at the
+/// dashboard's outer lattice margin ([`outer_inset`]).
+pub fn tuck_rect(screen: Rect) -> Rect {
+    icon_box(screen.max.x - outer_inset(screen.width()), band_cy(screen))
+}
+
+/// Pure Gear 4 layout: the hit box left of the Tuck at the uniform
+/// [`RAIL_GAP`] rhythm.
+pub fn gear_rect(screen: Rect) -> Rect {
+    icon_box(tuck_rect(screen).min.x - RAIL_GAP, band_cy(screen))
+}
+
+/// The alert count's readout font.
+fn count_font() -> egui::FontId {
+    theme::exo_bold(theme::TAG_SIZE)
+}
+
+/// The title's font (the mock's medium-weight rail type).
+fn title_font() -> egui::FontId {
+    theme::exo_medium(theme::LABEL_SIZE)
+}
+
+/// The clock readout's font.
+fn clock_font() -> egui::FontId {
+    theme::exo_medium(theme::LABEL_SIZE)
+}
+
+/// Pure alert-group layout: the triangle glyph column + the count,
+/// right-anchored left of the Gear at the [`RAIL_GAP`] rhythm (the drawer
+/// trigger — its click dispatches [`HeaderHit::Drawer`]). Shared by the
+/// resolved layout and the snapshot harness's click anchor.
+pub fn alerts_rect(ctx: &egui::Context, screen: Rect, count: usize) -> Rect {
+    let cy = band_cy(screen);
+    let right = gear_rect(screen).min.x - RAIL_GAP;
+    let w = ICON_W + COUNT_GAP + processes::measure(ctx, count_font(), &count.to_string());
+    Rect::from_min_size(
+        Pos2::new(right - w, cy - ICON_HIT / 2.0),
+        Vec2::new(w, ICON_HIT),
+    )
 }
 
 /// Pure hostname-title layout: the clickable left title's rect — left-
 /// anchored at the dashboard's outer lattice margin ([`outer_inset`]),
-/// vertically centred in the band, sized to the resolved title text
+/// vertically centred in the band, sized to the resolved `user@host` label
 /// ([`title_text`]). The shared geometry for the painter, the tests and the
-/// snapshot harness's click anchor (the same pure-layout pattern as
-/// [`count_chip_rect`]).
-pub fn title_rect(ctx: &egui::Context, screen: Rect, hostname: &str) -> Rect {
-    let cy = screen.min.y + BAR_HEIGHT / 2.0;
-    let w = processes::measure(ctx, wordmark_font(), title_text(hostname));
+/// snapshot harness's click anchor.
+pub fn title_rect(ctx: &egui::Context, screen: Rect, username: &str, hostname: &str) -> Rect {
+    let cy = band_cy(screen);
+    let w = processes::measure(ctx, title_font(), &title_text(username, hostname));
     Rect::from_min_size(
         Pos2::new(outer_inset(screen.width()), cy - theme::LABEL_SIZE / 2.0),
         Vec2::new(w, theme::LABEL_SIZE),
-    )
-}
-
-/// Pure right-cluster layout: the `i` / gear / `×` chip rects (left →
-/// right), right-anchored at the dashboard's outer lattice margin
-/// ([`outer_inset`]).
-pub fn cluster_rects(screen: Rect) -> [Rect; 3] {
-    let y = screen.min.y + CHIP_Y;
-    let x_close = screen.max.x - outer_inset(screen.width()) - CLUSTER_CHIP;
-    let x_gear = x_close - CHIP_GAP - CLUSTER_CHIP;
-    let x_info = x_gear - CHIP_GAP - CLUSTER_CHIP;
-    [
-        Rect::from_min_size(Pos2::new(x_info, y), Vec2::splat(CLUSTER_CHIP)),
-        Rect::from_min_size(Pos2::new(x_gear, y), Vec2::splat(CLUSTER_CHIP)),
-        Rect::from_min_size(Pos2::new(x_close, y), Vec2::splat(CLUSTER_CHIP)),
-    ]
-}
-
-/// Pure count-chip layout: the 24×18 sharp chip, right-anchored left of the
-/// `i` cluster (AL5/T9: the drawer trigger — its click dispatches
-/// [`HeaderHit::Drawer`]).
-pub fn count_chip_rect(_ctx: &egui::Context, screen: Rect) -> Rect {
-    let [info, _, _] = cluster_rects(screen);
-    Rect::from_min_size(
-        Pos2::new(info.min.x - CHIP_GAP - COUNT_W, screen.min.y + CHIP_Y),
-        Vec2::new(COUNT_W, CHIP_H),
     )
 }
 
@@ -250,10 +284,10 @@ fn reopen_label(count: usize) -> String {
 
 /// Pure reopen-chip layout: the rect for the OFF-state corner chip showing
 /// `count` active alerts, right-anchored at the **same horizontal inset as
-/// the ON-state chip column** ([`outer_inset`] — AB-3: the toggle must not
-/// visibly shift between the two chrome states) and vertically centred in
-/// the lattice's top margin ([`REOPEN_Y`]) so it clears the panels at any
-/// band height.
+/// the ON-state rail** ([`outer_inset`] — AB-3: the toggle must not visibly
+/// shift between the two chrome states) and vertically centred in the
+/// lattice's top margin ([`REOPEN_Y`]) so it clears the panels at any band
+/// height.
 pub fn reopen_chip_rect(ctx: &egui::Context, screen: Rect, count: usize) -> Rect {
     let label = reopen_label(count);
     let text_w = processes::measure(ctx, theme::exo(theme::LABEL_SIZE), &label);
@@ -267,85 +301,32 @@ pub fn reopen_chip_rect(ctx: &egui::Context, screen: Rect, count: usize) -> Rect
     )
 }
 
-/// The hostname title's font (the mock's 12px mid-tone rail type).
-fn wordmark_font() -> egui::FontId {
-    theme::exo(theme::LABEL_SIZE)
-}
-
-/// The `ALERTS` tag's font.
-fn tag_font() -> egui::FontId {
-    theme::exo(theme::TAG_SIZE)
-}
-
-/// The session strip's font.
-fn session_font() -> egui::FontId {
-    theme::exo(theme::MICRO_SIZE)
-}
-
-/// The crit token's font.
-fn crit_font() -> egui::FontId {
-    theme::exo(theme::MICRO_SIZE)
-}
-
 /// Resolve the full title-bar layout for `frame` on `screen`: the right rail
-/// anchors right-to-left (cluster → chip → crit group → tag → session), the
-/// hostname title anchors left, and the session strip drops when the canvas
-/// cannot carry both (honest degradation — the chip + tag always fit:
-/// ~120px).
+/// anchors right-to-left (tuck → gear → alerts → clock) at the uniform
+/// [`RAIL_GAP`] rhythm, and the title anchors left at the outer inset.
 pub fn title_bar_layout(
     ctx: &egui::Context,
     screen: Rect,
     frame: &HeaderFrame<'_>,
 ) -> TitleBarRects {
-    // Band-local vertical anchor: the chrome band is the top `BAR_HEIGHT`
-    // of the screen (the painter fills exactly that band).
-    let cy = screen.min.y + BAR_HEIGHT / 2.0;
-    let cluster = cluster_rects(screen);
-    let chip = count_chip_rect(ctx, screen);
-    let state = ChipState::of(frame.count, frame.crit);
-    let crit = state == ChipState::Critical;
-    let mut right = chip.min.x - CHIP_GAP;
-    let mut dot = None;
-    let mut crit_token = None;
-    if crit {
-        let dot_w = DOT;
-        dot = Some(Rect::from_min_size(
-            Pos2::new(right - dot_w, cy - DOT / 2.0),
-            Vec2::splat(DOT),
-        ));
-        right -= dot_w + 6.0;
-        let w = processes::measure(ctx, crit_font(), "CRIT");
-        crit_token = Some(Rect::from_min_size(
-            Pos2::new(right - w, cy - theme::MICRO_SIZE / 2.0),
-            Vec2::new(w, theme::MICRO_SIZE),
-        ));
-        right -= w + 6.0;
-    }
-    let label_w = processes::measure(ctx, tag_font(), "ALERTS");
-    let label = Rect::from_min_size(
-        Pos2::new(right - TAG_GAP - label_w, cy - theme::TAG_SIZE / 2.0),
-        Vec2::new(label_w, theme::TAG_SIZE),
+    let cy = band_cy(screen);
+    let tuck = tuck_rect(screen);
+    let gear = gear_rect(screen);
+    let alerts = alerts_rect(ctx, screen, frame.count);
+    let clock_w = processes::measure(ctx, clock_font(), frame.clock);
+    let clock = Rect::from_min_size(
+        Pos2::new(
+            alerts.min.x - RAIL_GAP - clock_w,
+            cy - theme::LABEL_SIZE / 2.0,
+        ),
+        Vec2::new(clock_w, theme::LABEL_SIZE),
     );
-    let session_w = processes::measure(ctx, session_font(), frame.session);
-    let title = title_rect(ctx, screen, frame.hostname);
-    let session = {
-        let left = label.min.x - SESSION_GAP - session_w;
-        if left >= title.max.x + MIN_CLEARANCE {
-            Some(Rect::from_min_size(
-                Pos2::new(left, cy - theme::MICRO_SIZE / 2.0),
-                Vec2::new(session_w, theme::MICRO_SIZE),
-            ))
-        } else {
-            None
-        }
-    };
+    let title = title_rect(ctx, screen, frame.username, frame.hostname);
     TitleBarRects {
         title,
-        session,
-        label,
-        crit_token,
-        dot,
-        chip,
-        cluster,
+        clock,
+        alerts,
+        gear,
+        tuck,
     }
 }

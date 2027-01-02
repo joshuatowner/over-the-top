@@ -366,21 +366,14 @@ fn city(cc: &str, name: &str, lat: f32, lon: f32) -> GeoLabel {
     }
 }
 
-/// AB2: dense co-located destinations bundle into a single trunk on the
-/// embedded widget — the complete-linkage seam folds the tight trio of
-/// Western-European capitals (all inside the 13.5px cap at the compact
-/// body) behind ONE HOME→hub trunk + ONE hub ring + micro-pinpoints for the
-/// bundled neighbours + one weighted halo entry, while the spread city keeps
-/// its own trunk; the trunk's crisp gate ORs across the members (a filter
-/// the hub does not carry still keeps the bundled trunk crisp).
-#[test]
-fn embedded_dense_destinations_bundle_into_one_trunk() {
-    // The dashboard seat's compact widget geometry (the ~380×140 lane).
+/// The AB2/W3 fixture: the dashboard seat's compact widget geometry (the
+/// ~380×140 lane) over three tight Western-European capitals + one spread
+/// contrast — the City-DB labels carry their real centers, so the plan
+/// lands each on its exact point. Shared by the bundling + hover pins.
+fn trio_fixture() -> (GlobalNetworkState, map_2d::Projection, Vec<map_2d::ArcPlan>) {
     let rect = Rect::from_min_size(Pos2::ZERO, egui::vec2(380.0, 140.0));
     let layout = embedded::embedded_layout(&layout_ctx(), rect, &mock());
     let proj = map_2d::Projection::new(layout.body);
-    // Three tight capitals + one spread contrast: the City-DB labels carry
-    // their real centers, so the plan lands each on its exact point.
     let rows = vec![
         est_row([10, 0, 0, 1], "firefox"),
         est_row([10, 0, 0, 2], "firefox"),
@@ -393,7 +386,7 @@ fn embedded_dense_destinations_bundle_into_one_trunk() {
         city("NL", "Amsterdam", 52.37, 4.9),
         city("JP", "Tokyo", 35.68, 139.69),
     ];
-    let mut state = GlobalNetworkState::build(
+    let state = GlobalNetworkState::build(
         "ott-hud",
         "josh",
         rows,
@@ -403,6 +396,19 @@ fn embedded_dense_destinations_bundle_into_one_trunk() {
         labels,
     );
     let plan = map_2d::arc_plan(&state, proj);
+    (state, proj, plan)
+}
+
+/// AB2: dense co-located destinations bundle into a single trunk on the
+/// embedded widget — the complete-linkage seam folds the tight trio of
+/// Western-European capitals (all inside the 13.5px cap at the compact
+/// body) behind ONE HOME→hub trunk + ONE hub ring + micro-pinpoints for the
+/// bundled neighbours, while the spread city keeps its own trunk; the
+/// trunk's crisp gate ORs across the members (a filter the hub does not
+/// carry still keeps the bundled trunk crisp).
+#[test]
+fn embedded_dense_destinations_bundle_into_one_trunk() {
+    let (mut state, proj, plan) = trio_fixture();
     assert_eq!(plan.len(), 4, "all four destinations plot");
     let bundles = embedded::bundled_trunks(&plan);
     // The trio shares one tight cluster; Tokyo stays isolated.
@@ -424,10 +430,6 @@ fn embedded_dense_destinations_bundle_into_one_trunk() {
     for i in [0, 1, 2].into_iter().filter(|&i| i != hub) {
         assert_eq!(bundles.dense.role(i), clusters::MarkerRole::Micro);
     }
-    // One weighted halo entry for the multi-city cluster (the aggregated
-    // total), none for the isolated city.
-    assert_eq!(bundles.halo_entries.len(), 1);
-    assert_eq!(bundles.halo_entries[0], (plan[hub].at, 3));
     // The crisp gate ORs across the members: the discord filter matches only
     // the Amsterdam row — the hub's own row dims, but the trio's trunk stays
     // crisp through the member OR.
@@ -438,5 +440,45 @@ fn embedded_dense_destinations_bundle_into_one_trunk() {
     assert!(
         bundles.trunk_crisp[bundles.dense.cluster(hub)],
         "the member OR keeps the bundled trunk crisp"
+    );
+}
+
+/// W3: the embedded lens's cluster-hover pins ride the detail 2D map's one
+/// source — the halo entries + the focus gate through the shared
+/// [`map_2d::halo::focus_and_idle_halos`] seam (at rest the trio's hub
+/// carries the weighted entry; a member hover yields it; an isolated hover
+/// opens nothing), the readout through the re-exported
+/// [`map_2d::hover_tooltip`] roster fan.
+#[test]
+fn embedded_cluster_hover_pins_ride_the_shared_seams() {
+    let (_state, _proj, plan) = trio_fixture();
+    let bundles = embedded::bundled_trunks(&plan);
+    let hub = (0..3).find(|&i| bundles.drawn[i]).expect("the trio hubs");
+    let at = |i: usize| plan[i].at;
+    let (focus, entries) = map_2d::halo::focus_and_idle_halos(&bundles.dense, None, at);
+    assert!(focus.is_none(), "no hover opens no focus");
+    assert_eq!(
+        entries,
+        vec![(plan[hub].at, 3)],
+        "the trio's weighted entry"
+    );
+    let member = (0..3).find(|&i| i != hub).expect("the trio has neighbours");
+    let (focus, entries) = map_2d::halo::focus_and_idle_halos(&bundles.dense, Some(member), at);
+    assert_eq!(focus, Some(member), "a cluster member opens the focus");
+    assert!(entries.is_empty(), "the focused ring yields to its bloom");
+    let (focus, entries) = map_2d::halo::focus_and_idle_halos(&bundles.dense, Some(3), at);
+    assert!(focus.is_none(), "an isolated hover opens nothing");
+    assert_eq!(entries.len(), 1, "the trio keeps its idle ring");
+    // The readout: a member's hover fans the shared roster (`CLUSTER · 3
+    // CITIES` over the members' `{place} · {count}` lines, count-desc, ties
+    // → marker order); the isolated Tokyo keeps the single-city readout.
+    let lines = map_2d::hover_tooltip(&plan, &bundles.dense, member);
+    assert_eq!(lines[0], "CLUSTER · 3 CITIES");
+    assert_eq!(lines.len(), 4, "the header + the three members");
+    assert_eq!(lines[1], "London, GB · 1", "ties rank by marker order");
+    let tokyo = map_2d::hover_tooltip(&plan, &bundles.dense, 3);
+    assert_eq!(
+        tokyo[0], "Tokyo, JP",
+        "the isolated city keeps its single-city readout"
     );
 }

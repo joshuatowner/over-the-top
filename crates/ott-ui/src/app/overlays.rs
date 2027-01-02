@@ -52,6 +52,10 @@ pub(super) struct Overlays {
     /// `Some("")` = the identity carries no hostname — the widget falls back
     /// to the brand wordmark).
     pub(super) host_hostname: Option<String>,
+    /// W1b: the title's `user` half — the host identity's username, sampled
+    /// with [`Self::host_hostname`] (`Some("")` = no username carries — the
+    /// title degrades to the hostname alone).
+    pub(super) host_username: Option<String>,
     /// S4: Settings detail shell open/closed (`,` toggles, `Esc`/✕ close).
     pub(super) settings_open: bool,
     /// S4: the editable Settings form (draft config, validation, save
@@ -93,6 +97,7 @@ impl Overlays {
             sysinfo_open: false,
             sysinfo_snapshot: None,
             host_hostname: None,
+            host_username: None,
             settings_open: false,
             settings: widgets::settings::SettingsState::new(
                 ott_core::Config::default_config_path(),
@@ -256,12 +261,13 @@ impl OverTheTopApp {
             self.request_geoip_download();
         }
         if let Some(applied) = self.overlays.settings.applied.take() {
-            // Live apply: the display mode only — GPU strip visibility is
-            // probe-driven (v1 `gpuPresent()`), not a settings toggle;
-            // cadences, probe targets and the sample ring flag
-            // restart-needed in the status line (the poller/probes are
+            // Live apply: the display mode and the clock format only — GPU
+            // strip visibility is probe-driven (v1 `gpuPresent()`), not a
+            // settings toggle; cadences, probe targets and the sample ring
+            // flag restart-needed in the status line (the poller/probes are
             // spawned once at startup).
             self.config.detail_window_mode = applied.detail_window_mode;
+            self.config.clock_24h = applied.clock_24h;
         }
         if close {
             self.overlays.settings_open = false;

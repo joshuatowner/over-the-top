@@ -63,7 +63,9 @@ pub(super) fn add_text_box(
     let mut child = egui::Ui::new(
         ui.ctx().clone(),
         egui::Id::unique(("settings_text_box", id)),
-        egui::UiBuilder::new().max_rect(inner),
+        egui::UiBuilder::new()
+            .max_rect(inner)
+            .layout(egui::Layout::left_to_right(egui::Align::Center)),
     );
     // S2/Q5: inherit the host's viewport clip — egui clips interaction to
     // a `Ui`'s clip_rect, but a bare `Ui::new` defaults its clip to its own
@@ -71,16 +73,14 @@ pub(super) fn add_text_box(
     // not claim hover/clicks outside the scroll viewport (the hidden row's
     // TextEdit would otherwise hijack the footer buttons' cursor).
     child.set_clip_rect(ui.clip_rect().intersect(inner));
-    child
-        .vertical_centered(|ui| {
-            ui.add(
-                egui::TextEdit::singleline(value)
-                    .frame(egui::Frame::NONE)
-                    .font(theme::exo(VALUE_SIZE))
-                    .desired_width(f32::INFINITY),
-            )
-        })
-        .response
+    child.add(
+        egui::TextEdit::singleline(value)
+            .frame(egui::Frame::NONE)
+            .font(theme::exo(VALUE_SIZE))
+            .align(egui::Align2::LEFT_CENTER)
+            .min_size(inner.size())
+            .desired_width(inner.width()),
+    )
 }
 
 /// S2: the text box's crisp 1px border over the fill — `#FFFFFF` focused,

@@ -2282,6 +2282,79 @@ fn mock_global_net_state() -> ott_ui::widgets::global_network::GlobalNetworkStat
     ott_ui::widgets::global_network::GlobalNetworkState::mock()
 }
 
+/// DF2: the DIAG tab renders the finalized first-party-DNS topology
+/// end-to-end through the real pop-out path — the tab click flips the hub
+/// selection, the body paints the framed `LOCAL / ROUTER / INTERNET`
+/// chain, the Circle-in-Circle `DNS` fork node and the quiet `IPv6` +
+/// `RE-TEST` bar. The lane readings themselves are host-dependent (the
+/// auto-spawned sweep probes for real), so only the chrome grammar is
+/// pinned here.
+#[test]
+fn diag_tab_renders_the_first_party_dns_topology() {
+    let _gpu = gpu_lock();
+    let mut harness = Harness::builder()
+        .wgpu()
+        .with_size(egui::Vec2::new(1440.0, 900.0))
+        .with_pixels_per_point(1.0)
+        .build_eframe(|cc| OverTheTopApp::with_direct_provider(cc, provider()));
+    while harness.state().cpu_history_len() < PRESEED_SAMPLES {
+        harness.step();
+    }
+
+    // Open the pop-out (the same trigger click as the close test above).
+    let ctx = egui::Context::default();
+    ctx.set_fonts(ott_ui::theme::font_definitions());
+    let lane = active_rect(ott_ui::layout::Panel::GlobalNet, [1440.0, 900.0], true);
+    let trigger = ott_ui::widgets::global_network::embedded::embedded_layout(&ctx, lane, {
+        &mock_global_net_state()
+    })
+    .trigger;
+    click_at(&mut harness, trigger.center());
+    harness.step();
+    harness.step();
+
+    // Click the DIAG cell of the hub tab bar (the same geometry the shell
+    // resolves: modal panel → content → hub layout → even toggle cells).
+    let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::Vec2::new(1440.0, 900.0));
+    let geo = ott_ui::widgets::detail_shell::shell_geometry(
+        ott_ui::widgets::detail_shell::ResolvedMode::InlineModal,
+        screen,
+        egui::Vec2::new(1280.0, 760.0),
+        false,
+    );
+    let hub = ott_ui::widgets::global_network::hub::hub_layout(geo.content);
+    let tabs = ott_ui::widgets::global_network::hub::visible_tabs(&ott_core::net_wifi::detect());
+    let toggle = ott_ui::widgets::global_network::hub::tab_toggle_rect(&ctx, hub.tabs, &tabs);
+    let cell_w = toggle.width() / tabs.len().max(1) as f32;
+    let diag = tabs
+        .iter()
+        .position(|t| *t == ott_ui::widgets::global_network::hub::HubTab::Diag)
+        .expect("the DIAG tab is always visible");
+    click_at(
+        &mut harness,
+        egui::Pos2::new(
+            toggle.min.x + cell_w * (diag as f32 + 0.5),
+            toggle.center().y,
+        ),
+    );
+    harness.step();
+    harness.step();
+
+    let found = texts_of(&harness);
+    for expected in ["LOCAL", "ROUTER", "INTERNET", "DNS", "IPv6"] {
+        assert!(
+            found.iter().any(|s| s == expected),
+            "the DIAG tab must render {expected}: {found:?}"
+        );
+    }
+    // The prominent re-test control: `RE-TEST` at rest, `RUNNING...`
+    // while the auto-spawned sweep is in flight.
+    assert!(
+        found.iter().any(|s| s == "RE-TEST") || found.iter().any(|s| s == "RUNNING..."),
+        "the DIAG bar must carry the re-test control: {found:?}"
+    );
+}
+
 /// AL4/T9: `Alt+A` toggles the unified title bar chrome end-to-end — the
 /// binding lives in the rail's paint pass, so the state flip proves the key
 /// event reached the surface: OFF by default (the snapshot suite stays

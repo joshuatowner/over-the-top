@@ -1,8 +1,9 @@
-//! UN5 / v01310 D1: the DIAG clean bottom bar — left `DNS <resolver> ·
-//! <ms>` (with `(STUB)` on a loopback resolver and `#c40606` ONLY on
-//! `TIMEOUT` / `SERVFAIL` / `REFUSED` / `NO RESOLVER`) + a quiet `IPv6
-//! <addr or NONE>`; right a crisp `RE-TEST` button (`RUNNING...` while a
-//! sweep is in flight). Zero slop: no cards, no disclaimers.
+//! UN5 / v01310 DF2: the DIAG bottom bar — quiet `IPv6 <addr or NONE>`
+//! left and a crisp `RE-TEST` right (`RUNNING...` while a sweep is in
+//! flight). DF2 promoted the DNS lane out of this bar into the first-party
+//! Circle-in-Circle fork node ([`fork`](super::fork)); the bar keeps only
+//! the quiet IPv6 state + the prominent re-test control. Zero slop: no
+//! cards, no disclaimers.
 
 use eframe::egui::{self, Align2, Color32, Pos2, Rect, Stroke, Vec2};
 
@@ -11,15 +12,14 @@ use crate::{
     widgets::{global_network::label_node, processes},
 };
 
-use super::chain::tone_color;
-use super::diag_data::{dns_bar_addr, dns_bar_value, DiagData};
+use super::diag_data::DiagData;
 
 /// Bottom-bar height (the button band).
 pub const BAR_H: f32 = 22.0;
 /// RE-TEST button side padding.
 const BTN_PAD_X: f32 = 14.0;
-/// Gap between the DNS block and the IPv6 block.
-const BLOCK_GAP: f32 = 18.0;
+/// Gap between the IPv6 caption and its value.
+const VALUE_GAP: f32 = 8.0;
 
 /// A left-to-right text pen for the bottom bar (measure-then-place).
 struct Pen<'a> {
@@ -46,9 +46,9 @@ impl<'a> Pen<'a> {
     }
 }
 
-/// Renders the clean bottom bar into `rect` (vertically centred). Returns
+/// Renders the bottom bar into `rect` (vertically centred). Returns
 /// nothing; the `RE-TEST` click sets [`DiagData::run_requested`].
-pub fn paint_dns_bar(ui: &mut egui::Ui, rect: Rect, data: &mut DiagData) {
+pub fn paint_bottom_bar(ui: &mut egui::Ui, rect: Rect, data: &mut DiagData) {
     let ctx = ui.ctx().clone();
     let cy = rect.center().y;
 
@@ -83,39 +83,24 @@ pub fn paint_dns_bar(ui: &mut egui::Ui, rect: Rect, data: &mut DiagData) {
         data.run_requested = true;
     }
 
-    // Left DNS / IPv6 block, measured left-to-right, clamped before the button.
-    let (addr, stub) = dns_bar_addr(&data.dns);
-    let addr = if stub { format!("{addr} (STUB)") } else { addr };
-    let (value, value_tone) = dns_bar_value(&data.dns);
+    // Left IPv6 block, measured left-to-right, clamped before the button.
     let v6 = data
         .route_v6
         .as_ref()
         .map(|r| r.next_hop.to_string())
         .unwrap_or_else(|| "NONE".to_owned());
-    let v6_live = data.route_v6.is_some();
-
     let mut pen = Pen {
         ctx: &ctx,
         painter: ui.painter(),
         x: rect.min.x,
         cy,
     };
-    pen.text("DNS", theme::exo(9.0), theme::INK_SUB);
-    pen.gap(8.0);
-    pen.text(&addr, theme::exo_medium(10.0), theme::INK_PRIMARY);
-    pen.gap(8.0);
-    pen.text("·", theme::exo(9.0), theme::INK_DIM);
-    pen.gap(8.0);
-    pen.text(&value, theme::exo_medium(10.0), tone_color(value_tone));
-    pen.gap(BLOCK_GAP);
-    pen.text("·", theme::exo(9.0), theme::INK_DIM);
-    pen.gap(12.0);
     pen.text("IPv6", theme::exo(9.0), theme::INK_SUB);
-    pen.gap(8.0);
+    pen.gap(VALUE_GAP);
     pen.text(
         &v6,
         theme::exo_medium(10.0),
-        if v6_live {
+        if data.route_v6.is_some() {
             theme::INK_SUB
         } else {
             theme::INK_DIM

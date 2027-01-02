@@ -92,9 +92,11 @@ pub use mock_provider::{mock_disk_partitions, mock_process_rows, MockTelemetryPr
 pub use net_diag::{
     build_dns_query, is_stub_resolver, live_default_route_v4, live_default_route_v6,
     live_icmp_probe, parse_default_route_v4, parse_default_route_v6, parse_dns_response,
-    parse_resolv_conf, rcode_label, DefaultRoute, DefaultRouteV6, DnsKind, DnsOutcome, DnsProbe,
-    DnsResponse, DnsTiming, HopOutcome, HopTracer, RttReading, TraceHop, TraceLimits, TraceReport,
+    parse_resolv_conf, rcode_label, BurstReading, DefaultRoute, DefaultRouteV6, DnsKind,
+    DnsOutcome, DnsProbe, DnsResponse, DnsTiming, HopOutcome, HopTracer, RttReading, TraceHop,
+    TraceLimits, TraceReport,
 };
+pub use net_diag::{burst_from_results, compute_jitter_ms, compute_loss_pct, ping_burst};
 pub use net_ports::{
     build_live_ports_view, build_ports_view, classify_exposure, is_ports_row, live_iface_networks,
     owner_token, port_class, unwrap_v4_mapped, Exposure, PortClass, PortGroup, PortMember,

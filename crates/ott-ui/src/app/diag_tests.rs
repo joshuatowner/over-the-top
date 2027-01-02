@@ -4,7 +4,7 @@
 
 use std::sync::mpsc;
 
-use ott_core::net_diag::{RttReading, TraceReport};
+use ott_core::net_diag::{BurstReading, TraceReport};
 
 use super::diag::{test_run, DiagUpdate};
 
@@ -14,13 +14,24 @@ use super::diag::{test_run, DiagUpdate};
 fn drain_accumulates_lanes_and_closes_on_trace() {
     let (tx, rx) = mpsc::channel();
     let mut run = test_run(rx);
-    tx.send(DiagUpdate::GatewayRtt(RttReading::Measured { ms: 0.4 }))
-        .expect("send");
-    tx.send(DiagUpdate::InternetRtt(RttReading::NoReply))
+    tx.send(DiagUpdate::GatewayRtt(BurstReading::Measured {
+        rtt_ms: 0.4,
+        jitter_ms: None,
+        loss_pct: 0.0,
+    }))
+    .expect("send");
+    tx.send(DiagUpdate::InternetRtt(BurstReading::NoReply))
         .expect("send");
     run.drain();
-    assert_eq!(run.data.gateway_rtt, Some(RttReading::Measured { ms: 0.4 }));
-    assert_eq!(run.data.internet_rtt, Some(RttReading::NoReply));
+    assert_eq!(
+        run.data.gateway_rtt,
+        Some(BurstReading::Measured {
+            rtt_ms: 0.4,
+            jitter_ms: None,
+            loss_pct: 0.0
+        })
+    );
+    assert_eq!(run.data.internet_rtt, Some(BurstReading::NoReply));
     assert!(run.data.probing, "the run is still in flight");
     assert!(run.data.trace_age.is_none());
 

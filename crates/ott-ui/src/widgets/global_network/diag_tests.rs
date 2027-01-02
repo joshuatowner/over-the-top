@@ -1,83 +1,200 @@
-//! UN5 / v01310 D1 DIAG-tab honesty tests: the RTT degrade chain (a silent
-//! gateway is never `0 ms`, an unavailable probe is never a latency), the
-//! resolver `STUB`/`DIRECT` chip, the DNS outcome tokens, and the finalized
-//! chain / DNS-bar token+tone helpers (the only `#c40606` triggers). Pure
-//! data — no probes, no host.
+//! UN5 / v01310 DF2 DIAG-tab honesty tests: the 5-ping burst bridge chain
+//! (a fully silent hop is never `0 ms`, an unavailable probe is never a
+//! latency, the ± jitter run is a sample detail and the `<n>% LOSS` tag
+//! fires ONLY above 0%), the Opt 3 fork-owner rule, the DNS node resolver
+//! sub-line, and the DNS fork value token+tone (the only `#c40606`
+//! triggers). Pure data — no probes, no host.
 
 use std::time::Duration;
 
-use ott_core::net_diag::{DnsKind, DnsOutcome, DnsTiming, RttReading};
+use ott_core::net_diag::{BurstReading, DnsKind, DnsOutcome, DnsTiming};
 
 use super::diag::{
-    bridge_token, dns_bar_addr, dns_bar_value, dns_token, resolver_chip, rtt_token, DiagData, Tone,
+    bridge_token, dns_bridge_token, dns_fork_owner, dns_node_addr, is_broken, DiagData, Tone,
 };
 
-/// Iron rule 2: `NO REPLY` is never `0 ms` and never a measurement; the
-/// capability state never carries a latency; only a real round-trip is
-/// live ink.
-#[test]
-fn rtt_chain_is_honest() {
-    let (token, live) = rtt_token(Some(&RttReading::Measured { ms: 0.4 }));
-    assert_eq!(token, "0.4 ms");
-    assert!(live);
+/// A one-query fixture: the given resolver + outcome.
+fn timing(server: Option<&str>, outcome: DnsOutcome) -> DnsTiming {
+    DnsTiming {
+        server: server.map(|s| s.parse().expect("fixture address")),
+        kind: DnsKind::A,
+        outcome,
+    }
+}
 
-    let (token, live) = rtt_token(Some(&RttReading::NoReply));
-    assert_eq!(token, "NO REPLY");
-    assert!(
-        !live,
-        "a silent gateway is a failure to hear, never a success"
+/// An answered fixture with the given rcode.
+fn answered(rcode: u8, rtt_ms: u64) -> DnsOutcome {
+    DnsOutcome::Answered {
+        rcode,
+        answers: 0,
+        addresses: vec![],
+        rtt: Duration::from_millis(rtt_ms),
+    }
+}
+
+/// DF2: a measured burst seats the crisp RTT at `Sub` with the quieter
+/// ± jitter run right beside it; the `<n>% LOSS` tag fires ONLY above
+/// 0% loss (a clean burst never carries the tag).
+#[test]
+fn measured_bridge_seats_jitter_and_loss_tag() {
+    let label = bridge_token(
+        Some(&BurstReading::Measured {
+            rtt_ms: 0.9,
+            jitter_ms: Some(0.2),
+            loss_pct: 0.0,
+        }),
+        false,
     );
-    assert!(!token.contains('0'), "never a zero-millisecond reading");
+    assert_eq!(label.main, "0.9 MS");
+    assert_eq!(label.tone, Tone::Sub);
+    assert_eq!(
+        label.jitter.as_deref(),
+        Some("±0.2"),
+        "the jitter rides beside the crisp RTT"
+    );
+    assert_eq!(label.loss, None, "0% loss never carries the tag");
 
-    let (token, live) = rtt_token(Some(&RttReading::Unavailable {
-        reason: "permission denied".into(),
-    }));
-    assert_eq!(token, "ICMP UNAVAILABLE");
-    assert!(!live, "the capability state is dim, never a number");
-
-    // Before the first probe: the honest NOT RUN state.
-    let (token, live) = rtt_token(None);
-    assert_eq!(token, "NOT RUN");
-    assert!(!live);
+    // Partial loss: the quiet red tag; one reply: no jitter (no delta).
+    let lossy = bridge_token(
+        Some(&BurstReading::Measured {
+            rtt_ms: 12.4,
+            jitter_ms: None,
+            loss_pct: 40.0,
+        }),
+        false,
+    );
+    assert_eq!(lossy.main, "12.4 MS");
+    assert_eq!(lossy.jitter, None);
+    assert_eq!(lossy.loss.as_deref(), Some("40% LOSS"));
 }
 
-/// NP2 §1.2: a loopback resolver is a STUB (its timing measures the
-/// stub, not the upstream); a public resolver is DIRECT; no configured
-/// resolver is the honest diagnosis state.
+/// DF2: the degrade grammar — a fully silent hop is `NO REPLY` at
+/// `Broken` (the only red, and never a loss tag: the token IS the loss
+/// story); the capability state and the untested lanes stay dim.
 #[test]
-fn resolver_chip_marks_stub_vs_direct() {
-    assert_eq!(resolver_chip(Some("127.0.0.53".parse().unwrap())), "STUB");
-    assert_eq!(resolver_chip(Some("8.8.8.8".parse().unwrap())), "DIRECT");
-    assert_eq!(resolver_chip(None), "NO RESOLVER");
+fn bridge_degrades_stay_honest_and_dim() {
+    let silent = bridge_token(Some(&BurstReading::NoReply), false);
+    assert_eq!(silent.main, "NO REPLY");
+    assert_eq!(silent.tone, Tone::Broken, "a silent hop is the only red");
+    assert_eq!(
+        silent.loss, None,
+        "the silent lane reads NO REPLY, not a tag"
+    );
+
+    let unavail = bridge_token(
+        Some(&BurstReading::Unavailable {
+            reason: "permission denied".into(),
+        }),
+        false,
+    );
+    assert_eq!(unavail.main, "ICMP UNAVAILABLE");
+    assert_eq!(unavail.tone, Tone::Dim, "the capability state is dim");
+
+    assert_eq!(bridge_token(None, false).main, "NOT RUN");
+    assert_eq!(bridge_token(None, true).main, "UNTESTED");
+    assert_eq!(bridge_token(None, true).tone, Tone::Dim);
 }
 
-/// Iron rule 4: rcode states are outcomes, not errors to hide — and
-/// `TIMEOUT` is a distinct state from any rcode.
+/// Iron rule 2: `NO REPLY` is the broken-hop trigger (the dashed red link
+/// + red node); a measured or capability reading never is.
 #[test]
-fn dns_outcomes_are_labels_not_hides() {
-    let answered = DnsTiming {
-        server: Some("8.8.8.8".parse().unwrap()),
-        kind: DnsKind::A,
-        outcome: DnsOutcome::Answered {
+fn is_broken_only_on_a_fully_silent_hop() {
+    assert!(is_broken(Some(&BurstReading::NoReply)));
+    assert!(!is_broken(Some(&BurstReading::Measured {
+        rtt_ms: 1.0,
+        jitter_ms: None,
+        loss_pct: 0.0,
+    })));
+    assert!(!is_broken(None));
+}
+
+/// The Opt 3 fork owner: a stub resolver forks at LOCAL; a router-hosted
+/// or public resolver forks at ROUTER (parallel to INTERNET — zero
+/// additive-RTT confusion); unsampled defaults to ROUTER.
+#[test]
+fn dns_fork_owner_stub_vs_router_or_public() {
+    let stub = timing(Some("127.0.0.53"), DnsOutcome::Timeout);
+    let router = timing(Some("192.168.1.1"), DnsOutcome::Timeout);
+    let public = timing(Some("1.1.1.1"), DnsOutcome::Timeout);
+    assert_eq!(
+        dns_fork_owner(&[stub]),
+        0,
+        "a stub resolver is hosted at LOCAL"
+    );
+    assert_eq!(
+        dns_fork_owner(&[router]),
+        1,
+        "a router resolver forks at ROUTER"
+    );
+    assert_eq!(
+        dns_fork_owner(&[public]),
+        1,
+        "public DNS runs parallel to INTERNET"
+    );
+    assert_eq!(dns_fork_owner(&[]), 1, "unsampled defaults to ROUTER");
+}
+
+/// The DNS node's resolver sub-line: the IP at `Sub` with the quiet
+/// `STUB` cue on loopback; the honest dim diagnosis otherwise.
+#[test]
+fn dns_node_addr_marks_stub_and_degrades_honestly() {
+    let stub = timing(Some("127.0.0.53"), DnsOutcome::Timeout);
+    assert_eq!(
+        dns_node_addr(&[stub]),
+        ("127.0.0.53".to_owned(), Tone::Sub, true)
+    );
+    let direct = timing(Some("1.1.1.1"), DnsOutcome::Timeout);
+    assert_eq!(
+        dns_node_addr(&[direct]),
+        ("1.1.1.1".to_owned(), Tone::Sub, false)
+    );
+    assert_eq!(dns_node_addr(&[]), ("NOT RUN".to_owned(), Tone::Dim, false));
+    let none = timing(None, DnsOutcome::NoResolver);
+    assert_eq!(
+        dns_node_addr(&[none]),
+        ("NO RESOLVER".to_owned(), Tone::Dim, false)
+    );
+}
+
+/// DF2: the DNS fork bridge value — the chain bridges' exact grammar: a
+/// clean `NOERROR` resolves to `X.X MS` at `Sub`; `TIMEOUT` / `SERVFAIL`
+/// / `REFUSED` / `NO RESOLVER` are `Broken` (the fork's only red — the
+/// main physical chain stays solid white); other rcodes stay monochrome
+/// outcomes; unsampled is dim `NOT RUN`.
+#[test]
+fn dns_bridge_token_red_only_on_true_failures() {
+    let ok = timing(
+        Some("1.1.1.1"),
+        DnsOutcome::Answered {
             rcode: 0,
-            answers: 2,
+            answers: 1,
             addresses: vec!["93.184.216.34".parse().unwrap()],
-            rtt: Duration::from_secs_f64(0.0161),
+            rtt: Duration::from_secs_f64(0.0112),
         },
-    };
-    assert_eq!(dns_token(&answered), "16.1 ms · NOERROR");
-    let timeout = DnsTiming {
-        server: Some("8.8.8.8".parse().unwrap()),
-        kind: DnsKind::Aaaa,
-        outcome: DnsOutcome::Timeout,
-    };
-    assert_eq!(dns_token(&timeout), "TIMEOUT");
-    let nxdomain = DnsTiming {
-        server: None,
-        kind: DnsKind::A,
-        outcome: DnsOutcome::NoResolver,
-    };
-    assert_eq!(dns_token(&nxdomain), "NO RESOLVER");
+    );
+    assert_eq!(dns_bridge_token(&[ok]), ("11.2 MS".to_owned(), Tone::Sub));
+    assert_eq!(
+        dns_bridge_token(&[timing(Some("1.1.1.1"), answered(2, 5))]),
+        ("SERVFAIL".to_owned(), Tone::Broken)
+    );
+    assert_eq!(
+        dns_bridge_token(&[timing(Some("1.1.1.1"), answered(5, 5))]),
+        ("REFUSED".to_owned(), Tone::Broken)
+    );
+    assert_eq!(
+        dns_bridge_token(&[timing(Some("1.1.1.1"), DnsOutcome::Timeout)]),
+        ("TIMEOUT".to_owned(), Tone::Broken)
+    );
+    assert_eq!(
+        dns_bridge_token(&[timing(None, DnsOutcome::NoResolver)]),
+        ("NO RESOLVER".to_owned(), Tone::Broken)
+    );
+    // NXDOMAIN is an outcome, never a second alarm.
+    assert_eq!(
+        dns_bridge_token(&[timing(Some("1.1.1.1"), answered(3, 5))]),
+        ("NXDOMAIN".to_owned(), Tone::Sub)
+    );
+    assert_eq!(dns_bridge_token(&[]), ("NOT RUN".to_owned(), Tone::Dim));
 }
 
 /// The unsampled frame: every lane in its honest empty state — the tab
@@ -93,96 +210,4 @@ fn default_data_is_the_honest_empty_state() {
     assert!(data.trace.is_none());
     assert!(!data.probing);
     assert!(!data.run_requested);
-}
-
-/// D1: the inline bridge token+tone — a measured RTT is `X.X MS` at
-/// `Sub`; a silent hop is `NO REPLY` at `Broken` (the only red); an
-/// untested lane is `UNTESTED` at `Dim`; before the probe `NOT RUN`.
-#[test]
-fn bridge_token_marks_broken_and_untested() {
-    let (t, tone) = bridge_token(Some(&RttReading::Measured { ms: 0.9 }), false);
-    assert_eq!(t, "0.9 MS");
-    assert_eq!(tone, Tone::Sub);
-
-    let (t, tone) = bridge_token(Some(&RttReading::NoReply), false);
-    assert_eq!(t, "NO REPLY");
-    assert_eq!(tone, Tone::Broken, "a silent hop is the only red");
-
-    let (t, tone) = bridge_token(None, true);
-    assert_eq!(t, "UNTESTED");
-    assert_eq!(tone, Tone::Dim);
-
-    let (t, tone) = bridge_token(None, false);
-    assert_eq!(t, "NOT RUN");
-    assert_eq!(tone, Tone::Dim);
-}
-
-/// D1: the DNS-bar value tone — a clean `NOERROR` resolves to `X.X MS` at
-/// `Ink`; `TIMEOUT` / `SERVFAIL` / `REFUSED` / `NO RESOLVER` are `Broken`;
-/// `NXDOMAIN` and socket errors stay monochrome.
-#[test]
-fn dns_bar_value_red_only_on_true_failures() {
-    let ok = DnsTiming {
-        server: Some("1.1.1.1".parse().unwrap()),
-        kind: DnsKind::A,
-        outcome: DnsOutcome::Answered {
-            rcode: 0,
-            answers: 1,
-            addresses: vec!["93.184.216.34".parse().unwrap()],
-            rtt: Duration::from_secs_f64(0.0112),
-        },
-    };
-    let (v, tone) = dns_bar_value(&[ok]);
-    assert_eq!(v, "11.2 MS");
-    assert_eq!(tone, Tone::Ink);
-
-    let servfail = DnsTiming {
-        server: Some("1.1.1.1".parse().unwrap()),
-        kind: DnsKind::A,
-        outcome: DnsOutcome::Answered {
-            rcode: 2,
-            answers: 0,
-            addresses: vec![],
-            rtt: Duration::from_millis(5),
-        },
-    };
-    assert_eq!(
-        dns_bar_value(&[servfail]),
-        ("SERVFAIL".to_owned(), Tone::Broken)
-    );
-
-    let timeout = DnsTiming {
-        server: Some("1.1.1.1".parse().unwrap()),
-        kind: DnsKind::A,
-        outcome: DnsOutcome::Timeout,
-    };
-    assert_eq!(
-        dns_bar_value(&[timeout]),
-        ("TIMEOUT".to_owned(), Tone::Broken)
-    );
-
-    // No sample yet: honest NOT RUN, dim.
-    assert_eq!(dns_bar_value(&[]), ("NOT RUN".to_owned(), Tone::Dim));
-}
-
-/// D1: the DNS-bar resolver address carries the ` (STUB)` suffix for a
-/// loopback resolver and stays bare for a public one; no resolver is the
-/// honest `NO RESOLVER` diagnosis.
-#[test]
-fn dns_bar_addr_marks_stub() {
-    let stub = DnsTiming {
-        server: Some("127.0.0.53".parse().unwrap()),
-        kind: DnsKind::A,
-        outcome: DnsOutcome::Timeout,
-    };
-    assert_eq!(dns_bar_addr(&[stub]), ("127.0.0.53".to_owned(), true));
-
-    let direct = DnsTiming {
-        server: Some("1.1.1.1".parse().unwrap()),
-        kind: DnsKind::A,
-        outcome: DnsOutcome::Timeout,
-    };
-    assert_eq!(dns_bar_addr(&[direct]), ("1.1.1.1".to_owned(), false));
-
-    assert_eq!(dns_bar_addr(&[]), ("NO RESOLVER".to_owned(), false));
 }

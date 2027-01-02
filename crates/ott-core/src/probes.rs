@@ -45,6 +45,16 @@ pub enum WebResult {
 pub trait PingProbe {
     /// Probe `target` (IPv4/IPv6 literal or hostname).
     fn ping(&mut self, target: &str) -> PingResult;
+
+    /// Probe `target` bounded by `timeout` instead of the implementation's
+    /// own reply window (DF1: the DIAG 5-ping burst keeps every sample
+    /// inside a tight slot — a silent target can never stretch the sweep).
+    /// The default delegates to [`PingProbe::ping`]: scripted probes keep
+    /// their own cadence and ignore the bound.
+    fn ping_with_timeout(&mut self, target: &str, timeout: Duration) -> PingResult {
+        let _ = timeout;
+        self.ping(target)
+    }
 }
 
 /// HTTP(S) reachability probe. Implementations must never panic or block forever.
@@ -246,17 +256,21 @@ impl SurgePingProbe {
 
 impl PingProbe for SurgePingProbe {
     fn ping(&mut self, target: &str) -> PingResult {
+        self.ping_with_timeout(target, PING_TIMEOUT)
+    }
+
+    fn ping_with_timeout(&mut self, target: &str, timeout: Duration) -> PingResult {
         let Some(ip) = resolve_target_ip(target) else {
             return PingResult::Err(format!("cannot resolve probe target: {target}"));
         };
         self.seq = self.seq.wrapping_add(1);
         let ident = PING_IDENT;
         let seq = surge_ping::PingSequence(self.seq);
-        // The pinned reply window bounds every probe — an unreachable or
+        // The caller's reply window bounds every probe — an unreachable or
         // silent target surfaces as `Err` instead of hanging the caller.
         let outcome = self.rt.block_on(async {
             let mut pinger = self.client.pinger(ip, ident).await;
-            pinger.timeout(PING_TIMEOUT);
+            pinger.timeout(timeout);
             pinger.ping(seq, &PING_PAYLOAD).await
         });
         match outcome {

@@ -1,17 +1,18 @@
 //! UN5: the DIAG probe-run driver — the blocking collectors (gateway
-//! ICMP, internet ICMP, DNS A/AAAA, hop trace) run on a background thread
-//! (probes block for seconds — never on the UI thread, the `probes.rs`
-//! precedent), each lane delivered as it completes so the DIAG cards fill
-//! progressively. **Real probes only** (UN1): an ICMP socket that cannot
-//! open reports the honest `Unavailable` reading — never a mock latency.
+//! 5-ping burst, internet 5-ping burst, DNS A/AAAA, hop trace) run on a
+//! background thread (probes block for seconds — never on the UI thread,
+//! the `probes.rs` precedent), each lane delivered as it completes so the
+//! DIAG lanes fill progressively. **Real probes only** (UN1): an ICMP
+//! socket that cannot open reports the honest `Unavailable` reading —
+//! never a mock latency.
 
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::time::Instant;
 
 use eframe::egui;
 use ott_core::net_diag::{
-    live_default_route_v4, live_icmp_probe, DnsKind, DnsProbe, DnsTiming, HopTracer, RttReading,
-    TraceReport,
+    live_default_route_v4, live_icmp_probe, ping_burst, BurstReading, DnsKind, DnsProbe, DnsTiming,
+    HopTracer, TraceReport,
 };
 
 use crate::widgets::global_network::diag::DiagData;
@@ -22,10 +23,10 @@ pub const DNS_QUERY_NAME: &str = "example.com";
 
 /// One lane's completed outcome delivered by the DIAG run thread.
 pub enum DiagUpdate {
-    /// The gateway's ICMP reading (only when a real next-hop exists).
-    GatewayRtt(RttReading),
-    /// The internet target's ICMP reading.
-    InternetRtt(RttReading),
+    /// The gateway's 5-ping burst reading (only when a real next-hop exists).
+    GatewayRtt(BurstReading),
+    /// The internet target's 5-ping burst reading.
+    InternetRtt(BurstReading),
     /// The A + AAAA resolver timings.
     Dns(Vec<DnsTiming>),
     /// The hop-trace report (the sweep's last lane — also the run's
@@ -153,7 +154,7 @@ fn age_string(started: Instant) -> String {
 }
 
 /// The DIAG run thread: bounded real probes, each lane delivered as it
-/// completes (the cards fill progressively; the UI repaints per delivery).
+/// completes (the lanes fill progressively; the UI repaints per delivery).
 /// Never mocks (UN1): an ICMP socket that cannot open reports the honest
 /// `Unavailable` reading; the trace degrades cleanly off-Linux.
 fn diag_loop(tx: Sender<DiagUpdate>, ctx: egui::Context, target: String) {
@@ -167,14 +168,15 @@ fn diag_loop(tx: Sender<DiagUpdate>, ctx: egui::Context, target: String) {
     let mut probe = live_icmp_probe();
     // Gateway lane: only when a real default route carries a next-hop
     // (an on-link default has no gateway to ping — never `0.0.0.0`).
+    // DF1: the 5-ping burst rides the same honest ICMP wiring.
     if let Some(gw) = live_default_route_v4().and_then(|route| route.gateway) {
-        let reading = RttReading::from_ping(probe.ping(&gw.to_string()));
+        let reading = ping_burst(&mut *probe, &gw.to_string());
         if !deliver(DiagUpdate::GatewayRtt(reading)) {
             return;
         }
     }
-    // Internet lane (the shipped ping target).
-    let reading = RttReading::from_ping(probe.ping(&target));
+    // Internet lane (the shipped ping target), same burst grammar.
+    let reading = ping_burst(&mut *probe, &target);
     if !deliver(DiagUpdate::InternetRtt(reading)) {
         return;
     }

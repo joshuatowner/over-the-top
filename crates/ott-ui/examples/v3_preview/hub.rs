@@ -17,7 +17,7 @@ use std::time::Duration;
 use eframe::egui;
 use egui_kittest::Harness;
 use ott_core::net_diag::{
-    DefaultRoute, DnsKind, DnsOutcome, DnsTiming, HopOutcome, RttReading, TraceHop, TraceReport,
+    BurstReading, DefaultRoute, DnsKind, DnsOutcome, DnsTiming, HopOutcome, TraceHop, TraceReport,
 };
 use ott_core::net_wifi::{MockWifiProvider, WifiProvider as _};
 use ott_ui::widgets::global_network::{
@@ -36,6 +36,9 @@ use super::PreviewApp;
 /// (rcode 0), the `tracepath -n -m 6` ladder with its honest silent hop 6,
 /// and the host's missing `::/0` (`NO V6 DEFAULT`). The DNS addresses stay
 /// empty — the card renders rcode + timing only, never a fabricated rdata.
+/// DF1: the burst lanes carry the measured single-shot RTTs; the jitter
+/// stays `None` and the loss `0.0` — the feasibility run predates the
+/// 5-ping burst, so no burst sample is ever fabricated.
 fn diag_fixture() -> DiagData {
     let resolver = IpAddr::V4(Ipv4Addr::new(8, 8, 8, 8));
     DiagData {
@@ -45,8 +48,16 @@ fn diag_fixture() -> DiagData {
         }),
         route_v6: None,
         local_host: Some("192.168.1.42".to_owned()),
-        gateway_rtt: Some(RttReading::Measured { ms: 0.4 }),
-        internet_rtt: Some(RttReading::Measured { ms: 6.5 }),
+        gateway_rtt: Some(BurstReading::Measured {
+            rtt_ms: 0.4,
+            jitter_ms: None,
+            loss_pct: 0.0,
+        }),
+        internet_rtt: Some(BurstReading::Measured {
+            rtt_ms: 6.5,
+            jitter_ms: None,
+            loss_pct: 0.0,
+        }),
         internet_target: "8.8.8.8".to_owned(),
         dns: vec![
             DnsTiming {

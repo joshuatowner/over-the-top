@@ -3,7 +3,7 @@
 //! from stdlib + already-shipped ott-core probes. **Zero new crates,
 //! zero shell, zero fabricated numbers.**
 //!
-//! Four independent collectors, each with its own honest degrade state
+//! Five independent lanes, each with its own honest degrade state
 //! (the tabbed hub's per-section collapse grammar, SYNTHESIS §1):
 //!
 //! - [`route`] — default gateway IP + interface from `/proc/net/route`
@@ -22,17 +22,25 @@
 //!   `SurgePingProbe` where the socket opens, the honest
 //!   `UnavailablePingProbe` (`ICMP UNAVAILABLE`) when it cannot —
 //!   **never a `MockPingProbe` fallback** (UN1 honesty, NP2 §1.3).
+//! - [`burst`] — DF1: the 5-ping burst lane over the same ICMP wiring —
+//!   the representative RTT + the mean-abs-consecutive-delta jitter +
+//!   the packet-loss percentage, every ping slot-bounded.
 //!
 //! UI-free by contract: pure `ott-core` data, no `egui`. The DIAG tab
-//! (UN5) composes these four collectors; nothing here blocks on a timer
+//! (UN5) composes these lanes; nothing here blocks on a timer
 //! or spawns a thread — the app layer drives them off the UI thread.
 
+pub mod burst;
 pub mod dns;
 pub mod route;
 pub mod trace;
 
 use crate::probes::{PingProbe, PingResult, SurgePingProbe, UnavailablePingProbe};
 
+pub use burst::{
+    burst_from_results, compute_jitter_ms, compute_loss_pct, ping_burst, BurstReading, BURST_PINGS,
+    BURST_SPACING, BURST_TIMEOUT,
+};
 pub use dns::{
     build_dns_query, is_stub_resolver, parse_dns_response, parse_resolv_conf, rcode_label, DnsKind,
     DnsOutcome, DnsProbe, DnsResponse, DnsTiming,
@@ -92,5 +100,7 @@ pub fn live_icmp_probe() -> Box<dyn PingProbe + Send> {
     }
 }
 
+#[cfg(test)]
+mod burst_tests;
 #[cfg(test)]
 mod tests;

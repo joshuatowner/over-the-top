@@ -32,8 +32,8 @@ pub mod chrome;
 /// clustering + micro-pinpoint roles + the cluster roster the 2D map and the
 /// 3D globe share (the `u4_dense_cities` study's shipped option).
 pub mod clusters;
-/// UN5: the DIAG tab body — gateway / DNS / internet-path cards over the
-/// honest collector readings (per-section collapse, DIAG §5).
+/// UN5 / v01310 D1: the DIAG tab body — the finalized V3+V2+DNS design
+/// (framed glyph chain + inline RTT bridges + clean DNS/IPv6/RE-TEST bar).
 pub mod diag;
 /// GN6: the compact embedded dashboard lens + the pop-out trigger.
 pub mod embedded;

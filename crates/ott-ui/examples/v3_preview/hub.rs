@@ -44,6 +44,7 @@ fn diag_fixture() -> DiagData {
             gateway: Some(Ipv4Addr::new(192, 168, 1, 254)),
         }),
         route_v6: None,
+        local_host: Some("192.168.1.42".to_owned()),
         gateway_rtt: Some(RttReading::Measured { ms: 0.4 }),
         internet_rtt: Some(RttReading::Measured { ms: 6.5 }),
         internet_target: "8.8.8.8".to_owned(),
@@ -212,8 +213,8 @@ pub(super) fn build_net_hub_ports_busy(cc: &mut eframe::CreationContext<'_>) -> 
     PreviewApp::NetHub(Box::new(state))
 }
 
-/// UN5 target: the DIAG tab — the host-truth fixture (gateway / DNS / path
-/// cards over the measured ladder).
+/// UN5 target: the DIAG tab — the finalized V3+V2+DNS design over the
+/// host-truth fixture (framed glyph chain + inline RTT bridges + DNS bar).
 pub(super) fn build_net_hub_diag(cc: &mut eframe::CreationContext<'_>) -> PreviewApp {
     ott_ui::theme::install(cc);
     let mut state = ott_ui::widgets::global_network::GlobalNetworkState::mock();

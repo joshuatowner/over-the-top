@@ -328,6 +328,14 @@ impl OverTheTopApp {
         if diag_tab {
             self.diag_run.data.route_v4 = ott_core::net_diag::live_default_route_v4();
             self.diag_run.data.route_v6 = ott_core::net_diag::live_default_route_v6();
+            // D1: the LOCAL node's IP/host sub-line — the host identity's
+            // local IP (falling back to the hostname), sampled with the
+            // one-shot sysinfo snapshot.
+            self.diag_run.data.local_host = self
+                .overlays
+                .sysinfo_snapshot
+                .as_ref()
+                .and_then(|s| s.local_ip.clone().or_else(|| s.hostname.clone()));
         }
         let want_run = self.diag_run.data.run_requested
             || (diag_tab && self.poller.is_some() && !self.diag_run.has_run());

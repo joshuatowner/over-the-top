@@ -26,6 +26,11 @@
   <url type="homepage">https://github.com/joshuatowner/over-the-top</url>
   <launchable type="desktop-id">over-the-top.desktop</launchable>
   <releases>
+    <release version="0.13.12" date="2027-01-02">
+      <description>
+        <p>macOS DIAG default-route &amp; router IP discovery via zero-shell BSD NET_RT_DUMP sysctl (preferring unscoped RTF_IFSCOPE == 0 default routes with a real IPv4 gateway), and macOS Disk Deep-Dive live mount/usage join via getfsstat with APFS snapshot (disk3s1s1 → disk3s1) and synthesized container (disk3) aliasing so Space Map usage and FILE USAGE ↗ work on macOS.</p>
+      </description>
+    </release>
     <release version="0.13.11" date="2027-01-02">
       <description>
         <p>Diag Option C layout (centered 28×28 framed topology with symmetric DNS fork aligned under INTERNET and matching 8 px box gaps, plus bottom-anchored LINK &amp; ROUTE + PATH hop ladder split at 26 px pitch), Top Bar R6 polish (S4 Sharp Info Square 8 px right of user@hostname, white-on-hover on all clickable icons, D1 25 px-inset divider aligned to dashboard columns, and C1 borderless collapsed corner un-tuck with zero reserved top strip), Ports tab polish (refined 12 px medium PORT typography, FILTER moved into its own toolbar strip above the table with crisp 1 px focus border, clearer root (uid 0) ownership), Endpoint Ledger polish (quieter header + LOCAL endpoints sorted to bottom), and full Settings v4 overhaul (150 px left category rail, scrollable single-column ledger, plain sharp 0 px vertically centered text boxes with dim MS suffix, sharp AUTO|INLINE|WINDOW &amp; 12H|24H segmented toggles, clamped scrollable INTERFACE dropdown, aligned Alert Rules table with CRIT dot + inline edit band, and P0 SAVE data-loss &amp; rule-label preservation fixes).</p>

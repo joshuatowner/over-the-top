@@ -12,7 +12,7 @@ use eframe::egui::{self, Pos2, Rect, Vec2};
 
 use ott_core::{
     mock_partition_usage, DiskInventoryProvider as _, MockDiskInventory, MockSmartBackend,
-    PhysicalDisk, SmartBackend as _, SmartSnapshot,
+    PartitionUsage, PhysicalDisk, SmartBackend as _, SmartSnapshot,
 };
 
 use crate::widgets::testutil::click_at;
@@ -164,6 +164,61 @@ fn dm_volume_mount_keeps_file_usage_live_on_the_backing_partition() {
         },
     );
     assert_eq!(opened, None, "an unmounted partition paints no chip");
+}
+
+/// H1 (v0.13.10): the dm volume's usage row is keyed on the dm device name
+/// (`dm-0` for `mapper/MU_Holocron`), never on the backing partition — with
+/// no row of the partition's own, the overlay's mount point resolves the
+/// row, so the mounted encrypted volume carries its real `usage_pct` /
+/// `fs_type` / mount story instead of degrading to `—`. The partition's
+/// own row still wins whenever it exists.
+#[test]
+fn dm_overlay_resolves_the_mounted_rows_usage_and_fs() {
+    let d = disk("nvme0n1");
+    let usage = vec![PartitionUsage {
+        name: "dm-0".to_owned(),
+        mount: Some("/mnt/holocron".to_owned()),
+        fs_type: Some("ext4".to_owned()),
+        usage_pct: Some(42.0),
+    }];
+    let model = inspector::inspector_model(
+        &d,
+        &usage,
+        Some("nvme0n1p2"),
+        Some(("nvme0n1p2", "/mnt/holocron")),
+    )
+    .expect("model");
+    assert_eq!(model.usage_pct, Some(42.0), "the overlay row's usage rides");
+    assert_eq!(
+        model.fs.as_deref(),
+        Some("ext4"),
+        "the overlay row's fs rides"
+    );
+    assert_eq!(
+        model.mount.as_deref(),
+        Some("/mnt/holocron"),
+        "the overlay's mount rides"
+    );
+    // The backing partition's own row outranks the overlay fallback.
+    let mut both = usage.clone();
+    both.push(PartitionUsage {
+        name: "nvme0n1p2".to_owned(),
+        mount: None,
+        fs_type: Some("msftres".to_owned()),
+        usage_pct: None,
+    });
+    let model = inspector::inspector_model(
+        &d,
+        &both,
+        Some("nvme0n1p2"),
+        Some(("nvme0n1p2", "/mnt/holocron")),
+    )
+    .expect("model");
+    assert_eq!(
+        model.fs.as_deref(),
+        Some("msftres"),
+        "the partition's own row wins"
+    );
 }
 
 /// DD5 pin 3: the S2 `SMART ↗` micro-link click opens the dedicated

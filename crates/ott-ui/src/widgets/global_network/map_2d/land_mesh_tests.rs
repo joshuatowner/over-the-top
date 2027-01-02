@@ -1,14 +1,12 @@
-//! P1 cache contract: the cached land-dot mesh must be vertex-identical to
-//! the frozen per-frame `circle_filled` emission (exact vertex/index
-//! equality at both scale factors — the O2 memory-grid test pattern), and
-//! the `(body, ppp)` cache must hit on unchanged frames and rebuild on a
-//! size change. LD1 re-anchors the identity to the untextured
-//! tessellation: the builder — and this file's legacy re-run —
-//! tessellate with `prerasterized_discs` off, so every cached vertex
-//! rides `epaint::WHITE_UV` (zero font-atlas UV dependency, pinned
-//! below). The legacy loop below is a VERBATIM copy of the loop
-//! `paint_world` / `paint_dot_matrix` used to run — the independent pin:
-//! if `land_mesh`'s builder ever drifts from it, this fails.
+//! P1 cache contract + H2 (v0.13.10) direct emission: the cached mesh is
+//! the DIRECT octagon dot emitter — one dot = 9 untextured `WHITE_UV`
+//! vertices (center + 8 ring at the exact radius) + 8 triangles in the
+//! dot's exact ink, pinned below at both scale factors — and the
+//! `(body, ppp, exact view)` cache must hit on unchanged frames and
+//! rebuild on a size or view change (no quantization buckets: the dots
+//! track the continuously-zoomed arcs/markers 1:1). The legacy loop below
+//! is a VERBATIM copy of the frozen per-frame `circle_filled` emission —
+//! the independent pin for the resampling lattice's dot counts.
 
 use std::sync::Arc;
 
@@ -101,43 +99,48 @@ fn legacy_shapes(body: Rect) -> Vec<egui::epaint::ClippedShape> {
     out
 }
 
-/// P1: the cached mesh rides `Shape::Mesh` instead of ~6k shape adds, and
-/// this is the proof — exact vertex/index equality with the individual
-/// `circle_filled` emission the tessellator merged into one mesh (the
-/// snapshot PNGs stay byte-identical end-to-end).
+/// H2: the cached mesh is the direct octagon emission — per dot 9 vertices
+/// (the center + the 8 ring vertices at the exact [`DOT_R`] radius) and 8
+/// triangles, every vertex untextured `WHITE_UV` in the dot's exact ink,
+/// the group centers tracking [`land_mesh::dot_shapes`] 1:1 (no
+/// tessellator, no quantization).
 #[test]
-fn cached_land_dots_are_tessellation_identical() {
+fn cached_land_dots_are_direct_white_uv_octagons() {
     for ppp in [1.0, 1.5] {
         let ctx = font_ctx(ppp);
         let body = test_body();
-
-        // (a) the individual `circle_filled` emission the painters used to
-        // make — one per land dot, merged by the tessellator into one mesh.
-        // LD1: the frozen contract is the untextured tessellation, so the
-        // legacy re-run flips `prerasterized_discs` exactly like the builder.
-        let prev_discs = ctx.tessellation_options(|o| o.prerasterized_discs);
-        ctx.tessellation_options_mut(|o| o.prerasterized_discs = false);
-        let legacy = ctx.tessellate(legacy_shapes(body), ppp);
-        ctx.tessellation_options_mut(|o| o.prerasterized_discs = prev_discs);
-        // (b) the cached mesh the P1 painters submit.
+        let dots = land_mesh::dot_shapes(body, Map2DView::default());
         let mesh = land_mesh::land_dot_mesh(
             &ctx,
-            egui::Id::unique("land_identity"),
+            egui::Id::unique("land_octagons"),
             body,
             Map2DView::default(),
         );
-        let batched = ctx.tessellate(vec![clipped(body, egui::Shape::Mesh(mesh))], ppp);
-
-        assert_eq!(legacy.len(), 1, "one merged primitive at ppp {ppp}");
-        assert_eq!(batched.len(), 1);
-        let (egui::epaint::Primitive::Mesh(a), egui::epaint::Primitive::Mesh(b)) =
-            (&legacy[0].primitive, &batched[0].primitive)
-        else {
-            panic!("expected mesh primitives");
-        };
-        assert!(!a.vertices.is_empty(), "the test body must carry dots");
-        assert_eq!(a.vertices, b.vertices, "vertex mismatch at ppp {ppp}");
-        assert_eq!(a.indices, b.indices, "index mismatch at ppp {ppp}");
+        assert_eq!(mesh.vertices.len(), dots.len() * 9, "9 vertices per dot");
+        assert_eq!(mesh.indices.len(), dots.len() * 24, "8 triangles per dot");
+        assert_eq!(
+            mesh.texture_id,
+            egui::epaint::TextureId::default(),
+            "the untextured mesh rides the font atlas"
+        );
+        for (i, shape) in dots.iter().enumerate() {
+            let egui::Shape::Circle(c) = shape else {
+                panic!("land dots are circle_filled");
+            };
+            let group = &mesh.vertices[i * 9..i * 9 + 9];
+            assert_eq!(group[0].pos, c.center, "the center vertex rides the dot");
+            for v in group {
+                assert_eq!(v.uv, egui::epaint::WHITE_UV, "untextured vertex");
+                assert_eq!(v.color, c.fill, "the dot's exact ink");
+            }
+            for v in &group[1..] {
+                let ring = v.pos - c.center;
+                assert!(
+                    (ring.length() - DOT_R).abs() < 0.001,
+                    "the ring rides the exact radius at ppp {ppp}"
+                );
+            }
+        }
     }
 }
 
@@ -224,41 +227,32 @@ fn land_dot_cache_hits_and_invalidates_on_size_change() {
     assert!(Arc::ptr_eq(&back, &again), "the rebuild then hits");
 }
 
-/// NC1: the cache key quantizes the wheel zoom — the identity view sits on
-/// the grid (every frozen identity pin rides byte-identically), two views
-/// inside one `KEY_ZOOM_STEP` bucket share one mesh (consecutive wheel
-/// frames hit instead of re-tessellating the full lattice), a bucket
-/// crossing rebuilds, and the mid-bucket view's key IS the bucket view (the
-/// stored mesh and its key stay consistent — the mesh was built from the
-/// bucket's view).
+/// H2: the cache key rides the EXACT view — an identical `(body, ppp, view)`
+/// frame hits the cache (idle frames pay zero), but any wheel step rebuilds
+/// (2.40 → 2.42 must NOT share one mesh): the old 0.05-step quantization
+/// snapped the dots against the continuously-zoomed arcs/markers (the
+/// jitter); the dots now track them 1:1.
 #[test]
-fn land_dot_cache_key_quantizes_the_zoom() {
+fn land_dot_cache_key_uses_the_exact_view() {
     let ctx = font_ctx(1.0);
     let body = test_body();
-    assert_eq!(
-        land_mesh::quantized_view(Map2DView::default()),
-        Map2DView::default(),
-        "the identity view sits on the quantization grid"
-    );
-    let id = egui::Id::unique("land_quantum");
+    let id = egui::Id::unique("land_exact_view");
     let a = Map2DView::at(2.40, Vec2::splat(0.5));
-    let b = Map2DView::at(2.42, Vec2::splat(0.5));
     let mesh_a = land_mesh::land_dot_mesh(&ctx, id, body, a);
     assert!(!mesh_a.is_empty(), "the test body must carry dots");
-    // One bucket: the 2.42 frame hits the 2.40 mesh — no re-tessellation.
-    let hit = land_mesh::land_dot_mesh(&ctx, id, body, b);
+    // An unchanged view hits the cache verbatim.
+    let hit = land_mesh::land_dot_mesh(&ctx, id, body, a);
+    assert!(Arc::ptr_eq(&mesh_a, &hit), "an unchanged view must hit");
+    // A hair-step wheel change rebuilds — no bucket snapping.
+    let b = Map2DView::at(2.42, Vec2::splat(0.5));
+    let mesh_b = land_mesh::land_dot_mesh(&ctx, id, body, b);
     assert!(
-        Arc::ptr_eq(&mesh_a, &hit),
-        "one step-bucket shares the mesh"
+        !Arc::ptr_eq(&mesh_a, &mesh_b),
+        "a wheel step must rebuild 1:1"
     );
-    // The key rides the bucket: quantizing the mid-bucket view lands exactly
-    // on the bucket's view — the mesh `a` built IS the mesh `b`'s key asks
-    // for (mesh and key stay consistent).
-    assert_eq!(land_mesh::quantized_view(b), a, "the key rides the bucket");
-    // A crossing rebuilds.
-    let c = Map2DView::at(2.46, Vec2::splat(0.5));
-    let mesh_c = land_mesh::land_dot_mesh(&ctx, id, body, c);
-    assert!(!Arc::ptr_eq(&mesh_a, &mesh_c), "a bucket crossing rebuilds");
+    // The stored slot rides the exact view: the next identical frame hits.
+    let again = land_mesh::land_dot_mesh(&ctx, id, body, b);
+    assert!(Arc::ptr_eq(&mesh_b, &again), "the exact view then hits");
 }
 
 /// V1 (opt 1): the compact embedded body's 2° pitch (2.0px) fuses the 2.4px

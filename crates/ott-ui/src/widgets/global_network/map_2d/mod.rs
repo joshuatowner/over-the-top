@@ -64,8 +64,9 @@ pub use view::{wheel_factor, Map2DView, ZOOM_MAX, ZOOM_MIN};
 /// QW5d: the pure pointer-hit seam (nearest-target selection + the tooltip
 /// readout grammar) — the painters stay thin, the hit contract testable.
 pub mod hover;
-/// P1: the static land-mask dot mesh cache — both 2D lenses tessellate the
-/// world dots once per (body rect, ppp) and ride one `Shape::Mesh` per frame.
+/// P1: the static land-mask dot mesh cache — both 2D lenses emit the world
+/// dots directly once per (body rect, ppp, exact view) and ride one
+/// `Shape::Mesh` per frame.
 pub(crate) mod land_mesh;
 /// F3 (v0139): the nested power-of-2 refinement of the base land-dot
 /// lattice — the 1°/0.5° zoom tiers as ONE phase-aligned square grid (the

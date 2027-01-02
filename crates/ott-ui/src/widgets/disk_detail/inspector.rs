@@ -13,8 +13,12 @@
 //! - **Left column (48 %):** `CAPACITY` label, big `%` (`#c40606` at ≥ 90 %),
 //!   `<used> used of <total>`, the 9 px usage bar, `USED` / `FREE` captions
 //!   and the honest warning slot — `HIGH USAGE · ABOVE 90% THRESHOLD` in
-//!   `#c40606` at ≥ 90 %, dim `UNMOUNTED` / `—` when degraded.
-//! - **Right column (52 %):** KV rows — DEVICE, MOUNT POINT, FILESYSTEM, SIZE, START SECTOR.
+//!   `#c40606` at ≥ 90 %, dim `UNMOUNTED` / `—` when degraded. The column
+//!   spans the card's inner width.
+//! - **No KV column (H1, v0.13.10):** the old DEVICE / MOUNT POINT /
+//!   FILESYSTEM / SIZE / START SECTOR rows retired — the header already
+//!   speaks `<PART> · <MOUNT/LABEL>` + `<FS> · <SIZE>`; the card keeps the
+//!   clean header, the capacity column and the `FILE USAGE ↗` chip.
 //!
 //! Used/free bytes derive from the joined usage percent (never fabricated);
 //! every missing field degrades per-field to a dim `—` (E09 §5 rule 1).
@@ -25,11 +29,7 @@ use ott_core::{PartitionUsage, PhysicalDisk};
 
 use crate::{format, theme, widgets::processes};
 
-use super::{
-    label_node,
-    ledger::{self, LedgerRow},
-    partitions,
-};
+use super::{label_node, partitions};
 
 /// Inspector card height (top row + the taller of the two columns).
 pub const INSPECTOR_H: f32 = 200.0;
@@ -40,21 +40,13 @@ const TOP_ROW_CY: f32 = 18.0;
 const SQ: f32 = 8.0;
 /// Content top below the card top (top row + breathing room).
 const CONTENT_TOP: f32 = 40.0;
-/// Left column share of the inner width (the task's 48 % / 52 % split).
-const LEFT_FRAC: f32 = 0.48;
-/// Gutter each side of the column divider.
-const COL_GAP: f32 = 14.0;
-/// Left-column baselines from the card top.
+/// Capacity-column baselines from the card top.
 const CAP_LABEL_CY: f32 = CONTENT_TOP + 4.0;
 const USED_LINE_CY: f32 = CONTENT_TOP + 30.0;
 const BAR_CY: f32 = CONTENT_TOP + 44.0;
 const BAR_H: f32 = 9.0;
 const CAPTION_CY: f32 = CONTENT_TOP + 62.0;
 const WARN_CY: f32 = CONTENT_TOP + 80.0;
-/// Right-column KV rhythm (first baseline + pitch + rule drop).
-const KV_LEAD: f32 = 6.0;
-const KV_PITCH: f32 = 30.0;
-const KV_RULE_DY: f32 = 13.0;
 /// The `FILE USAGE ↗` action chip (height + inner x pads).
 const BTN_H: f32 = 22.0;
 const BTN_PAD_X: f32 = 10.0;
@@ -74,8 +66,6 @@ pub struct InspectorModel {
     pub label: String,
     /// Capacity in bytes (0 = unreadable, degrades to `—`).
     pub size_bytes: u64,
-    /// LBA start offset in 512-B sectors.
-    pub start_sector: u64,
     /// Mount point (`None` = unmounted/unreadable).
     pub mount: Option<String>,
     /// Filesystem type (`None` = unknown).
@@ -100,6 +90,13 @@ fn field(value: Option<&str>) -> Option<&str> {
 /// `(backing partition, volume mount point)` overlay (Q6) — it rides the
 /// selection only while it matches. `None` only when the disk has no
 /// partitions at all (the overview then skips the card honestly).
+///
+/// H1 (v0.13.10): a dm-crypt/LUKS volume's usage row is keyed on the dm
+/// device name (`mapper/MU_Holocron`'s `dm-0`), never on the backing
+/// partition — when the partition carries no row of its own, the overlay's
+/// mount point resolves the row, so the mounted encrypted volume keeps its
+/// real `usage_pct` / fs / used-free capacity story instead of degrading
+/// to `—`.
 pub fn inspector_model(
     disk: &PhysicalDisk,
     usage: &[PartitionUsage],
@@ -108,19 +105,20 @@ pub fn inspector_model(
 ) -> Option<InspectorModel> {
     let name = partitions::resolve_selection(disk, usage, selected)?;
     let part = disk.partitions.iter().find(|p| p.name == name)?;
-    let row = usage.iter().find(|u| u.name == name);
+    let overlay = dm_mount.filter(|(p, _)| *p == name.as_str());
+    let row = usage.iter().find(|u| u.name == name).or_else(|| {
+        overlay.and_then(|(_, m)| usage.iter().find(|u| u.mount.as_deref() == Some(m)))
+    });
     let usage_pct = row
         .and_then(|u| u.usage_pct)
         .filter(|p| p.is_finite())
         .map(|p| p.clamp(0.0, 100.0));
-    let overlay = dm_mount.filter(|(p, _)| *p == name.as_str());
     let mount = field(row.and_then(|u| u.mount.as_deref()))
         .or_else(|| overlay.and_then(|(_, m)| field(Some(m))));
     Some(InspectorModel {
         name: name.clone(),
         label: partitions::tile_label(disk, part, row),
         size_bytes: part.size_bytes,
-        start_sector: part.start_sector,
         mount: mount.map(str::to_owned),
         // DF5: the kernel's live mount fs outranks the cached UDisks2
         // `IdType` enrichment — an unmounted partition shows its real fs.
@@ -237,42 +235,6 @@ pub fn inspector_warning(model: &InspectorModel) -> (String, Color32) {
     }
 }
 
-/// The right column's KV rows: `DEVICE`, `MOUNT POINT`, `FILESYSTEM`,
-/// `SIZE`, `START SECTOR` — per-field `—` degrade, never fabricated.
-pub fn inspector_kv_rows(model: &InspectorModel) -> Vec<LedgerRow> {
-    vec![
-        LedgerRow {
-            key: "DEVICE".to_owned(),
-            value: format!("/dev/{}", model.name),
-            dim: false,
-        },
-        LedgerRow {
-            key: "MOUNT POINT".to_owned(),
-            value: model.mount.clone().unwrap_or_else(format::em_dashes),
-            dim: model.mount.is_none(),
-        },
-        LedgerRow {
-            key: "FILESYSTEM".to_owned(),
-            value: model.fs.clone().unwrap_or_else(format::em_dashes),
-            dim: model.fs.is_none(),
-        },
-        LedgerRow {
-            key: "SIZE".to_owned(),
-            value: if model.size_bytes > 0 {
-                format::format_binary_bytes(model.size_bytes)
-            } else {
-                format::em_dashes()
-            },
-            dim: model.size_bytes == 0,
-        },
-        LedgerRow {
-            key: "START SECTOR".to_owned(),
-            value: format!("LBA {}", format::format_thousands(model.start_sector)),
-            dim: false,
-        },
-    ]
-}
-
 // ── DD3: the inspector painter ──────────────────────────────────────────────
 
 /// Paints the Selected Partition Inspector into `rect` and returns the
@@ -312,21 +274,6 @@ pub fn paint_inspector(
     let painter = ui.painter();
     paint_top_row(painter, rect, model);
     paint_capacity_column(painter, rect, model);
-    // Column divider + the right KV column.
-    let div_x = rect.min.x + PAD_X + (rect.width() - 2.0 * PAD_X) * LEFT_FRAC;
-    painter.vline(
-        div_x,
-        (rect.min.y + CONTENT_TOP)..=(rect.max.y - 10.0),
-        Stroke::new(1.0, theme::HAIRLINE),
-    );
-    let kv_rect = Rect::from_min_max(
-        Pos2::new(div_x + COL_GAP, rect.min.y + CONTENT_TOP),
-        Pos2::new(rect.max.x - PAD_X, rect.max.y),
-    );
-    for (i, row) in inspector_kv_rows(model).iter().enumerate() {
-        let cy = rect.min.y + CONTENT_TOP + KV_LEAD + i as f32 * KV_PITCH;
-        ledger::paint_kv_row(painter, kv_rect, cy, row, KV_RULE_DY);
-    }
     opened
 }
 
@@ -370,13 +317,13 @@ fn paint_top_row(painter: &egui::Painter, rect: Rect, model: &InspectorModel) {
     );
 }
 
-/// The left column: CAPACITY label + big %, used-of-total line, 9 px usage
-/// bar, USED/FREE captions and the honest warning slot.
+/// The capacity column (H1: spans the card's inner width — the KV column
+/// retired): CAPACITY label + big %, used-of-total line, 9 px usage bar,
+/// USED/FREE captions and the honest warning slot.
 fn paint_capacity_column(painter: &egui::Painter, rect: Rect, model: &InspectorModel) {
     let ctx = painter.ctx();
-    let div_x = rect.min.x + PAD_X + (rect.width() - 2.0 * PAD_X) * LEFT_FRAC;
     let lx0 = rect.min.x + PAD_X;
-    let lx1 = div_x - COL_GAP;
+    let lx1 = rect.max.x - PAD_X;
     label_node(ctx, "CAPACITY");
     painter.text(
         Pos2::new(lx0, rect.min.y + CAP_LABEL_CY),

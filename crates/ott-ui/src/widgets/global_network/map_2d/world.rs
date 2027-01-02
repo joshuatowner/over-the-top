@@ -98,11 +98,11 @@ pub(super) fn paint_world(
     // so even a sub-pixel dot graze at the frame cannot paint outside it.
     painter.set_clip_rect(proj.body);
     paint_graticule(&painter, proj);
-    // P1: the static land-mask dots tessellate ONCE per (body rect, ppp,
-    // view) and ride as one cached `Shape::Mesh` — zero per-frame circle
-    // tessellation. NM2: the view rides the cache key (a zoom/pan rebuilds,
-    // an idle frame hits); the square-pitch resampling of the 2° mask lives
-    // verbatim in `land_mesh`.
+    // P1 + H2: the static land-mask dots emit directly ONCE per (body rect,
+    // ppp, exact view) and ride as one cached `Shape::Mesh` — zero per-frame
+    // circle tessellation and zero quantization jitter (a wheel frame
+    // rebuilds, an idle frame hits); the square-pitch resampling of the 2°
+    // mask lives verbatim in `land_mesh`.
     land_mesh::paint_map_2d_dots(&painter, proj.body, proj.view);
     let plan = arc_plan(state, *proj);
     // NM2: the home containment is the identity view's contract; under zoom

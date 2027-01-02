@@ -1,33 +1,32 @@
 //! P1 (CPU_HOTSPOT_PLAN): the static land-mask dot mesh cache. The 2° world
-//! land mask (~6–8k `circle_filled` dots at production lens sizes) is static
-//! geometry — only the body rect moves it — yet both 2D lenses re-emitted,
-//! re-clipped and re-tessellated every dot every frame (the #1 circle symbol
-//! in the UI-thread profile). This module tessellates the dots ONCE per
-//! `(body rect, pixels_per_point)` into a single `Arc<egui::Mesh>` and rides
-//! it as one `Shape::Mesh` add per frame — the O2 memory-grid precedent
-//! (`widgets/memory/mod.rs`) applied to the lens dots.
+//! land mask (~6–8k dots at production lens sizes) is static geometry —
+//! only the body rect and the view move it — yet both 2D lenses re-emitted,
+//! re-clipped and re-tessellated every dot every frame (the #1 circle
+//! symbol in the UI-thread profile). This module builds the dots ONCE per
+//! `(body rect, pixels_per_point, exact view)` into a single `Arc<egui::Mesh>`
+//! and rides it as one `Shape::Mesh` add per frame — the O2 memory-grid
+//! precedent (`widgets/memory/mod.rs`) applied to the lens dots.
 //!
-//! Render identity: the cached mesh is tessellated through egui's OWN
-//! pipeline — `Context::tessellate` over the exact `circle_filled` shape
-//! list the per-frame painters used to emit — with LD1's one deviation:
-//! `prerasterized_discs` off for that single tessellation, so the circles
-//! fall through to the feathered path fill and every vertex lands on
-//! `epaint::WHITE_UV` over the default font-atlas `TextureId` (epaint's
-//! documented untextured convention — the atlas's (0,0) texel is always
-//! white). The cached mesh therefore carries zero font-atlas UV
-//! coordinates and can NEVER squash into horizontal dashes when the live
-//! app's font atlas grows/reallocs on later frames (new glyphs/modals).
-//! `land_mesh_tests` pins this against a verbatim re-run of the frozen
-//! legacy loop under the same flag, the WHITE_UV contract, and the cache
-//! hit/invalidation contract on size change.
+//! Render identity (H2, v0.13.10): the cached mesh is emitted DIRECTLY —
+//! one 8-sided regular octagon per visible culled dot (center vertex +
+//! 8 ring vertices at the exact [`DOT_R`] radius, 8 triangles, the dot's
+//! exact vertex color) on `WHITE_UV` vertices (epaint's untextured
+//! convention — the font atlas's (0,0) texel is always white). Zero
+//! `ctx.tessellate` overhead (a wheel frame's rebuild pays emission only)
+//! and zero font-atlas UV dependency — a later atlas growth/realloc (new
+//! glyphs/modals) can NEVER squash the dots into horizontal dashes.
+//! `land_mesh_tests` pins the octagon contract, the WHITE_UV contract and
+//! the cache hit/invalidation contract.
 //!
 //! Slots: the pop-out 2D lens and the embedded preview paint with
 //! independent body rects (and can be on screen together), so each lens
 //! carries its own `ctx.data` slot — a shared slot would thrash (every
 //! frame invalidating the other's mesh). Rebuilds happen only on
-//! resize/move/DPI change (NM2: + view change — the zoom/pan rides the
-//! cache key); steady-state frames pay one shape add, and the zoomed
-//! rebuild tessellates only the visible window ([`cull`]).
+//! resize/move/DPI change or a view change (H2: the wheel zoom rides the
+//! cache key at the EXACT view — the old 0.05-step quantization buckets
+//! stepped the dots against the continuously-zoomed arcs/markers, the
+//! jitter; steady-state frames pay one shape add, and the rebuild emits
+//! only the visible window ([`cull`])).
 //!
 //! Lattice (V1, embedded_minimap_options opt 1): the 2° mask only stays
 //! readable while its screen pitch keeps clear of the dot diameter — at the
@@ -49,19 +48,19 @@
 //! [`land_mesh_lod::nested_lod_shapes`] — so every fade level is a single
 //! coherent lattice. The fade rides the cached mesh's vertex colors
 //! (`land_mesh_lod::tier_ink`, `LAND_INK`'s monochrome RGB at ramped alpha),
-//! the emission stays windowed (only the visible tier slots tessellate; the
+//! the emission stays windowed (only the visible tier slots emit; the
 //! 4× grid never fully loads), and no hard LOD switch exists anywhere: zero
 //! popping at every zoom. The embedded lens never zooms (identity view →
 //! both bands dark), so it emits byte-identically.
 
 use std::sync::Arc;
 
-use eframe::egui::{self, Rect, Vec2};
+use eframe::egui::{self, Color32, Pos2, Rect, Vec2};
 
 use super::{land_mesh_lod, mask, view, Map2DView, Projection, DOT_R, LAND_INK, LAT_BOT, LAT_TOP};
 
 /// NM2 cull margin: a dot whose centre sits a dot diameter clear of the body
-/// can never paint a pixel — the zoomed rebuild tessellates only the visible
+/// can never paint a pixel — the zoomed rebuild emits only the visible
 /// window (at identity every projection sits inside the body, so the cull is
 /// inert and the frozen emission rides verbatim).
 pub(super) fn cull(body: Rect) -> Rect {
@@ -117,30 +116,6 @@ const MAP_2D_SLOT: &str = "gn_map_2d_land_dots";
 /// The embedded preview's cache slot (`embedded::paint_dot_matrix`).
 const EMBEDDED_SLOT: &str = "gn_embedded_land_dots";
 
-/// NC1: the cache key's zoom-quantization step. Wheel zoom emits continuous
-/// f32 (`view::wheel_factor`), so an exact-view key re-tessellates the full
-/// 6–8k-dot lattice on every wheel frame at low zoom; snapping the key's zoom
-/// to this grid lets consecutive wheel frames inside one step hit the cache
-/// instead. The slot stores the quantized view and builds the mesh from it —
-/// mesh and key stay consistent — so the decorative dot layer rides a view
-/// quantized to `KEY_ZOOM_STEP`: the worst-case drift against the live view
-/// is sub-half-step (≤ 0.025 · ½ · body span px), bounded and texture-local,
-/// and gone on the next bucket change. The embedded lens never zooms (the
-/// identity view is on the grid) and rides byte-identically.
-pub(super) const KEY_ZOOM_STEP: f32 = 0.05;
-
-/// NC1: the cache key's view — the zoom snapped to the [`KEY_ZOOM_STEP`]
-/// grid (rounded to nearest), the center kept exact (a pan would only trade
-/// alignment for churn at any sub-pixel grid). The identity view is on the
-/// grid — `20 · 0.05` rounds back to `1.0` bit-exactly — so every frozen
-/// identity pin rides verbatim.
-pub(super) fn quantized_view(view: Map2DView) -> Map2DView {
-    Map2DView {
-        zoom: (view.zoom / KEY_ZOOM_STEP).round() * KEY_ZOOM_STEP,
-        center: view.center,
-    }
-}
-
 /// Submit the pop-out 2D lens's cached land-dot mesh into `painter` (one
 /// shape add; a degenerate body carries no dots and adds nothing). NM2: the
 /// view rides the cache key — a zoom/pan rebuilds, an idle frame hits.
@@ -161,25 +136,25 @@ pub fn paint_embedded_dots(painter: &egui::Painter, body: Rect) {
 }
 
 /// The slot seam: the cached mesh for `(body, view)`, rebuilt only when
-/// `(body, pixels_per_point, view)` changes. NC1: the view rides the key
-/// quantized to [`KEY_ZOOM_STEP`] (`quantized_view`) — a wheel gesture
-/// rebuilds at most once per bucket instead of every frame, and the mesh is
-/// built from the very view its key carries. `pub(super)` — the cache tests
-/// pin hit/invalidation through the same seam the painters use.
+/// `(body, pixels_per_point, view)` changes. H2 (v0.13.10): the view rides
+/// the key EXACTLY — the old 0.05-step quantization buckets snapped the
+/// dots against the continuously-zoomed arcs/markers (the jitter), so a
+/// wheel frame now rebuilds through the direct emitter and an idle frame
+/// hits. `pub(super)` — the cache tests pin hit/invalidation through the
+/// same seam the painters use.
 pub(super) fn land_dot_mesh(
     ctx: &egui::Context,
     id: egui::Id,
     body: Rect,
     view: Map2DView,
 ) -> Arc<egui::Mesh> {
-    let view = quantized_view(view);
     let ppp = ctx.pixels_per_point();
     if let Some(slot) = ctx.data(|d| d.get_temp::<LandDotSlot>(id)) {
         if slot.matches(body, ppp, view) {
             return slot.mesh;
         }
     }
-    let mesh = Arc::new(build_land_dot_mesh(ctx, body, view));
+    let mesh = Arc::new(build_land_dot_mesh(body, view));
     ctx.data_mut(|d| {
         d.insert_temp(
             id,
@@ -201,7 +176,7 @@ fn submit(painter: &egui::Painter, id: egui::Id, body: Rect, view: Map2DView) {
     }
 }
 
-/// One cached slot: the `(body, ppp, view)` key + the tessellated mesh.
+/// One cached slot: the `(body, ppp, view)` key + the emitted mesh.
 #[derive(Clone)]
 struct LandDotSlot {
     body: Rect,
@@ -221,7 +196,7 @@ impl LandDotSlot {
 /// power-of-2 LOD refinement faded in by zoom — the single builder seam both
 /// the cached mesh and the lattice tests ride. NM2: every dot centre rides
 /// the view transform, and the [`cull`] margin drops the off-window dots the
-/// zoomed rebuild would otherwise tessellate in vain.
+/// zoomed rebuild would otherwise emit in vain.
 pub(super) fn dot_shapes(body: Rect, view: Map2DView) -> Vec<egui::Shape> {
     let mut out = match lattice(body) {
         Lattice::Dense => dense_dot_shapes(body, view),
@@ -308,35 +283,53 @@ fn coarse_dot_shapes(body: Rect, cols: usize, rows: usize, view: Map2DView) -> V
     out
 }
 
-/// Tessellate the dot shapes once through egui's own pipeline — the same
-/// `Context::tessellate` the frame runs — and merge the result into one
-/// mesh. LD1: `prerasterized_discs` is flipped off for this single
-/// tessellation (restored right after), so the `circle_filled` dots fall
-/// through to the feathered path fill instead of sampling the font atlas's
-/// prerasterized disc texels: every vertex lands on `epaint::WHITE_UV`
-/// over the default font-atlas `TextureId`. The cached mesh then carries
-/// zero font-atlas UV coordinates, so a later atlas growth/realloc can
-/// never squash the dots into dashes or shift them onto glyph fragments.
-/// Every dot shares one clip rect and one texture, so egui emits a single
-/// mesh primitive in practice; the append loop stays honest for any split.
-fn build_land_dot_mesh(ctx: &egui::Context, body: Rect, view: Map2DView) -> egui::Mesh {
-    let shapes: Vec<egui::epaint::ClippedShape> = dot_shapes(body, view)
-        .into_iter()
-        .map(|shape| egui::epaint::ClippedShape {
-            clip_rect: body,
-            shape,
-            transform_after_tessellation: egui::epaint::emath::TSTransform::IDENTITY,
-        })
-        .collect();
-    let ppp = ctx.pixels_per_point();
-    let prev_discs = ctx.tessellation_options(|o| o.prerasterized_discs);
-    ctx.tessellation_options_mut(|o| o.prerasterized_discs = false);
-    let prims = ctx.tessellate(shapes, ppp);
-    ctx.tessellation_options_mut(|o| o.prerasterized_discs = prev_discs);
+/// H2 (v0.13.10): the octagon's side count — an 8-sided regular polygon
+/// reads as a circle at the [`DOT_R`] dot size while emitting 9 vertices +
+/// 8 triangles per dot with zero tessellator overhead.
+const OCTAGON_SIDES: usize = 8;
+
+/// H2: one dot as an 8-sided regular octagon — the center vertex +
+/// [`OCTAGON_SIDES`] ring vertices at the exact `radius`, the
+/// [`OCTAGON_SIDES`] fan triangles, all on untextured `WHITE_UV` vertices
+/// ([`egui::Mesh::colored_vertex`]) in the dot's exact `color`.
+fn push_octagon_dot(mesh: &mut egui::Mesh, center: Pos2, radius: f32, color: Color32) {
+    let base = mesh.vertices.len() as u32;
+    mesh.colored_vertex(center, color);
+    for k in 0..OCTAGON_SIDES {
+        let angle = k as f32 * std::f32::consts::TAU / OCTAGON_SIDES as f32;
+        mesh.colored_vertex(
+            Pos2::new(
+                center.x + angle.cos() * radius,
+                center.y + angle.sin() * radius,
+            ),
+            color,
+        );
+    }
+    for k in 0..OCTAGON_SIDES as u32 {
+        mesh.add_triangle(
+            base,
+            base + 1 + k,
+            base + 1 + (k + 1) % OCTAGON_SIDES as u32,
+        );
+    }
+}
+
+/// H2 (v0.13.10): the direct dot-mesh builder — the [`dot_shapes`] emission
+/// merged straight into ONE [`egui::Mesh`] (9 vertices + 8 triangles per
+/// visible culled dot via [`push_octagon_dot`]), replacing the old
+/// `ctx.tessellate` run over thousands of `circle_filled` shapes: zero
+/// tessellator overhead on the wheel-gesture rebuild, zero font-atlas UV
+/// dependency (every vertex rides `WHITE_UV`, so a later atlas
+/// growth/realloc can never squash the dots), and the octagon IS the
+/// circle at [`DOT_R`]. The cached mesh the painters submit rides this.
+fn build_land_dot_mesh(body: Rect, view: Map2DView) -> egui::Mesh {
+    let shapes = dot_shapes(body, view);
     let mut mesh = egui::Mesh::default();
-    for prim in prims {
-        if let egui::epaint::Primitive::Mesh(part) = prim.primitive {
-            mesh.append_ref(&part);
+    mesh.reserve_vertices(shapes.len() * (OCTAGON_SIDES + 1));
+    mesh.reserve_triangles(shapes.len() * OCTAGON_SIDES);
+    for shape in shapes {
+        if let egui::Shape::Circle(dot) = shape {
+            push_octagon_dot(&mut mesh, dot.center, dot.radius, dot.fill);
         }
     }
     mesh
